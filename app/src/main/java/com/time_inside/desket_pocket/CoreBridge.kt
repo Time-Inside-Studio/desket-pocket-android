@@ -1,0 +1,180 @@
+package com.time_inside.desket_pocket
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.AtomicFile
+import androidx.javascriptengine.JavaScriptIsolate
+import androidx.javascriptengine.JavaScriptSandbox
+import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.UUID
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal fun json(vararg entries: Pair<String, Any?>) = JSONObject().apply {
+    for ((key, value) in entries) put(key, value ?: JSONObject.NULL)
+}
+
+internal class PocketProfile(context: Context, characterId: String) {
+    private val file = AtomicFile(File(context.filesDir, "pocket-profile-$characterId.json"))
+
+    fun load(): JSONObject? = try {
+        JSONObject(file.readFully().toString(Charsets.UTF_8))
+    } catch (error: FileNotFoundException) {
+        if (file.baseFile.exists()) throw error
+        null
+    }
+
+    fun save(snapshot: JSONObject) {
+        val stream = file.startWrite()
+        try {
+            stream.write(snapshot.toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (error: Exception) {
+            file.failWrite(stream)
+            throw error
+        }
+    }
+}
+
+internal class CoreSandbox(private val context: Context) : AutoCloseable {
+    private var sandbox: JavaScriptSandbox? = null
+
+    suspend fun open(character: CharacterAssets, connection: ModelConnection): Pair<CoreBridge, CoreBridge.Result> {
+        check(JavaScriptSandbox.isSupported()) { "请更新 Android System WebView，然后重试。" }
+        val host = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).awaitResult { it.close() }
+            .also { sandbox = it }
+        check(host.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) {
+            "当前 Android System WebView 缺少 Core 所需的异步执行能力。"
+        }
+        val isolate = host.createIsolate()
+        try {
+            return CoreBridge.open(context, isolate, character, connection)
+        } catch (failure: Exception) {
+            isolate.close()
+            throw failure
+        }
+    }
+
+    override fun close() {
+        sandbox?.close()
+        sandbox = null
+    }
+}
+
+internal class CoreBridge private constructor(
+    private val isolate: JavaScriptIsolate,
+    private val profile: PocketProfile,
+    private val connection: ModelConnection,
+) : AutoCloseable {
+    private var nextId = 0L
+
+    data class Result(val view: JSONObject?, val presentation: List<JSONObject>)
+
+    suspend fun call(method: String, params: JSONObject = JSONObject()): Result = withContext(Dispatchers.Default) {
+        val id = ++nextId
+        val packet = json("id" to id, "method" to method, "params" to params)
+        val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime())
+        val argument = provideArgument(packet)
+        var output = readOutput("PocketHost.receive($argument, $clock)")
+        val modelRequest = output.optJSONObject("transport")
+        if (modelRequest != null) {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { connection.request(modelRequest) }.fold(
+                    onSuccess = { json("body" to it) },
+                    onFailure = { json("error" to (it.localizedMessage ?: "模型连接失败")) },
+                )
+            }
+            output = readOutput("PocketHost.transportResult(${provideArgument(result)})")
+        }
+        val packets = output.getJSONArray("packets")
+        var response: JSONObject? = null
+        val presentation = buildList {
+            for (index in 0 until packets.length()) {
+                val received = packets.getJSONObject(index)
+                if (received.optString("method") == "presentation.event") add(received.getJSONObject("params"))
+                if (received.optLong("id") == id) {
+                    check(response == null) { "收到重复的 Core 回执。" }
+                    response = received
+                }
+            }
+        }
+        val reply = checkNotNull(response) { "缺少 Core 回执。" }
+        if (reply.has("error")) throw CommandRejected(reply.getString("error"))
+        output.optJSONObject("save")?.let { snapshot ->
+            withContext(Dispatchers.IO) { profile.save(snapshot) }
+        }
+        Result(reply.optJSONObject("result"), presentation)
+    }
+
+    private suspend fun provideArgument(value: JSONObject): String {
+        val text = value.toString()
+        if (text.length <= 24_000) return "JSON.parse(${JSONObject.quote(text)})"
+        pushChunks(isolate, text)
+        return "JSON.parse(coreSource.splice(0).join(''))"
+    }
+
+    private suspend fun readOutput(expression: String): JSONObject {
+        val length = isolate.evaluateJavaScriptAsync("PocketHost.stage($expression)").awaitResult().toInt()
+        check(length in 1..40_000_000) { "Core 响应大小超限" }
+        val contents = StringBuilder(length)
+        while (contents.length < length) {
+            val chunk = isolate.evaluateJavaScriptAsync("PocketHost.read(${contents.length})").awaitResult()
+            check(chunk.isNotEmpty()) { "Core 响应不完整" }
+            contents.append(chunk)
+        }
+        return JSONObject(contents.toString())
+    }
+
+    override fun close() = isolate.close()
+
+    companion object {
+        suspend fun open(context: Context, isolate: JavaScriptIsolate, character: CharacterAssets,
+                         connection: ModelConnection): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
+            val profile = PocketProfile(context, character.entry.id)
+            val bridge = CoreBridge(isolate, profile, connection)
+            val assets = context.assets
+            val vendor = JSONObject(assets.open("vendor.json").bufferedReader(Charsets.UTF_8).use { it.readText() })
+            val source = assets.open("desket-core.js").use { it.readBytes() }
+            check(source.sha256() == vendor.getString("coreSha256")) { "Core 摘要校验失败" }
+            val params = json("pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
+                "assetRevision" to character.revision, "saved" to profile.load(), "modelSettings" to connection.view())
+            val adapter = assets.open("pocket-host.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            pushChunks(isolate, source.toString(Charsets.UTF_8))
+            isolate.evaluateJavaScriptAsync("(0, eval)(coreSource.splice(0).join('')); 'ready';").awaitResult()
+            isolate.evaluateJavaScriptAsync("$adapter\n;'ready';").awaitResult()
+            bridge to bridge.call("runtime.start", params)
+        }
+
+        private suspend fun pushChunks(isolate: JavaScriptIsolate, script: String) {
+            isolate.evaluateJavaScriptAsync("globalThis.coreSource = []; 'ready';").awaitResult()
+            var start = 0
+            while (start < script.length) {
+                var end = (start + 32_768).coerceAtMost(script.length)
+                if (end < script.length && script[end - 1].isHighSurrogate()) end--
+                val chunk = JSONObject.quote(script.substring(start, end))
+                isolate.evaluateJavaScriptAsync("coreSource.push($chunk); 'ready';").awaitResult()
+                start = end
+            }
+        }
+    }
+}
+
+internal class CommandRejected(message: String) : Exception(message)
+
+private suspend fun <Value> ListenableFuture<Value>.awaitResult(abandoned: (Value) -> Unit = {}): Value =
+    suspendCancellableCoroutine { continuation ->
+        addListener({
+            val result = runCatching { get() }.recoverCatching { error ->
+                throw (error as? ExecutionException)?.cause ?: error
+            }
+            result.onSuccess { value -> continuation.resume(value) { _, cancelled, _ -> abandoned(cancelled) } }
+            result.onFailure { error -> continuation.resumeWith(Result.failure(error)) }
+        }, Executor { it.run() })
+        continuation.invokeOnCancellation { cancel(false) }
+    }

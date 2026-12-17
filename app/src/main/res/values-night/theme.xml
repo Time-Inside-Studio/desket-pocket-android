@@ -1,0 +1,5 @@
+<resources>
+    <style name="PocketTheme" parent="android:style/Theme.Material.NoActionBar" />
+    <color name="widget_surface">#4F378B</color>
+    <color name="widget_content">#EADDFF</color>
+</resources>

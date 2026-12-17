@@ -1,0 +1,40 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const project = resolve(import.meta.dir, '..');
+const core = resolve(process.argv[2] ?? join(project, '../desket-core'));
+const desktop = resolve(process.argv[3] ?? join(project, '../desket-public'));
+const assetRoot = join(project, 'app/src/main/assets');
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+function git(cwd: string, ...args: string[]) {
+  const result = Bun.spawnSync(['git', ...args], { cwd, stderr: 'inherit' });
+  if (result.exitCode !== 0) throw Error(`git ${args[0]} failed in ${cwd}`);
+  return result.stdout;
+}
+
+const desktopCommit = git(desktop, 'rev-parse', 'HEAD').toString().trim();
+const snapshot = JSON.parse(git(desktop, 'show', `${desktopCommit}:src/shared/core/snapshot.json`).toString());
+const coreCommit: string = snapshot.commit;
+if (!/^[a-f0-9]{40}$/.test(coreCommit)) throw Error('Desktop must provide a committed Core snapshot');
+
+const buildRoot = await mkdtemp(join(tmpdir(), 'desket-pocket-core-'));
+try {
+  const sources = Object.entries<string>({ ...snapshot.sha256, 'index.ts': '', 'embedded.ts': '' });
+  await Promise.all(sources.map(async ([file, sha256]) => {
+    if (!/^[\w-]+\.ts$/.test(file)) throw Error(`Invalid source name ${file}`);
+    const source = git(core, 'show', `${coreCommit}:src/${file}`).toString().replaceAll('\r\n', '\n');
+    if (sha256 && digest(Buffer.from(source)) !== sha256) throw Error(`Core source mismatch for ${file}`);
+    await writeFile(join(buildRoot, file), source, 'utf8');
+  }));
+  const artifact = join(buildRoot, 'desket-core.js');
+  const build = Bun.spawnSync([process.execPath, 'build', 'embedded.ts', '--target', 'browser', '--format', 'iife', '--outfile', artifact], { cwd: buildRoot, stdout: 'inherit', stderr: 'inherit' });
+  if (build.exitCode !== 0) throw Error('Core bundle build failed');
+  const bytes = await readFile(artifact);
+  await writeFile(join(assetRoot, 'desket-core.js'), bytes);
+  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreCommit, desktopCommit, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
+} finally {
+  await rm(buildRoot, { recursive: true });
+}

@@ -1,0 +1,235 @@
+package com.time_inside.desket_pocket
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.UUID
+import java.util.zip.ZipInputStream
+import org.json.JSONObject
+
+internal fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256").digest(this).joinToString("") { "%02x".format(it) }
+
+private val identifier = Regex("[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+")
+private val versionPattern = Regex("[0-9A-Za-z.\\-+]{1,80}")
+private val resourceKeys = setOf("appearance", "profile", "persona", "behavior", "interactionRules", "appearanceRules", "presets",
+    "relationship", "canonRules", "dialogue", "facts", "canonContext", "interactionDialogue", "layeredDialogue", "archive")
+private val required = setOf("appearance", "profile", "persona", "behavior", "interactionRules", "appearanceRules")
+private const val maxMetadata = 8 * 1024 * 1024
+private const val maxPackage = 512L * 1024 * 1024
+private const val maxFile = 64L * 1024 * 1024
+
+internal data class CharacterEntry(val key: String, val id: String, val name: String, val version: String)
+internal data class PackagePreview(val entry: CharacterEntry, val stage: File, val publisher: String, val files: Int, val signed: Boolean)
+internal data class ArchiveDocument(val id: String, val title: String, val relative: String, val path: String)
+internal data class CharacterAssets(
+    val entry: CharacterEntry, val revision: String, val pack: JSONObject, val documents: List<ArchiveDocument>,
+    val readDocument: (ArchiveDocument) -> String, val texture: (String, Long) -> ImageBitmap?,
+)
+
+internal class CharacterLibrary(private val context: Context) {
+    val packages = CharacterPackages(File(context.filesDir, "character-library"))
+    private val prefs = context.getSharedPreferences("pocket-character", Context.MODE_PRIVATE)
+
+    fun selected(): String? = prefs.getString("active", null)
+
+    fun select(key: String?) { check(prefs.edit().putString("active", key).commit()) { "保存当前角色失败" } }
+
+    fun preview(uri: Uri): PackagePreview {
+        val source = requireNotNull(context.contentResolver.openInputStream(uri)) { "无法打开所选文件" }
+        return source.use { packages.preview(it) { file ->
+            val bounds = imageBounds(file)
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        } }
+    }
+}
+
+internal class CharacterPackages(private val root: File) {
+    init { root.mkdirs() }
+
+    fun entries(): List<CharacterEntry> = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) }
+        .mapNotNull { folder -> runCatching {
+            val outer = descriptor(folder)
+            val data = JSONObject(File(folder, relativePath(outer.getString("contentManifest"))).readText(Charsets.UTF_8))
+            entry(folder.name, outer).copy(id = data.getString("characterId"), name = data.getString("name"), version = data.getString("packageVersion"))
+        }.getOrNull() }
+        .sortedWith(compareBy(CharacterEntry::name, CharacterEntry::version))
+
+    fun load(key: String): CharacterAssets {
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val folder = File(root, key)
+        val manifestPath = descriptor(folder).getString("contentManifest").substringAfter("payload/")
+        return read(entry(key, descriptor(folder)), key, { filename ->
+            val file = File(folder, "payload/$filename")
+            check(file.isFile && file.length() <= maxMetadata) { "角色包资料缺失或大小超限" }
+            file.readBytes()
+        }, manifestPath) { filename, pixels ->
+            decodeBitmap(File(folder, "payload/$filename"), pixels)
+        }
+    }
+
+    fun preview(source: InputStream, validImage: (File) -> Boolean): PackagePreview {
+        val stage = File(root, ".preview-${UUID.randomUUID()}").apply { check(mkdir()) }
+        try {
+            val paths = mutableSetOf<String>()
+            var bytes = 0L
+            ZipInputStream(source.buffered()).use { archive ->
+                val buffer = ByteArray(32 * 1024)
+                val foldedPaths = mutableSetOf<String>()
+                while (true) {
+                    val item = archive.nextEntry ?: break
+                    val name = relativePath(item.name.trimEnd('/'))
+                    if (item.isDirectory) continue
+                    check(paths.add(name) && foldedPaths.add(name.lowercase(java.util.Locale.ROOT)) && paths.size <= 10_003) { "归档包含重复路径或文件数量超限" }
+                    check(name in setOf("manifest.json", "files.json", "signature.json") || name.startsWith("payload/")) { "归档包含未知文件" }
+                    val target = File(stage, name)
+                    target.parentFile?.mkdirs()
+                    target.outputStream().use { output ->
+                        var length = 0L
+                        while (true) {
+                            val count = archive.read(buffer)
+                            if (count == -1) break
+                            length += count
+                            bytes += count
+                            check(length <= (if (name.startsWith("payload/")) maxFile else maxMetadata.toLong()) && bytes <= maxPackage) { "角色包大小超限" }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+            }
+            val manifest = descriptor(stage)
+            check(manifest.getInt("packageFormatVersion") == 4 && manifest.getString("packageType") == "character" &&
+                manifest.getString("contentKind") == "character") { "请选择 v4 角色内容包" }
+            val dependencies = manifest.getJSONArray("dependencies")
+            check((0 until dependencies.length()).all { dependencies.getJSONObject(it).optBoolean("optional") }) { "该角色包需要额外依赖" }
+            val fileIndex = File(stage, "files.json").readBytes()
+            val indexMetadata = manifest.getJSONObject("fileIndex")
+            check(indexMetadata.getString("path") == "files.json" && indexMetadata.getString("sha256") == fileIndex.sha256()) { "文件索引摘要不匹配" }
+            val files = org.json.JSONArray(String(fileIndex, Charsets.UTF_8))
+            val indexed = mutableSetOf<String>()
+            for (index in 0 until files.length()) {
+                val row = files.getJSONObject(index)
+                val path = relativePath(row.getString("path"))
+                check(path.startsWith("payload/") && indexed.add(path)) { "文件索引包含重复或无效路径" }
+                val file = File(stage, path)
+                check(file.isFile && file.length() == row.getLong("bytes") && file.inputStream().use(::digest) == row.getString("sha256")) { "内容文件摘要不匹配：$path" }
+            }
+            check(indexed == paths.filter { it.startsWith("payload/") }.toSet()) { "归档与文件索引不一致" }
+            val key = (File(stage, "manifest.json").readBytes() + fileIndex).sha256()
+            val character = entry(key, manifest)
+            val target = relativePath(manifest.getString("contentManifest"))
+            check(target.startsWith("payload/") && target in indexed) { "角色清单缺失" }
+            val candidate = read(character, key, { filename ->
+                val path = "payload/$filename"
+                check(path in indexed && File(stage, path).length() <= maxMetadata) { "角色包资料缺失或大小超限" }
+                File(stage, path).readBytes()
+            }, target.substringAfter("payload/"), { _, _ -> null })
+            val assets = candidate.pack.getJSONObject("appearance").getJSONObject("composition").getJSONObject("assets")
+            for (id in assets.keys()) {
+                val path = "${target.substringBeforeLast('/')}/${relativePath(assets.getJSONObject(id).getString("file"))}"
+                check(path in indexed) { "缺少图层素材：$path" }
+                check(validImage(File(stage, path))) { "图层素材格式无效：$path" }
+            }
+            for (document in candidate.documents) check("payload/${document.path}" in indexed) { "包内档案文档缺失" }
+            return PackagePreview(candidate.entry, stage, manifest.getString("publisherId"), files.length(), "signature.json" in paths)
+        } catch (error: Exception) {
+            stage.deleteRecursively()
+            throw error
+        }
+    }
+
+    fun install(preview: PackagePreview): CharacterEntry {
+        val target = File(root, preview.entry.key)
+        if (target.isDirectory) discard(preview)
+        else check(preview.stage.renameTo(target)) { "角色包安装失败" }
+        return preview.entry
+    }
+
+    fun discard(preview: PackagePreview) { preview.stage.deleteRecursively() }
+
+    private fun descriptor(folder: File) = JSONObject(File(folder, "manifest.json").readText(Charsets.UTF_8))
+
+    private fun entry(key: String, manifest: JSONObject): CharacterEntry {
+        val id = manifest.getString("packageId")
+        val version = manifest.getString("version")
+        check(id.matches(identifier) && id.length <= 100 && version.matches(versionPattern)) { "角色包标识或版本无效" }
+        return CharacterEntry(key, id, manifest.getString("name"), version)
+    }
+
+    private fun read(entry: CharacterEntry, revision: String, file: (String) -> ByteArray, manifestPath: String,
+                     bitmap: (String, Long) -> ImageBitmap?): CharacterAssets {
+        fun document(name: String) = JSONObject(file(relativePath(name)).toString(Charsets.UTF_8))
+        val manifest = document(manifestPath)
+        val id = manifest.getString("characterId")
+        val version = manifest.getString("packageVersion")
+        check(manifest.getInt("formatVersion") == 2 && manifest.getString("packageType") == "character" &&
+            id.matches(identifier) && id.length <= 100 && version.matches(versionPattern) && manifest.getString("name").isNotBlank()) { "角色资料格式无效" }
+        val adapter = manifest.getJSONObject("runtime").getString("adapter")
+        check(adapter in setOf("layered-v1", "bunji-v1")) { "角色运行时类型不受支持" }
+        val paths = manifest.getJSONObject("entrypoints")
+        val documents = json("manifest" to manifest)
+        val base = manifestPath.substringBeforeLast('/', "")
+        fun scoped(name: String) = if (base.isEmpty()) relativePath(name) else "$base/${relativePath(name)}"
+        for (key in resourceKeys) if (paths.has(key)) documents.put(key, document(scoped(paths.getString(key))))
+        val needs = if (adapter == "bunji-v1") required + setOf("dialogue", "canonContext", "facts", "presets",
+            "interactionDialogue", "layeredDialogue", "relationship", "canonRules") else required
+        check(needs.all(documents::has)) { "角色包缺少运行所需资料" }
+        val composition = documents.getJSONObject("appearance").getJSONObject("composition")
+        val assets = composition.getJSONObject("assets")
+        val defaults = documents.getJSONObject("appearanceRules").getJSONObject("defaults")
+        val pose = composition.getJSONObject("poses").getJSONObject(defaults.getString("pose"))
+        val body = pose.getJSONObject("bodies").getJSONObject(defaults.getString("outfit")).getString("default")
+        check(assets.has(body)) { "角色包缺少默认立绘" }
+        val archive = documents.optJSONObject("archive")?.rows("files").orEmpty().map { row ->
+            val path = scoped(row.getString("file"))
+            check(path.substringAfterLast('.').lowercase() in setOf("md", "txt", "json")) { "角色档案文档格式不受支持" }
+            ArchiveDocument(row.getString("id"), row.optString("title", row.getString("relative")), row.getString("relative"), path)
+        }
+        check(archive.size <= 500 && archive.map { it.id }.distinct().size == archive.size) { "档案文档索引超限或 ID 重复" }
+        documents.remove("archive")
+        return CharacterAssets(entry.copy(id = id, name = manifest.getString("name"), version = version), revision, documents, archive,
+            { item -> file(item.path).also { check(it.size <= 1024 * 1024) { "档案文档超过 1 MiB" } }.toString(Charsets.UTF_8) }) { id, pixels ->
+            assets.optJSONObject(id)?.let { bitmap(scoped(it.getString("file")), pixels) }
+        }
+    }
+}
+
+private fun relativePath(name: String): String {
+    check(name.length in 1..240 && Normalizer.isNormalized(name, Normalizer.Form.NFC) && name.split('/').all { segment ->
+        segment.isNotBlank() && segment !in setOf(".", "..") && !segment.endsWith('.') && !segment.endsWith(' ') &&
+            segment.none { it < ' ' || it in "\\:<>\"|?*" }
+    }) { "归档相对路径无效" }
+    return name
+}
+
+private fun digest(input: InputStream): String {
+    val hash = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(32768)
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        hash.update(buffer, 0, read)
+    }
+    return hash.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun imageBounds(file: File): BitmapFactory.Options {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    return bounds
+}
+
+private fun decodeBitmap(file: File, pixels: Long): ImageBitmap? {
+    val bounds = imageBounds(file)
+    if (bounds.outWidth < 1 || bounds.outHeight < 1) return null
+    val maxSize = maxOf(bounds.outWidth, bounds.outHeight)
+    val sample = generateSequence(1) { previous -> previous * 2 }.first {
+        maxSize / it <= 1024 && (bounds.outWidth.toLong() / it) * (bounds.outHeight / it) <= pixels
+    }
+    return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+}
