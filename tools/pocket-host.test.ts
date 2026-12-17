@@ -33,7 +33,7 @@ function boot() {
     }
     const reply = output.packets.at(-1);
     expect(reply.id).toBe(id);
-    expect(reply.error).toBeUndefined();
+    if (reply.error) throw Error(reply.error);
     const events = output.packets.slice(0, -1).map((packet: { method: string; params: object }) => {
       expect(packet.method).toBe('presentation.event');
       return packet.params;
@@ -123,6 +123,32 @@ test('Android host restores care and whole turns and drives an ordered native sc
   expect(restored.view.messages).toEqual(chat.view.messages);
   expect(restored.view.hunger).toBeCloseTo(close.save.state.hunger, 3);
   expect(restored.events[0]).toMatchObject({ seq: 1, generation: 'android-restored', kind: 'describe' });
+});
+
+test('sync exchanges full personal data only for the selected role and retains conversations', async () => {
+  const call = boot();
+  const params = { pack, instanceId: 'peer', assetRevision: 'peer' };
+  await call('runtime.start', params);
+  const first = await call('chat.send', { text: '保存本机聊天' });
+  const { characterId, packageVersion: version } = pack.manifest;
+  const scope = { kind: 'preferences', characterId, version };
+  const value = { address: '朋友', relationship: '同学', catchphrase: '嗯', notes: '散步' };
+  await expect(call('sync.apply', { scope: { ...scope, version: '0.0.0-test' }, value })).rejects.toThrow();
+  await expect(call('sync.apply', { scope, value: { ...value, extra: 'secret' } })).rejects.toThrow();
+  const applied = await call('sync.apply', { scope, value });
+  expect(applied.save.state.character).toEqual(value);
+  expect((await call('sync.read', { scope })).view).toEqual({ value });
+  const world = { ...scope, kind: 'worldbook' };
+  const book = (await call('sync.read', { scope: world })).view.value;
+  book.entries.push({ id: 'desktop', title: '咖啡', content: '店名叫纸月亮', enabled: true, always: true, keywords: [], priority: 1 });
+  await expect(call('sync.apply', { scope: world, value: { ...book, characterId: 'other.role' } })).rejects.toThrow();
+  const received = await call('sync.apply', { scope: world, value: book });
+  expect(received.save.book).toEqual(book);
+  const reopened = boot();
+  const restored = await reopened('runtime.start', { ...params, saved: received.save });
+  expect(restored.view.messages).toEqual(first.view.messages);
+  expect((await reopened('sync.read', { scope: world })).view.value).toEqual(book);
+  expect((await reopened('sync.read', { scope })).view.value).toEqual(value);
 });
 
 test('quick actions use the same rest toggle and session after hiding and restoring', async () => {

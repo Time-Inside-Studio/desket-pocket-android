@@ -56,6 +56,7 @@ internal class CharacterPackages(private val root: File) {
     fun entries(): List<CharacterEntry> = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) }
         .mapNotNull { folder -> runCatching {
             val outer = descriptor(folder)
+            check(outer.getString("packageType") == "character")
             val data = JSONObject(File(folder, relativePath(outer.getString("contentManifest"))).readText(Charsets.UTF_8))
             entry(folder.name, outer).copy(id = data.getString("characterId"), name = data.getString("name"), version = data.getString("packageVersion"))
         }.getOrNull() }
@@ -89,7 +90,7 @@ internal class CharacterPackages(private val root: File) {
         decodeRawBitmap(file, 262_144L, 512)?.asImageBitmap()
     }.getOrNull()
 
-    fun preview(source: InputStream, validImage: (File) -> Boolean): PackagePreview {
+    fun preview(source: InputStream, type: String = "character", checkpoint: () -> Unit = {}, validImage: (File) -> Boolean): PackagePreview {
         val stage = File(root, ".preview-${UUID.randomUUID()}").apply { check(mkdir()) }
         try {
             val paths = mutableSetOf<String>()
@@ -98,6 +99,7 @@ internal class CharacterPackages(private val root: File) {
                 val buffer = ByteArray(32 * 1024)
                 val foldedPaths = mutableSetOf<String>()
                 while (true) {
+                    checkpoint()
                     val item = archive.nextEntry ?: break
                     val name = relativePath(item.name.trimEnd('/'))
                     if (item.isDirectory) continue
@@ -108,6 +110,7 @@ internal class CharacterPackages(private val root: File) {
                     target.outputStream().use { output ->
                         var length = 0L
                         while (true) {
+                            checkpoint()
                             val count = archive.read(buffer)
                             if (count == -1) break
                             length += count
@@ -119,27 +122,52 @@ internal class CharacterPackages(private val root: File) {
                 }
             }
             val manifest = descriptor(stage)
-            check(manifest.getInt("packageFormatVersion") == 4 && manifest.getString("packageType") == "character" &&
-                manifest.getString("contentKind") == "character") { "请选择 v4 角色内容包" }
+            check(type in setOf("character", "collection") && manifest.getInt("packageFormatVersion") == 4 && manifest.getString("packageType") == type &&
+                manifest.getString("contentKind") == type) { "请选择 v4 角色或集合内容包" }
             val dependencies = manifest.getJSONArray("dependencies")
-            check((0 until dependencies.length()).all { dependencies.getJSONObject(it).optBoolean("optional") }) { "该角色包需要额外依赖" }
+            check((0 until dependencies.length()).all { dependency ->
+                val item = dependencies.getJSONObject(dependency)
+                item.optBoolean("optional") || type == "collection" && item.optString("packageType") == "character"
+            }) { "该资源包包含不支持的依赖" }
             val fileIndex = File(stage, "files.json").readBytes()
             val indexMetadata = manifest.getJSONObject("fileIndex")
             check(indexMetadata.getString("path") == "files.json" && indexMetadata.getString("sha256") == fileIndex.sha256()) { "文件索引摘要不匹配" }
             val files = org.json.JSONArray(String(fileIndex, Charsets.UTF_8))
             val indexed = mutableSetOf<String>()
             for (index in 0 until files.length()) {
+                checkpoint()
                 val row = files.getJSONObject(index)
                 val path = relativePath(row.getString("path"))
                 check(path.startsWith("payload/") && indexed.add(path)) { "文件索引包含重复或无效路径" }
                 val file = File(stage, path)
-                check(file.isFile && file.length() == row.getLong("bytes") && file.inputStream().use(::digest) == row.getString("sha256")) { "内容文件摘要不匹配：$path" }
+                check(file.isFile && file.length() == row.getLong("bytes") && file.inputStream().use { digest(it, checkpoint) } == row.getString("sha256")) { "内容文件摘要不匹配：$path" }
             }
             check(indexed == paths.filter { it.startsWith("payload/") }.toSet()) { "归档与文件索引不一致" }
             val key = (File(stage, "manifest.json").readBytes() + fileIndex).sha256()
             val character = entry(key, manifest)
             val target = relativePath(manifest.getString("contentManifest"))
             check(target.startsWith("payload/") && target in indexed) { "角色清单缺失" }
+            if (type == "collection") {
+                check(File(stage, target).length() <= maxMetadata)
+                val content = JSONObject(File(stage, target).readText(Charsets.UTF_8))
+                check(content.getString("format") == "desket-collection-package" && content.getInt("version") == 1 &&
+                    content.getString("collectionId").matches(Regex("[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*")) && content.getJSONArray("members").length() in 1..512) { "集合资料格式无效" }
+                val entrypoints = content.getJSONObject("entrypoints")
+                val members = content.getJSONArray("members")
+                val memberIds = mutableSetOf<String>()
+                for (index in 0 until members.length()) {
+                    val id = members.getJSONObject(index).getString("characterId")
+                    check(id.matches(identifier) && memberIds.add(id)) { "集合成员标识无效或重复" }
+                }
+                check(entrypoints.length() in 1..16)
+                for (name in entrypoints.keys()) {
+                    check(name in setOf("relations", "worldbook", "timeline", "theme", "ui", "scenes", "archive"))
+                    val filename = relativePath(entrypoints.getString(name))
+                    val base = target.substringBeforeLast('/', "")
+                    check("$base/$filename" in indexed) { "集合资料缺失" }
+                }
+                return PackagePreview(character, stage, manifest.getString("publisherId"), files.length(), "signature.json" in paths)
+            }
             val candidate = read(character, key, { filename ->
                 val path = "payload/$filename"
                 check(path in indexed && File(stage, path).length() <= maxMetadata) { "角色包资料缺失或大小超限" }
@@ -160,8 +188,13 @@ internal class CharacterPackages(private val root: File) {
     }
 
     fun install(preview: PackagePreview): CharacterEntry {
+        val incoming = descriptor(preview.stage)
+        val same = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) }.any { folder ->
+            runCatching { val existing = descriptor(folder); existing.getString("packageType") == incoming.getString("packageType") &&
+                existing.getString("packageId") == incoming.getString("packageId") && existing.getString("version") == incoming.getString("version") }.getOrDefault(false)
+        }
         val target = File(root, preview.entry.key)
-        if (target.isDirectory) discard(preview)
+        if (same || target.isDirectory) discard(preview)
         else check(preview.stage.renameTo(target)) { "角色包安装失败" }
         return preview.entry
     }
@@ -223,10 +256,11 @@ private fun relativePath(name: String): String {
     return name
 }
 
-private fun digest(input: InputStream): String {
+private fun digest(input: InputStream, checkpoint: () -> Unit = {}): String {
     val hash = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(32768)
     while (true) {
+        checkpoint()
         val read = input.read(buffer)
         if (read < 0) break
         hash.update(buffer, 0, read)

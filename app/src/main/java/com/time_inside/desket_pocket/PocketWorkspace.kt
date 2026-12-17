@@ -115,6 +115,7 @@ private enum class Page(val title: String) {
     Relations("人物关系网"),
     Resources("资源包"),
     Settings("设置"),
+    Sync("设备同步"),
     Archive("角色档案"),
     Chat("对话记录"),
     Sessions("会话管理"),
@@ -384,6 +385,12 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 onClick = { open(Page.Model) },
                             )
                         }
+                        SectionLabel("设备")
+                        GroupedSurface {
+                            DestinationRow("设备同步", "与电脑配对并同步设置", PocketIcons.Link) {
+                                open(Page.Sync)
+                            }
+                        }
                     }
                     Page.Extras -> PageBody {
                         SectionLabel("角色与资源")
@@ -422,6 +429,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                     }
                     Page.Model -> ModelPage(model)
+                    Page.Sync -> PocketSyncPage(model)
                     Page.Archive -> profile?.let { ArchivePage(model, it, { open(Page.Preferences) }, { open(Page.Relations) }) }
                     Page.Preferences -> profile?.let { PreferencesPage(model, it) }
                     Page.Relations -> profile?.let { RelationsPage(it) }
@@ -495,7 +503,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Resources)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Sync, Page.Resources)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }

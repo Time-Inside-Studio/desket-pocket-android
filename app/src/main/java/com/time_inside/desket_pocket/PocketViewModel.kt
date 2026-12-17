@@ -11,12 +11,14 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -80,11 +82,51 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     val archiveDocuments: List<ArchiveDocument> get() = (inspection ?: character)?.documents.orEmpty()
 
-    private data class Command(val method: String, val params: JSONObject, val interactive: Boolean = false)
+    private data class Command(val method: String, val params: JSONObject, val interactive: Boolean = false,
+                               val completion: CompletableDeferred<JSONObject>? = null)
     private val library = CharacterLibrary(application)
     private val packages = library.packages
     private val sandbox = CoreSandbox(application)
     private val connection = ModelConnection(application)
+    private val sync = PocketSync(application)
+    val syncPeer get() = sync.address
+    val syncMessage get() = sync.message
+    val syncPreview get() = sync.summary
+    val syncPending get() = sync.pending
+    val syncScopes get() = sync.scopes
+    val syncAutomatic get() = sync.automatic
+    val syncLast get() = sync.last
+    val syncDiscovered get() = sync.discovered
+    private var discovery: Job? = null
+    private var syncing: Job? = null
+
+    fun discoverPeers(enabled: Boolean) {
+        discovery?.cancel()
+        sync.watch(enabled)
+        if (enabled) discovery = viewModelScope.launch {
+            while (true) { delay(1500); sync.refreshDiscovery() }
+        }
+    }
+
+    private suspend fun queued(method: String, params: JSONObject = JSONObject()): JSONObject {
+        val completion = CompletableDeferred<JSONObject>()
+        queue.send(Command(method, params, completion = completion))
+        return try { completion.await() } finally { completion.cancel() }
+    }
+
+    fun backgroundSync(manual: Boolean = false): Job {
+        syncing?.takeIf { it.isActive }?.let { return it }
+        return viewModelScope.launch {
+            try {
+                queued("sync.ready")
+                sync.reconcile(currentCharacter, manual,
+                    read = { queued("sync.snapshot", json("scope" to it)) },
+                    apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
+                    refresh = { queued("sync.library") })
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { sync.report("暂时无法连接电脑，将在下一轮重试") }
+        }.also { syncing = it }
+    }
     var modelSettings by mutableStateOf(connection.view())
         private set
     private var inspection: CharacterAssets? = null
@@ -98,6 +140,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         viewModelScope.launch {
             for (command in queue) {
                 try {
+                    if (command.completion != null) {
+                        if (command.completion.isActive) try {
+                            command.completion.complete(withTimeout(30_000L) { syncLocal(command) })
+                        } catch (failure: Exception) { command.completion.completeExceptionally(failure) }
+                        continue
+                    }
                     val timeout = when (command.method) {
                         "runtime.start", "character.select", "character.inspect", "package.preview" -> 120_000L
                         "chat.send", "model.list", "model.test", "memory.extract" -> 60_000L
@@ -159,6 +207,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             while (true) {
                 delay(60_000)
                 if (engine != null && !busy) queue.trySend(Command("role.refresh", JSONObject()))
+                if (sync.address.isNotEmpty() && sync.automatic && !busy) backgroundSync()
             }
         }
     }
@@ -168,7 +217,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun touch(x: Float, y: Float) = interactive("role.touch", json("x" to x.toDouble(), "y" to y.toDouble()))
 
     fun send(text: String) = interactive("chat.send", json("text" to text.trim()))
-    fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params)
+    fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params, requireForeground = method != "sync.pair")
 
     fun selectCharacter(key: String) = command("character.select", json("key" to key))
     suspend fun previewTextures(scene: Scene, thumbnail: Boolean): Map<String, ImageBitmap> {
@@ -202,7 +251,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true): Boolean {
         if (busy || requireForeground && !active) return false
-        if (engine == null && !method.startsWith("package.") && !method.startsWith("model.") &&
+        if (engine == null && !method.startsWith("package.") && !method.startsWith("model.") && !method.startsWith("sync.") &&
             !method.startsWith("character.") && method != "archive.read") return false
         notice = ""
         error = null
@@ -214,6 +263,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private fun failed(method: String, message: String) {
         error = message
+        if (method.startsWith("sync.")) return
         if (method.startsWith("package.") || method.startsWith("model.") || method.startsWith("character.") ||
             method == "archive.read" || method == "runtime.start") {
             if (engine == null) sandbox.close()
@@ -236,8 +286,53 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         CompanionWidget.clear(getApplication())
     }
 
+    private suspend fun readSync(scope: JSONObject): JSONObject = if (scope.getString("kind") == "model") portableModel(modelSettings)
+        else checkNotNull(engine?.call("sync.read", json("scope" to scope))?.view?.getJSONObject("value")) { "请先启动目标角色" }
+
+    private suspend fun writeSync(scope: JSONObject, value: JSONObject) {
+        val kind = scope.getString("kind")
+        if (kind == "model" || kind == "credentials") {
+            check(!modelSettings.optBoolean("hasKey") || modelSettings.getString("baseUrl") == value.getString("baseUrl")) {
+                "接口地址已改变，请先在链接与模型中清除旧密钥，或手动配置新服务"
+            }
+            val key = if (kind == "credentials") value.getString("apiKey") else ""
+            execute(Command("model.save", portableModel(value).put("apiKey", key).put("clear", false)))
+        } else {
+            val result = checkNotNull(engine).call("sync.apply", json("scope" to scope, "value" to value))
+            check(accept(result)) { "角色设置更新失败" }
+            clearInspection()
+        }
+    }
+
+    private suspend fun syncLocal(command: Command): JSONObject {
+        when (command.method) {
+            "sync.snapshot" -> return readSync(command.params.getJSONObject("scope"))
+            "sync.receive" -> {
+                val scope = command.params.getJSONObject("scope")
+                check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
+                writeSync(scope, command.params.getJSONObject("value"))
+            }
+            "sync.library" -> {
+                libraryEntries = withContext(Dispatchers.IO) { packages.entries() }
+                refreshAvatars(libraryEntries)
+            }
+        }
+        return JSONObject()
+    }
+
     private suspend fun execute(command: Command) {
         val bridge = engine
+        if (command.method.startsWith("sync.")) {
+            if (command.method == "sync.now") { backgroundSync(manual = true); return }
+            syncing?.cancelAndJoin()
+            sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
+            if (command.method in setOf("sync.pair", "sync.options", "sync.forget")) {
+                val enabled = sync.automatic && sync.address.isNotEmpty()
+                PocketSyncWorker.schedule(getApplication(), enabled)
+                if (enabled) backgroundSync()
+            }
+            return
+        }
         when (command.method) {
             "runtime.start" -> {
                 val (entries, key) = withContext(Dispatchers.IO) { packages.entries() to library.selected() }
@@ -544,6 +639,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     override fun onCleared() {
+        sync.watch(false)
         queue.close()
         engine?.close()
         sandbox.close()

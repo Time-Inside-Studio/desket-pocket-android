@@ -17,6 +17,7 @@ import org.json.JSONObject
 internal class ModelConnection(context: Context) {
     private val settings = context.getSharedPreferences("pocket-model", Context.MODE_PRIVATE)
     private val alias = "desket-pocket-model-v1"
+    private val secret = PocketSecret(alias)
 
     fun view(): JSONObject = json("baseUrl" to settings.getString("baseUrl", ""), "model" to settings.getString("model", ""),
         "memoryModel" to settings.getString("memoryModel", ""),
@@ -36,7 +37,7 @@ internal class ModelConnection(context: Context) {
         }
         val changes = settings.edit().putString("baseUrl", base).putString("model", name).putString("memoryModel", memoryModel.trim()).putBoolean("enabled", enabled)
         if (clear) changes.remove("secret")
-        else if (typed.isNotEmpty()) changes.putString("secret", encrypt(typed))
+        else if (typed.isNotEmpty()) changes.putString("secret", secret.encrypt(typed))
         check(changes.commit()) { "模型配置保存失败" }
         return view()
     }
@@ -67,7 +68,7 @@ internal class ModelConnection(context: Context) {
             connection.connectTimeout = 12_000
             connection.readTimeout = 30_000
             connection.setRequestProperty("Accept", "application/json")
-            settings.getString("secret", null)?.let { connection.setRequestProperty("Authorization", "Bearer ${decrypt(it)}") }
+            settings.getString("secret", null)?.let { connection.setRequestProperty("Authorization", "Bearer ${secret.decrypt(it)}") }
             if (body != null) {
                 connection.requestMethod = "POST"
                 connection.doOutput = true
@@ -97,7 +98,9 @@ internal class ModelConnection(context: Context) {
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "模型地址须为 HTTPS 接口地址" }
         return uri.host.lowercase() to (if (uri.port < 0) 443 else uri.port)
     }
+}
 
+internal class PocketSecret(private val alias: String) {
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return (store.getKey(alias, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -106,13 +109,13 @@ internal class ModelConnection(context: Context) {
         }.generateKey()
     }
 
-    private fun encrypt(text: String): String {
+    fun encrypt(text: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val encoded = cipher.iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(encoded, Base64.NO_WRAP)
     }
 
-    private fun decrypt(value: String): String {
+    fun decrypt(value: String): String {
         val data = Base64.decode(value, Base64.NO_WRAP)
         require(data.size >= 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, 12)) }

@@ -404,6 +404,23 @@
   function selectedEntry(id) { return book.entries.find(entry => entry.id === id); }
 
   function manage(method, params, signal) {
+    if (method === 'sync.read' || method === 'sync.apply') {
+      const target = params.scope;
+      if (target?.characterId !== manifest.characterId || target.version !== manifest.packageVersion) throw Error('请先启动同步目标角色及对应版本');
+      if (!['preferences', 'worldbook'].includes(target.kind)) throw Error('同步范围无效');
+      const preferences = target.kind === 'preferences';
+      const current = preferences ? state.character : book;
+      if (method === 'sync.read') return { value: current };
+      const incoming = params.value;
+      if (preferences) {
+        const keys = ['address', 'relationship', 'catchphrase', 'notes'];
+        if (!incoming || Object.keys(incoming).length !== keys.length || keys.some(key =>
+          typeof incoming[key] !== 'string' || incoming[key].length > 600 || incoming[key].includes('\0'))) throw Error('相处偏好格式无效');
+        state.character = roles.normalize({ ...state, character: incoming }).character;
+      } else book = core.worldbook.validate(incoming, manifest.characterId);
+      dirty = true;
+      return view();
+    }
     switch (method) {
       case 'session.create': {
         const info = sessionRules.create(sessions.size, params);
