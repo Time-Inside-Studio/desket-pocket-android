@@ -37,4 +37,14 @@ class OverlayPlacementTest {
             assertEquals(screen.height, frame.height + frame.y)
         }
     }
+
+    @Test fun visibleBoundsAllowSpriteToReachAllFourScreenEdges() {
+        val bounds = OverlayVisibleBounds(left = 0.2f, top = 0.15f, right = 0.8f, bottom = 0.95f)
+        val topLeft = area.frame(area.drag(center, -2000, -2000, bounds), bounds)
+        assertEquals(0, (topLeft.x + topLeft.width * bounds.left).toInt())
+        assertEquals(0, (topLeft.y + topLeft.height * bounds.top).toInt())
+        val bottomRight = area.frame(area.drag(center, 2000, 2000, bounds), bounds)
+        assertEquals(area.width, kotlin.math.round(bottomRight.x + bottomRight.width * bounds.right).toInt())
+        assertEquals(area.height, kotlin.math.round(bottomRight.y + bottomRight.height * bounds.bottom).toInt())
+    }
 }

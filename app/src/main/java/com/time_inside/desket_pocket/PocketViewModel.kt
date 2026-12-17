@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -71,6 +72,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     var textures by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
         private set
+    var characterAvatars by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+        private set
+    var overlayVisibleBounds by mutableStateOf(OverlayVisibleBounds())
+        private set
     var archiveDocument by mutableStateOf<Pair<String, String>?>(null)
         private set
     val archiveDocuments: List<ArchiveDocument> get() = (inspection ?: character)?.documents.orEmpty()
@@ -84,6 +89,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     private var inspection: CharacterAssets? = null
     private var character: CharacterAssets? = null
+    private var textureBudgets = emptyMap<String, Long>()
     private val queue = Channel<Command>(Channel.UNLIMITED)
     private var engine: CoreBridge? = null
     private var refresh: Job? = null
@@ -168,11 +174,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     suspend fun previewTextures(scene: Scene, thumbnail: Boolean): Map<String, ImageBitmap> {
         val source = character ?: return emptyMap()
         val current = textures
+        val budgets = textureBudgets
         return withContext(Dispatchers.IO) {
             val ids = scene.layers.map { it.asset }.distinct()
-            val budget = (if (thumbnail) 48_000L else 2_097_152L) / ids.size.coerceAtLeast(1)
+            val budget = if (thumbnail) (524_288L / ids.size.coerceAtLeast(1)).coerceIn(131_072L, 262_144L)
+            else (16_777_216L / ids.size.coerceAtLeast(1)).coerceIn(2_097_152L, 4_194_304L)
             buildMap {
-                for (id in ids) (current[id] ?: source.texture(id, budget))?.let { put(id, it) }
+                for (id in ids) {
+                    val reusable = current[id]?.takeIf { thumbnail || (budgets[id] ?: 0L) >= budget }
+                    (reusable ?: source.texture(id, budget))?.let { put(id, it) }
+                }
             }
         }
     }
@@ -219,6 +230,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         character = null
         currentCharacter = null
         textures = emptyMap()
+        textureBudgets = emptyMap()
+        overlayVisibleBounds = OverlayVisibleBounds()
         player.activity(false, SystemClock.elapsedRealtime())
         CompanionWidget.clear(getApplication())
     }
@@ -229,6 +242,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "runtime.start" -> {
                 val (entries, key) = withContext(Dispatchers.IO) { packages.entries() to library.selected() }
                 libraryEntries = entries
+                refreshAvatars(entries)
                 if (entries.any { it.key == key }) changeCharacter(checkNotNull(key))
                 else CompanionWidget.clear(getApplication())
             }
@@ -281,6 +295,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 val preview = packagePreview ?: return
                 val entry = withContext(Dispatchers.IO) { packages.install(preview) }
                 libraryEntries = withContext(Dispatchers.IO) { packages.entries() }
+                refreshAvatars(libraryEntries)
                 packagePreview = null
                 installed = entry
             }
@@ -315,6 +330,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     loadTextures(restored)
                     check(accept(restored)) { "Player 场景恢复失败。" }
                 }
+                if (result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
+                    val frame = player.sample(SystemClock.elapsedRealtime())
+                    val bitmaps = textures
+                    if (frame != null && bitmaps.isNotEmpty()) {
+                        overlayVisibleBounds = withContext(Dispatchers.IO) { computeVisibleBounds(frame, bitmaps) }
+                    }
+                }
                 if (command.method == "chat.send" && active && state?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
                     queue.trySend(Command("memory.extract", JSONObject()))
                 }
@@ -336,8 +358,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 "${next.entry.name} 的初始场景无效"
             }
             val nextState = decodeState(checkNotNull(started.view))
-            val imageSet = collectTextures(started, next, emptyMap())
+            val (imageSet, budgets) = collectTextures(started, next, emptyMap(), emptyMap())
             check(imageSet.isNotEmpty()) { "${next.entry.name} 缺少可用立绘" }
+            val nextBounds = withContext(Dispatchers.IO) {
+                nextPlayer.sample(now)?.let { computeVisibleBounds(it, imageSet) } ?: OverlayVisibleBounds()
+            }
             bridge.call("runtime.save")
             if (!active) bridge.call("runtime.activity", json("active" to false)).presentation.forEach {
                 check(nextPlayer.receive(it, now))
@@ -346,6 +371,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             nextPlayer.activity(active, SystemClock.elapsedRealtime())
             player = nextPlayer
             textures = imageSet
+            textureBudgets = budgets
+            overlayVisibleBounds = nextBounds
             state = nextState
             character = next
             currentCharacter = next.entry
@@ -359,12 +386,32 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         publishSystemState(checkNotNull(state))
     }
 
-    private suspend fun loadTextures(result: CoreBridge.Result) {
-        val current = character ?: return
-        textures = collectTextures(result, current, textures)
+    private fun refreshAvatars(entries: List<CharacterEntry>) {
+        val missing = entries.map { it.key }.distinct().filter { it !in characterAvatars }
+        if (missing.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                buildMap {
+                    for (key in missing) packages.avatar(key)?.let { put(key, it) }
+                }
+            }
+            if (loaded.isNotEmpty()) characterAvatars = characterAvatars + loaded
+        }
     }
 
-    private suspend fun collectTextures(result: CoreBridge.Result, character: CharacterAssets, cached: Map<String, ImageBitmap>): Map<String, ImageBitmap> {
+    private suspend fun loadTextures(result: CoreBridge.Result) {
+        val current = character ?: return
+        val (nextTextures, nextBudgets) = collectTextures(result, current, textures, textureBudgets)
+        textures = nextTextures
+        textureBudgets = nextBudgets
+    }
+
+    private suspend fun collectTextures(
+        result: CoreBridge.Result,
+        character: CharacterAssets,
+        cached: Map<String, ImageBitmap>,
+        cachedBudgets: Map<String, Long>,
+    ): Pair<Map<String, ImageBitmap>, Map<String, Long>> {
         val frame = result.presentation.asReversed().firstNotNullOfOrNull { event ->
             val payload = event.optJSONObject("payload")
             when (event.optString("kind")) {
@@ -372,7 +419,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 "describe", "state" -> payload
                 else -> null
             }
-        } ?: return cached
+        } ?: return cached to cachedBudgets
         val ids = frame.getJSONArray("assets").strings().distinct()
         val layers = frame.getJSONArray("layers")
         val pool = frame.getJSONArray("pool")
@@ -380,14 +427,84 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         check(visible.isNotEmpty() && ids.containsAll(visible)) { "场景缺少可见图层" }
         check(ids.size <= 128) { "场景图层素材数量超限" }
         return withContext(Dispatchers.IO) {
-            val mainBudget = 4_194_304L / visible.size
-            val variantBudget = 4_194_304L / (ids.size - visible.size).coerceAtLeast(1)
-            ids.associateWith { id ->
+            val mainBudget = (20_971_520L / visible.size).coerceIn(2_097_152L, 4_194_304L)
+            val variantBudget = (16_777_216L / (ids.size - visible.size).coerceAtLeast(1)).coerceIn(1_048_576L, 2_097_152L)
+            val nextTextures = mutableMapOf<String, ImageBitmap>()
+            val nextBudgets = mutableMapOf<String, Long>()
+            for (id in ids) {
                 val pixels = if (id in visible) mainBudget else variantBudget
-                cached[id]?.takeIf { it.width.toLong() * it.height <= pixels }
-                    ?: checkNotNull(character.texture(id, pixels)) { "素材不可读取：$id" }
+                val existing = cached[id]
+                val existingBudget = cachedBudgets[id] ?: 0L
+                if (existing != null && existingBudget >= pixels) {
+                    nextTextures[id] = existing
+                    nextBudgets[id] = existingBudget
+                } else {
+                    nextTextures[id] = checkNotNull(character.texture(id, pixels)) { "素材不可读取：$id" }
+                    nextBudgets[id] = pixels
+                }
             }
+            nextTextures to nextBudgets
         }
+    }
+
+    private fun computeVisibleBounds(frame: MotionFrame, bitmaps: Map<String, ImageBitmap>): OverlayVisibleBounds {
+        val viewW = 184
+        val viewH = 220
+        val placement = SpritePlacement().apply { place(frame, viewW, viewH) }
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+
+        for (layer in frame.layers) {
+            if (layer.opacity <= 0.08f || layer.width <= 0f || layer.height <= 0f || layer.scale <= 0f) continue
+            val id = layer.assetAt(frame.elapsed) ?: continue
+            val bmp = bitmaps[id]?.asAndroidBitmap() ?: continue
+            val bw = bmp.width
+            val bh = bmp.height
+            if (bw < 1 || bh < 1) continue
+            val stepX = (bw / 48).coerceAtLeast(1)
+            val stepY = (bh / 48).coerceAtLeast(1)
+            var bMinX = bw
+            var bMinY = bh
+            var bMaxX = -1
+            var bMaxY = -1
+            var y = 0
+            while (y < bh) {
+                var x = 0
+                while (x < bw) {
+                    if ((bmp.getPixel(x, y) ushr 24) > 20) {
+                        if (x < bMinX) bMinX = x
+                        if (x > bMaxX) bMaxX = x
+                        if (y < bMinY) bMinY = y
+                        if (y > bMaxY) bMaxY = y
+                    }
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (bMaxX < bMinX || bMaxY < bMinY) continue
+            val cx = layer.left + layer.width / 2f
+            val cy = layer.top + layer.height / 2f
+            val lLeft = cx + ((bMinX.toFloat() / bw) - 0.5f) * layer.width * layer.scale
+            val lRight = cx + (((bMaxX + stepX).coerceAtMost(bw).toFloat() / bw) - 0.5f) * layer.width * layer.scale
+            val lTop = cy + ((bMinY.toFloat() / bh) - 0.5f) * layer.height * layer.scale
+            val lBottom = cy + (((bMaxY + stepY).coerceAtMost(bh).toFloat() / bh) - 0.5f) * layer.height * layer.scale
+            val vx1 = (placement.left + lLeft * placement.scaleX) / viewW
+            val vx2 = (placement.left + lRight * placement.scaleX) / viewW
+            val vy1 = (placement.top + lTop * placement.scaleY) / viewH
+            val vy2 = (placement.top + lBottom * placement.scaleY) / viewH
+            minX = minOf(minX, vx1, vx2)
+            maxX = maxOf(maxX, vx1, vx2)
+            minY = minOf(minY, vy1, vy2)
+            maxY = maxOf(maxY, vy1, vy2)
+        }
+        if (!minX.isFinite() || !minY.isFinite() || maxX <= minX || maxY <= minY) return OverlayVisibleBounds()
+        val left = minX.coerceIn(0f, 0.45f)
+        val top = minY.coerceIn(0f, 0.45f)
+        val right = maxX.coerceIn((left + 0.25f).coerceAtMost(1f), 1f)
+        val bottom = maxY.coerceIn((top + 0.25f).coerceAtMost(1f), 1f)
+        return OverlayVisibleBounds(left, top, right, bottom)
     }
 
     private fun accept(result: CoreBridge.Result): Boolean {

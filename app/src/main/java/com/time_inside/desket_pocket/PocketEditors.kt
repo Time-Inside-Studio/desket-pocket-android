@@ -1,46 +1,98 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package com.time_inside.desket_pocket
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kotlin.math.cos
 import kotlin.math.sin
@@ -48,27 +100,77 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
-internal fun EditorField(label: String, value: String, update: (String) -> Unit, limit: Int, multiline: Boolean = false, secret: Boolean = false) {
-    OutlinedTextField(value, { if (it.length <= limit) update(it) }, label = { Text(label) }, modifier = Modifier.fillMaxWidth(),
-        singleLine = !multiline, maxLines = if (multiline) 6 else 1,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None)
+internal fun EditorField(
+    label: String,
+    value: String,
+    update: (String) -> Unit,
+    limit: Int,
+    multiline: Boolean = false,
+    secret: Boolean = false,
+    placeholder: String = "",
+    supporting: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    var revealed by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = { if (it.length <= limit) update(it) },
+        label = { Text(label) },
+        placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
+        supportingText = if (supporting.isNotBlank()) ({ Text(supporting) }) else null,
+        trailingIcon = if (secret) {
+            {
+                IconButton(onClick = { revealed = !revealed }) {
+                    Icon(
+                        imageVector = if (revealed) PocketIcons.Hide else PocketIcons.Visibility,
+                        contentDescription = if (revealed) "隐藏密钥" else "显示密钥",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        } else null,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        singleLine = !multiline,
+        maxLines = if (multiline) 6 else 1,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = if (secret && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
+    )
 }
 
 @Composable
-private fun Toggle(label: String, value: Boolean, update: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value, role = Role.Checkbox, onValueChange = update),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Checkbox(checked = value, onCheckedChange = null)
-        Text(label)
+private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, update: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(MaterialTheme.shapes.small)
+            .toggleable(value = value, enabled = enabled, role = Role.Switch, onValueChange = update)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = value, onCheckedChange = null, enabled = enabled)
     }
 }
 
 @Composable
 private fun DeleteDialog(label: String, selected: String?, dismiss: () -> Unit, confirm: (String) -> Unit) {
     if (selected == null) return
-    AlertDialog(onDismissRequest = dismiss, title = { Text("删除$label？") }, text = { Text("此操作会移除本机保存的$label。") },
-        confirmButton = { TextButton(onClick = { confirm(selected) }) { Text("确认删除") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+    AlertDialog(
+        onDismissRequest = dismiss,
+        icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+        title = { Text("删除$label？") },
+        text = { Text("此操作会永久移除本机保存的该$label，无法撤销。") },
+        confirmButton = {
+            TextButton(
+                onClick = { confirm(selected) },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text("确认删除") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+    )
 }
 
 @Composable
@@ -76,65 +178,192 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
     val enabled = model.foreground && !model.busy
     val active = pocket.details.optJSONObject("session")?.optString("id")
     val rows = pocket.details.rows("sessions")
-    var title by rememberSaveable { mutableStateOf("") }
+    var newTitle by rememberSaveable { mutableStateOf("") }
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
     var delete by rememberSaveable { mutableStateOf<String?>(null) }
+    var editTitle by rememberSaveable { mutableStateOf("") }
     var summary by rememberSaveable { mutableStateOf("") }
     var pinned by rememberSaveable { mutableStateOf(false) }
     var archived by rememberSaveable { mutableStateOf(false) }
     var policy by rememberSaveable { mutableStateOf("timeline") }
+
     PageBody {
-        EditorField("新会话名称", title, { title = it }, 80)
-        Button(onClick = { if (model.command("session.create", json("title" to title))) { title = ""; onSelected() } }, enabled = enabled) { Text("新建会话") }
+        // Quick create session card
+        Section("新建会话", "创建独立对话线程，按需设置记忆范围") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { if (it.length <= 80) newTitle = it },
+                    placeholder = { Text("输入会话名称（可留空）") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        if (model.command("session.create", json("title" to newTitle))) {
+                            newTitle = ""
+                            onSelected()
+                        }
+                    },
+                    enabled = enabled,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.heightIn(min = 52.dp),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建")
+                }
+            }
+        }
+
+        SectionLabel("全部会话（${rows.size}）")
         for (session in rows) {
             val id = session.getString("id")
-            val states = buildList {
-                add("${session.optInt("messageCount")} 条消息")
-                if (id == active) add("当前")
-                if (session.optBoolean("pinned")) add("置顶")
-                if (session.optBoolean("archived")) add("已归档")
-            }
-            Section(session.getString("title"), states.joinToString(" · ")) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action("打开", enabled) { if (model.command("session.select", json("id" to id))) onSelected() }
-                    Action("设置", enabled) {
-                        edit = id
-                        title = session.getString("title")
-                        summary = session.optString("summary")
-                        pinned = session.optBoolean("pinned")
-                        archived = session.optBoolean("archived")
-                        policy = session.optString("memoryPolicy", "timeline")
+            val isCurrent = id == active
+            val isPinned = session.optBoolean("pinned")
+            val isArchived = session.optBoolean("archived")
+            Surface(
+                onClick = { if (enabled && model.command("session.select", json("id" to id))) onSelected() },
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (isCurrent) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)) else null,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = session.getString("title"),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            StatusPill(
+                                text = "${session.optInt("messageCount")} 条消息",
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (isCurrent) {
+                                StatusPill(
+                                    text = "当前",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            if (isPinned) StatusPill("置顶")
+                            if (isArchived) {
+                                StatusPill(
+                                    text = "已归档",
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                            }
+                        }
                     }
-                    Action("删除", enabled && rows.size > 1) { delete = id }
+                    IconButton(
+                        enabled = enabled,
+                        onClick = {
+                            edit = id
+                            editTitle = session.getString("title")
+                            summary = session.optString("summary")
+                            pinned = isPinned
+                            archived = isArchived
+                            policy = session.optString("memoryPolicy", "timeline")
+                        },
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = "编辑会话")
+                    }
+                    IconButton(
+                        enabled = enabled && rows.size > 1,
+                        onClick = { delete = id },
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "删除会话",
+                            tint = if (enabled && rows.size > 1) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                        )
+                    }
                 }
             }
         }
     }
+
     edit?.let { id ->
-        AlertDialog(onDismissRequest = { edit = null; title = "" }, title = { Text("会话设置") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                EditorField("会话名称", title, { title = it }, 80)
-                EditorField("会话摘要", summary, { summary = it }, 2000, multiline = true)
-                Toggle("置顶", pinned) { pinned = it }
-                Toggle("归档", archived) { archived = it }
-                Text("记忆范围")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((value, label) in listOf("timeline" to "时间线", "isolated" to "隔离", "global" to "全局")) {
-                        FilterChip(selected = value == policy, onClick = { policy = value }, label = { Text(label) })
+        val policies = listOf("timeline" to "时间线", "isolated" to "隔离", "global" to "全局")
+        AlertDialog(
+            onDismissRequest = { edit = null },
+            title = { Text("会话设置") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    EditorField("会话名称", editTitle, { editTitle = it }, 80)
+                    EditorField("会话摘要", summary, { summary = it }, 2000, multiline = true)
+                    Toggle("置顶会话", pinned) { pinned = it }
+                    Toggle("归档会话", archived) { archived = it }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("记忆范围", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            policies.forEachIndexed { index, (value, label) ->
+                                SegmentedButton(
+                                    selected = value == policy,
+                                    onClick = { policy = value },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = policies.size),
+                                    icon = {},
+                                ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                            }
+                        }
                     }
                 }
-            }
-        }, confirmButton = { TextButton(onClick = {
-            if (model.command("session.update", json("id" to id, "patch" to json("title" to title, "summary" to summary,
-                    "pinned" to pinned, "archived" to archived, "memoryPolicy" to policy)))) { edit = null; title = "" }
-        }, enabled = enabled && title.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(onClick = { edit = null; title = "" }) { Text("取消") } })
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (model.command(
+                                "session.update",
+                                json(
+                                    "id" to id,
+                                    "patch" to json(
+                                        "title" to editTitle,
+                                        "summary" to summary,
+                                        "pinned" to pinned,
+                                        "archived" to archived,
+                                        "memoryPolicy" to policy,
+                                    ),
+                                ),
+                            )
+                        ) {
+                            edit = null
+                        }
+                    },
+                    enabled = enabled && editTitle.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } },
+        )
     }
-    DeleteDialog("会话", delete, { delete = null }) { id -> if (model.command("session.delete", json("id" to id))) delete = null }
+    DeleteDialog("会话", delete, { delete = null }) { id ->
+        if (model.command("session.delete", json("id" to id))) delete = null
+    }
 }
 
 @Composable
 internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
     var query by rememberSaveable { mutableStateOf("") }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var pinned by rememberSaveable { mutableStateOf(false) }
     var delete by rememberSaveable { mutableStateOf<String?>(null) }
@@ -142,50 +371,209 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
     var editedText by rememberSaveable { mutableStateOf("") }
     var editedPinned by rememberSaveable { mutableStateOf(false) }
     val enabled = model.foreground && !model.busy
-    PageBody {
-        pocket.details.optJSONObject("memorySettings")?.let { settings ->
-            Section("自动整理", "${settings.optInt("pending")} 条待整理消息") {
-                Toggle("记录待整理内容", settings.optBoolean("automatic")) {
-                    if (enabled) model.command("memory.settings", json("enabled" to it))
+    val rows = pocket.details.rows("memories")
+
+    Box(Modifier.fillMaxSize()) {
+        PageBody(bottomPadding = 88.dp) {
+            // Search & Recall Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "输入关键词或一句话召回记忆",
+                    limit = 2000,
+                    modifier = Modifier.weight(1f),
+                    onSearch = { if (enabled) model.command("memory.list", json("query" to query.trim())) },
+                )
+                FilledTonalButton(
+                    onClick = { model.command("memory.list", json("query" to query.trim())) },
+                    enabled = enabled,
+                    shape = CircleShape,
+                    modifier = Modifier.heightIn(min = 50.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                ) { Text("查找") }
+            }
+
+            // Auto Extract Settings Banner
+            pocket.details.optJSONObject("memorySettings")?.let { settings ->
+                val pending = settings.optInt("pending")
+                GroupedSurface {
+                    SwitchRow(
+                        title = "自动记录待整理内容",
+                        subtitle = if (pending > 0) "当前有 $pending 条待整理对话消息" else "暂无待整理消息",
+                        checked = settings.optBoolean("automatic"),
+                        enabled = enabled,
+                        icon = PocketIcons.Memory,
+                    ) {
+                        if (enabled) model.command("memory.settings", json("enabled" to it))
+                    }
+                    if (pending > 0) {
+                        GroupedDivider()
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            FilledTonalButton(
+                                onClick = { model.command("memory.extract") },
+                                enabled = enabled,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Text("整理 $pending 条待处理记忆")
+                            }
+                        }
+                    }
                 }
-                Action("整理待处理记忆", enabled && settings.optInt("pending") > 0) { model.command("memory.extract") }
+            }
+
+            SectionLabel("长期记忆（${rows.size}）")
+            if (rows.isEmpty()) {
+                EmptyStateCard(
+                    icon = PocketIcons.Memory,
+                    title = "暂无匹配的长期记忆",
+                    detail = "点击右下角记录重要偏好或事实，聊天时伙伴会自动召回。",
+                )
+            } else {
+                for (row in rows) {
+                    val isPinned = row.optBoolean("pinned")
+                    val conflict = row.optBoolean("conflict")
+                    val category = row.optString("categoryName")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = row.getString("text"),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    enabled = enabled,
+                                    onClick = {
+                                        edit = row.getString("id")
+                                        editedText = row.getString("text")
+                                        editedPinned = isPinned
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "编辑记忆", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    enabled = enabled,
+                                    onClick = { delete = row.getString("id") },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "忘记记忆",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (category.isNotBlank()) {
+                                    StatusPill(
+                                        text = category,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (isPinned) {
+                                    StatusPill(
+                                        text = "已置顶",
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                                if (conflict) {
+                                    StatusPill(
+                                        text = "与其他记忆冲突",
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        Section("召回预览") {
-            EditorField("输入关键词或一句话", query, { query = it }, 2000)
-            Action("查找记忆", enabled) { model.command("memory.list", json("query" to query.trim())) }
-        }
-        Section("记住一件事") {
-            EditorField("记忆内容", draft, { draft = it }, 2000, multiline = true)
-            Toggle("置顶", pinned) { pinned = it }
-            Button(onClick = {
-                if (model.command("memory.add", json("text" to draft, "pinned" to pinned))) { draft = ""; pinned = false }
-            }, enabled = enabled && draft.isNotBlank()) { Text("保存记忆") }
-        }
-        val rows = pocket.details.rows("memories")
-        if (rows.isEmpty()) Text("暂无匹配的长期记忆")
-        for (row in rows) Section(row.getString("text"), row.optString("categoryName") + if (row.optBoolean("pinned")) " · 已置顶" else "") {
-            if (row.optBoolean("conflict")) Text("与其他记忆存在冲突", color = MaterialTheme.colorScheme.error)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("编辑", enabled) {
-                    edit = row.getString("id")
-                    editedText = row.getString("text")
-                    editedPinned = row.optBoolean("pinned")
-                }
-                Action("忘记", enabled) { delete = row.getString("id") }
-            }
-        }
+
+        ExtendedFloatingActionButton(
+            onClick = { if (enabled) adding = true },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("记住一件事") },
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp),
+        )
     }
-    edit?.let { id -> AlertDialog(onDismissRequest = { edit = null }, title = { Text("编辑记忆") }, text = {
-        Column {
-            EditorField("记忆内容", editedText, { editedText = it }, 600, multiline = true)
-            Toggle("置顶", editedPinned) { editedPinned = it }
-        }
-    }, confirmButton = { TextButton(onClick = {
-        if (model.command("memory.update", json("id" to id, "text" to editedText, "pinned" to editedPinned))) edit = null
-    }, enabled = enabled && editedText.isNotBlank()) { Text("保存") } },
-        dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } }) }
-    DeleteDialog("记忆", delete, { delete = null }) { id -> if (model.command("memory.delete", json("id" to id))) delete = null }
+
+    if (adding) {
+        AlertDialog(
+            onDismissRequest = { adding = false },
+            title = { Text("记住一件事") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    EditorField("记忆内容", draft, { draft = it }, 2000, multiline = true, placeholder = "例如：我平时喜欢喝无糖乌龙茶")
+                    Toggle("置顶该记忆", pinned) { pinned = it }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (model.command("memory.add", json("text" to draft, "pinned" to pinned))) {
+                            draft = ""
+                            pinned = false
+                            adding = false
+                        }
+                    },
+                    enabled = enabled && draft.isNotBlank(),
+                ) { Text("保存记忆") }
+            },
+            dismissButton = { TextButton(onClick = { adding = false }) { Text("取消") } },
+        )
+    }
+
+    edit?.let { id ->
+        AlertDialog(
+            onDismissRequest = { edit = null },
+            title = { Text("编辑记忆") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    EditorField("记忆内容", editedText, { editedText = it }, 600, multiline = true)
+                    Toggle("置顶该记忆", editedPinned) { editedPinned = it }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (model.command("memory.update", json("id" to id, "text" to editedText, "pinned" to editedPinned))) edit = null
+                    },
+                    enabled = enabled && editedText.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } },
+        )
+    }
+
+    DeleteDialog("记忆", delete, { delete = null }) { id ->
+        if (model.command("memory.delete", json("id" to id))) delete = null
+    }
 }
 
 @Composable
@@ -199,46 +587,243 @@ internal fun EventsPage(model: PocketViewModel, pocket: PocketState) {
     var annual by rememberSaveable { mutableStateOf(false) }
     var active by rememberSaveable { mutableStateOf(true) }
     var delete by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickDate by remember { mutableStateOf(false) }
+    var pickTime by remember { mutableStateOf(false) }
     val enabled = model.foreground && !model.busy
+    val formatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm") }
+
+    fun parsedDateTime(): LocalDateTime = runCatching { LocalDateTime.parse(at, formatter) }
+        .getOrElse { LocalDateTime.now(ZoneId.of("Asia/Shanghai")).plusHours(1) }
+
     fun load(row: JSONObject?) {
         title = row?.optString("title").orEmpty()
-        at = row?.optString("when") ?: LocalDateTime.now(ZoneId.of("Asia/Shanghai")).plusHours(1).format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
+        at = row?.optString("when") ?: LocalDateTime.now(ZoneId.of("Asia/Shanghai")).plusHours(1).format(formatter)
         lead = (row?.optInt("remindMinutes") ?: 0).toString()
         annual = row?.optBoolean("annual") == true
         active = row?.optBoolean("enabled", true) ?: true
         edit = row?.getString("id") ?: ""
     }
-    PageBody {
-        if (!PocketNotices.allowed(context) && android.os.Build.VERSION.SDK_INT >= 33) {
-            Action("开启系统通知", enabled) { permissions.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
-        }
-        Button(onClick = { load(null) }, enabled = enabled) { Text("添加事件") }
-        val events = pocket.details.rows("events")
-        if (events.isEmpty()) Text("暂无重要事件")
-        for (event in events.sortedBy { it.optString("when") }) Section(event.getString("title"),
-            "${event.getString("when").replace('T', ' ')} · 北京时间" + if (event.optBoolean("annual")) " · 每年" else "") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("编辑", enabled) { load(event) }
-                Action("删除", enabled) { delete = event.getString("id") }
+
+    val events = pocket.details.rows("events").sortedBy { it.optString("when") }
+
+    Box(Modifier.fillMaxSize()) {
+        PageBody(bottomPadding = 88.dp) {
+            if (!PocketNotices.allowed(context) && android.os.Build.VERSION.SDK_INT >= 33) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Default.Notifications, contentDescription = null)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("未开启系统通知权限", style = MaterialTheme.typography.titleSmall)
+                            Text("开启后才能准时收到重要事件提醒。", style = MaterialTheme.typography.bodySmall)
+                        }
+                        FilledTonalButton(
+                            onClick = { permissions.launch(android.Manifest.permission.POST_NOTIFICATIONS) },
+                            enabled = enabled,
+                        ) { Text("开启") }
+                    }
+                }
+            }
+
+            SectionLabel("重要事件（${events.size}）")
+            if (events.isEmpty()) {
+                EmptyStateCard(
+                    icon = PocketIcons.Event,
+                    title = "暂无重要事件",
+                    detail = "记录生日、纪念日或重要日程，伙伴会按北京时间提醒你。",
+                )
+            } else {
+                for (event in events) {
+                    val isEnabled = event.optBoolean("enabled", true)
+                    val isAnnual = event.optBoolean("annual")
+                    val remind = event.optInt("remindMinutes", 0)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(event.getString("title"), style = MaterialTheme.typography.titleMedium)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(
+                                        PocketIcons.Clock,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "${event.getString("when").replace('T', ' ')} · 北京时间",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusPill(
+                                        text = if (isEnabled) "提醒已启" else "已暂停",
+                                        containerColor = if (isEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = if (isEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (isAnnual) StatusPill("每年重复")
+                                    if (remind > 0) StatusPill("提前 $remind 分钟")
+                                }
+                            }
+                            IconButton(enabled = enabled, onClick = { load(event) }) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑事件")
+                            }
+                            IconButton(enabled = enabled, onClick = { delete = event.getString("id") }) {
+                                Icon(Icons.Default.Delete, contentDescription = "删除事件", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        ExtendedFloatingActionButton(
+            onClick = { if (enabled) load(null) },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("添加事件") },
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp),
+        )
     }
+
     edit?.let { id ->
-        AlertDialog(onDismissRequest = { edit = null }, title = { Text("重要事件") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                EditorField("事件名称", title, { title = it }, 160)
-                EditorField("日期时间 · YYYY-MM-DDTHH:mm", at, { at = it }, 16)
-                EditorField("提前提醒（分钟）", lead, { lead = it }, 5)
-                Toggle("每年重复", annual) { annual = it }
-                Toggle("启用提醒", active) { active = it }
+        val dt = parsedDateTime()
+        val dateText = dt.toLocalDate().toString()
+        val timeText = "%02d:%02d".format(dt.hour, dt.minute)
+
+        AlertDialog(
+            onDismissRequest = { edit = null },
+            title = { Text(if (id.isEmpty()) "添加重要事件" else "编辑重要事件") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    EditorField("事件名称", title, { title = it }, 160, placeholder = "例如：朋友生日、项目发布")
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("事件时间（北京时间）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { pickDate = true },
+                                modifier = Modifier.weight(1.25f),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Icon(PocketIcons.Event, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(dateText, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { pickTime = true },
+                                modifier = Modifier.weight(1f),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Icon(PocketIcons.Clock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(timeText, maxLines = 1)
+                            }
+                        }
+                    }
+                    EditorField(
+                        label = "提前提醒（分钟）",
+                        value = lead,
+                        update = { lead = it.filter(Char::isDigit) },
+                        limit = 5,
+                        keyboardType = KeyboardType.Number,
+                        supporting = "填 0 表示准点提醒",
+                    )
+                    Toggle("每年重复", annual) { annual = it }
+                    Toggle("启用系统提醒", active) { active = it }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (model.command(
+                                "event.save",
+                                json(
+                                    "id" to id,
+                                    "title" to title,
+                                    "when" to at,
+                                    "annual" to annual,
+                                    "remindMinutes" to lead.toIntOrNull(),
+                                    "enabled" to active,
+                                    "generate" to false,
+                                ),
+                            )
+                        ) {
+                            edit = null
+                        }
+                    },
+                    enabled = enabled && title.isNotBlank() && at.length == 16 && lead.toIntOrNull() != null,
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } },
+        )
+
+        if (pickDate) {
+            val initialMillis = dt.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+            DatePickerDialog(
+                onDismissRequest = { pickDate = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                            at = LocalDateTime.of(picked, dt.toLocalTime()).format(formatter)
+                        }
+                        pickDate = false
+                    }) { Text("确定") }
+                },
+                dismissButton = { TextButton(onClick = { pickDate = false }) { Text("取消") } },
+            ) {
+                DatePicker(state = pickerState)
             }
-        }, confirmButton = { TextButton(onClick = {
-            if (model.command("event.save", json("id" to id, "title" to title, "when" to at, "annual" to annual,
-                    "remindMinutes" to lead.toIntOrNull(), "enabled" to active, "generate" to false))) edit = null
-        }, enabled = enabled && title.isNotBlank() && at.length == 16 && lead.toIntOrNull() != null) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } })
+        }
+
+        if (pickTime) {
+            val timeState = rememberTimePickerState(initialHour = dt.hour, initialMinute = dt.minute, is24Hour = true)
+            AlertDialog(
+                onDismissRequest = { pickTime = false },
+                title = { Text("选择时间") },
+                text = {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TimePicker(state = timeState)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        at = LocalDateTime.of(dt.toLocalDate(), LocalTime.of(timeState.hour, timeState.minute)).format(formatter)
+                        pickTime = false
+                    }) { Text("确定") }
+                },
+                dismissButton = { TextButton(onClick = { pickTime = false }) { Text("取消") } },
+            )
+        }
     }
-    DeleteDialog("事件", delete, { delete = null }) { id -> if (model.command("event.delete", json("id" to id))) delete = null }
+
+    DeleteDialog("事件", delete, { delete = null }) { id ->
+        if (model.command("event.delete", json("id" to id))) delete = null
+    }
 }
 
 @Composable
@@ -254,8 +839,9 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
     var active by rememberSaveable { mutableStateOf(true) }
     var delete by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = pocket.details.optJSONObject("selectedEntry")
+
     if (selected != null && edit != null && edit == selected.optString("id") && !loaded) {
-        androidx.compose.runtime.LaunchedEffect(edit, selected) {
+        LaunchedEffect(edit, selected) {
             title = selected.optString("title")
             content = selected.optString("content")
             keywords = selected.optJSONArray("keywords").strings().joinToString("，")
@@ -264,40 +850,154 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
             loaded = true
         }
     }
-    PageBody {
-        Section("个人世界书", "当前上下文预算 ${book.optInt("budget")} 字") {
-            Toggle("启用个人世界书", book.optBoolean("enabled")) { if (enabled) model.command("book.settings", json("enabled" to it)) }
-        }
-        Button(onClick = { title = ""; content = ""; keywords = ""; always = false; active = true; edit = ""; loaded = true }, enabled = enabled) {
-            Text("新增条目")
-        }
-        for (entry in book.rows("entries")) Section(entry.getString("title"), if (entry.optBoolean("enabled")) "启用" else "停用") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("编辑", enabled) {
-                    val id = entry.getString("id")
-                    if (model.command("book.entry", json("id" to id))) { loaded = false; edit = id }
+
+    val entries = book.rows("entries")
+
+    Box(Modifier.fillMaxSize()) {
+        PageBody(bottomPadding = 88.dp) {
+            GroupedSurface {
+                SwitchRow(
+                    title = "启用个人世界书",
+                    subtitle = "当前上下文预算 ${book.optInt("budget")} 字",
+                    checked = book.optBoolean("enabled"),
+                    enabled = enabled,
+                    icon = PocketIcons.Worldbook,
+                ) {
+                    if (enabled) model.command("book.settings", json("enabled" to it))
                 }
-                Action("删除", enabled) { delete = entry.getString("id") }
+            }
+
+            SectionLabel("词条列表（${entries.size}）")
+            if (entries.isEmpty()) {
+                EmptyStateCard(
+                    icon = PocketIcons.Worldbook,
+                    title = "还没有世界书词条",
+                    detail = "添加背景设定、人物约定或关键词触发的知识词条，丰富对话上下文。",
+                )
+            } else {
+                for (entry in entries) {
+                    val isEnabled = entry.optBoolean("enabled")
+                    val isAlways = entry.optBoolean("always")
+                    val openEntry = {
+                        val id = entry.getString("id")
+                        if (enabled && model.command("book.entry", json("id" to id))) {
+                            loaded = false
+                            edit = id
+                        }
+                    }
+                    Surface(
+                        onClick = openEntry,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(entry.getString("title"), style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusPill(
+                                        text = if (isEnabled) "启用中" else "已停用",
+                                        containerColor = if (isEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = if (isEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (isAlways) StatusPill("常驻")
+                                }
+                            }
+                            IconButton(enabled = enabled, onClick = openEntry) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑条目")
+                            }
+                            IconButton(enabled = enabled, onClick = { delete = entry.getString("id") }) {
+                                Icon(Icons.Default.Delete, contentDescription = "删除条目", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        ExtendedFloatingActionButton(
+            onClick = {
+                if (enabled) {
+                    title = ""
+                    content = ""
+                    keywords = ""
+                    always = false
+                    active = true
+                    edit = ""
+                    loaded = true
+                }
+            },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("新增条目") },
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp),
+        )
     }
+
     edit?.let { id ->
-        if (loaded) AlertDialog(onDismissRequest = { edit = null }, title = { Text("世界书条目") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                EditorField("标题", title, { title = it }, 100)
-                EditorField("内容", content, { content = it }, 6000, multiline = true)
-                EditorField("关键词 · 用逗号分隔", keywords, { keywords = it }, 2000)
-                Toggle("常驻条目", always) { always = it }
-                Toggle("启用条目", active) { active = it }
-            }
-        }, confirmButton = { TextButton(onClick = {
-            val terms = keywords.split(',', '，').map(String::trim).filter(String::isNotEmpty)
-            if (model.command("book.save", json("id" to id, "title" to title, "content" to content,
-                    "keywords" to JSONArray(terms), "always" to always, "enabled" to active))) edit = null
-        }, enabled = enabled && title.isNotBlank() && content.isNotBlank() && (always || keywords.isNotBlank())) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } })
+        if (loaded) {
+            AlertDialog(
+                onDismissRequest = { edit = null },
+                title = { Text(if (id.isEmpty()) "新增世界书条目" else "编辑世界书条目") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        EditorField("标题", title, { title = it }, 100)
+                        EditorField("内容", content, { content = it }, 6000, multiline = true)
+                        EditorField(
+                            label = "触发关键词",
+                            value = keywords,
+                            update = { keywords = it },
+                            limit = 2000,
+                            placeholder = "多个关键词用逗号分隔",
+                            supporting = if (always) "常驻条目会在每次对话中生效" else "非常驻条目至少填写一个关键词",
+                        )
+                        Toggle("常驻条目", always) { always = it }
+                        Toggle("启用条目", active) { active = it }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val terms = keywords.split(',', '，').map(String::trim).filter(String::isNotEmpty)
+                            if (model.command(
+                                    "book.save",
+                                    json(
+                                        "id" to id,
+                                        "title" to title,
+                                        "content" to content,
+                                        "keywords" to JSONArray(terms),
+                                        "always" to always,
+                                        "enabled" to active,
+                                    ),
+                                )
+                            ) {
+                                edit = null
+                            }
+                        },
+                        enabled = enabled && title.isNotBlank() && content.isNotBlank() && (always || keywords.isNotBlank()),
+                    ) { Text("保存") }
+                },
+                dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } },
+            )
+        }
     }
-    DeleteDialog("条目", delete, { delete = null }) { id -> if (model.command("book.delete", json("id" to id))) delete = null }
+
+    DeleteDialog("条目", delete, { delete = null }) { id ->
+        if (model.command("book.delete", json("id" to id))) delete = null
+    }
 }
 
 @Composable
@@ -305,45 +1005,170 @@ internal fun ArchivePage(model: PocketViewModel, pocket: PocketState, onPreferen
     val character = pocket.details.optJSONObject("character") ?: return
     val identity = character.optJSONObject("identity") ?: JSONObject()
     var source by rememberSaveable { mutableStateOf(false) }
+
     PageBody {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action("当前有效资料", source) { source = false }
-            Action("角色包原文", !source) { source = true }
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = !source,
+                onClick = { source = false },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                icon = {},
+            ) { Text("当前有效资料") }
+            SegmentedButton(
+                selected = source,
+                onClick = { source = true },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                icon = {},
+            ) { Text("角色包原文") }
         }
-        Section(identity.optString("name", pocket.name), character.optString("version")) {
-            Text(identity.optString("summary"))
+
+        Section(
+            title = identity.optString("name", pocket.name),
+            detail = "角色档案",
+            badge = character.optString("version"),
+        ) {
+            val summary = identity.optString("summary")
+            if (summary.isNotBlank()) {
+                Text(summary, style = MaterialTheme.typography.bodyMedium)
+            }
             val aliases = identity.optJSONArray("aliases").strings()
-            if (aliases.isNotEmpty()) Text(aliases.joinToString("、"))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("相处方式", onClick = onPreferences)
-                Action("人物关系网", onClick = onRelations)
+            if (aliases.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (alias in aliases) {
+                        StatusPill(
+                            text = alias,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onPreferences, modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium) {
+                    Icon(PocketIcons.Tune, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("相处方式")
+                }
+                FilledTonalButton(onClick = onRelations, modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium) {
+                    Icon(PocketIcons.Relations, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("人物关系网")
+                }
             }
         }
+
         if (!source) {
             val preferences = character.optJSONObject("preferences") ?: JSONObject()
             val personal = listOf("称呼" to "address", "相处关系" to "relationship", "口头禅" to "catchphrase", "备注" to "notes")
-                .mapNotNull { (label, key) -> preferences.optString(key).takeIf { it.isNotBlank() }?.let { "$label · $it" } }
-            if (personal.isNotEmpty()) Section("个人设置") { personal.forEach { Text(it) } }
+                .mapNotNull { (label, key) -> preferences.optString(key).takeIf { it.isNotBlank() }?.let { label to it } }
+            if (personal.isNotEmpty()) {
+                Section("个人设置") {
+                    personal.forEachIndexed { index, (label, value) ->
+                        if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(value, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
         }
+
         val style = character.optJSONArray("styleRules").strings()
-        if (style.isNotEmpty()) Section("性格与表达") { style.forEach { Text(it) } }
-        val facts = character.rows("facts")
-        if (facts.isNotEmpty()) Section("原作事实") {
-            for (fact in facts) Text(fact.optString("text"))
+        if (style.isNotEmpty()) {
+            Section("性格与表达") {
+                style.forEach { BulletLine(it) }
+            }
         }
-        if (model.archiveDocuments.isNotEmpty()) Section("随包文档") {
-            var query by rememberSaveable { mutableStateOf("") }
-            EditorField("搜索文档", query, { query = it }, 120)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (document in model.archiveDocuments.filter { it.title.contains(query, true) || it.relative.contains(query, true) }) {
-                    Action(document.title, model.foreground && !model.busy) { model.command("archive.read", json("id" to document.id)) }
+
+        val facts = character.rows("facts")
+        if (facts.isNotEmpty()) {
+            Section("原作事实") {
+                for (fact in facts) BulletLine(fact.optString("text"))
+            }
+        }
+
+        if (model.archiveDocuments.isNotEmpty()) {
+            Section("随包文档", "${model.archiveDocuments.size} 份资料") {
+                var query by rememberSaveable { mutableStateOf("") }
+                SearchField(query, { query = it }, "搜索随包文档", limit = 120)
+                val filtered = model.archiveDocuments.filter { it.title.contains(query, true) || it.relative.contains(query, true) }
+                if (filtered.isEmpty()) {
+                    Text("没有匹配的文档", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (document in filtered) {
+                            FilledTonalButton(
+                                onClick = { model.command("archive.read", json("id" to document.id)) },
+                                enabled = model.foreground && !model.busy,
+                                shape = MaterialTheme.shapes.medium,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Icon(PocketIcons.Archive, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(document.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    model.archiveDocument?.let { (title, body) -> AlertDialog(onDismissRequest = model::closeDocument, title = { Text(title) },
-        text = { SelectionContainer { Text(body, Modifier.verticalScroll(rememberScrollState())) } },
-        confirmButton = { TextButton(onClick = model::closeDocument) { Text("关闭") } }) }
+
+    model.archiveDocument?.let { (title, body) ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = model::closeDocument,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = model::closeDocument) { Text("关闭") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                SelectionContainer {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 460.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BulletLine(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    }
 }
 
 @Composable
@@ -351,50 +1176,137 @@ internal fun RelationsPage(pocket: PocketState) {
     val character = pocket.details.optJSONObject("character") ?: return
     val rows = character.rows("relationships")
     var selected by rememberSaveable(pocket.name) { mutableStateOf(0) }
+
     PageBody {
-        Section(pocket.name) {
-            if (rows.isEmpty()) Text("当前角色包暂无已收录的关系")
-            if (rows.isNotEmpty()) RelationshipPreview(rows.take(14), selected) { selected = it }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (rows.isEmpty()) {
+            EmptyStateCard(
+                icon = PocketIcons.Relations,
+                title = "暂无人物关系",
+                detail = "当前角色包没有收录关联人物资料。",
+            )
+            return@PageBody
+        }
+
+        Section(pocket.name, "点击节点或标签查看人物关系详情") {
+            RelationshipPreview(
+                centerName = pocket.name,
+                rows = rows.take(14),
+                selection = selected,
+                select = { selected = it },
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 for ((index, row) in rows.withIndex()) {
                     val name = row.optString("name", row.optString("id"))
-                    FilterChip(selected = selected == index, onClick = { selected = index }, label = { Text(name) })
+                    FilterChip(
+                        selected = selected == index,
+                        onClick = { selected = index },
+                        label = { Text(name) },
+                    )
                 }
             }
         }
+
         rows.getOrNull(selected)?.let { row ->
-            Section(row.optString("name"), row.optString("relation", row.optString("relationship"))) {
-                Text(row.optString("summary", row.optString("description", row.optString("note"))))
+            val relationLabel = row.optString("relation", row.optString("relationship"))
+            Section(
+                title = row.optString("name"),
+                badge = relationLabel,
+            ) {
+                val description = row.optString("summary", row.optString("description", row.optString("note")))
+                Text(
+                    text = description.ifBlank { "暂无更多关系描述。" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
     }
 }
 
 private fun relationshipPoint(index: Int, count: Int, center: Offset): Offset {
-    val radius = minOf(center.x, center.y) * .75f
+    val radius = minOf(center.x, center.y) * .68f
     val angle = index * Math.PI * 2 / count - Math.PI / 2
     return center + Offset(cos(angle).toFloat() * radius, sin(angle).toFloat() * radius)
 }
 
 @Composable
-private fun RelationshipPreview(rows: List<JSONObject>, selection: Int, select: (Int) -> Unit) {
+private fun RelationshipPreview(
+    centerName: String,
+    rows: List<JSONObject>,
+    selection: Int,
+    select: (Int) -> Unit,
+) {
     val accent = MaterialTheme.colorScheme.primary
+    val accentContainer = MaterialTheme.colorScheme.primaryContainer
+    val onAccent = MaterialTheme.colorScheme.onPrimary
     val muted = MaterialTheme.colorScheme.outline
-    val dot = MaterialTheme.colorScheme.surface
-    Canvas(Modifier.fillMaxWidth().height(180.dp).pointerInput(rows.size) {
-        detectTapGestures { tap ->
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val nearest = rows.indices.minByOrNull { (relationshipPoint(it, rows.size, center) - tap).getDistance() }
-            if (nearest != null && (relationshipPoint(nearest, rows.size, center) - tap).getDistance() <= 30.dp.toPx()) select(nearest)
-        }
-    }) {
+    val guide = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurface
+    val labelStyle = MaterialTheme.typography.labelSmall
+    val textMeasurer = rememberTextMeasurer()
+    val haptic = LocalHapticFeedback.current
+
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(230.dp)
+            .pointerInput(rows.size) {
+                detectTapGestures { tap ->
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val nearest = rows.indices.minByOrNull { (relationshipPoint(it, rows.size, center) - tap).getDistance() }
+                    if (nearest != null && (relationshipPoint(nearest, rows.size, center) - tap).getDistance() <= 34.dp.toPx()) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        select(nearest)
+                    }
+                }
+            },
+    ) {
+        val orbitRadius = minOf(center.x, center.y) * .68f
+        drawCircle(
+            color = guide.copy(alpha = 0.35f),
+            radius = orbitRadius,
+            center = center,
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
         for (index in rows.indices) {
             val point = relationshipPoint(index, rows.size, center)
-            drawLine(if (index == selection) accent else muted.copy(alpha = .45f), center, point, if (index == selection) 3.dp.toPx() else 1.dp.toPx())
-            drawCircle(if (index == selection) accent else muted, 11.dp.toPx(), point)
-            drawCircle(dot, 3.dp.toPx(), point)
+            val isSelected = index == selection
+            drawLine(
+                color = if (isSelected) accent else muted.copy(alpha = .35f),
+                start = center,
+                end = point,
+                strokeWidth = if (isSelected) 2.5.dp.toPx() else 1.2.dp.toPx(),
+            )
+            if (isSelected) {
+                drawCircle(accentContainer, 18.dp.toPx(), point)
+            }
+            drawCircle(if (isSelected) accent else muted.copy(alpha = 0.75f), if (isSelected) 12.dp.toPx() else 9.dp.toPx(), point)
+            drawCircle(onAccent, 3.dp.toPx(), point)
+
+            val shortName = rows[index].optString("name", rows[index].optString("id")).take(5)
+            val measured = textMeasurer.measure(shortName, labelStyle)
+            val labelX = (point.x - measured.size.width / 2f).coerceIn(4f, size.width - measured.size.width - 4f)
+            val above = point.y < center.y
+            val labelY = if (above) (point.y - 20.dp.toPx() - measured.size.height).coerceAtLeast(2f)
+            else (point.y + 16.dp.toPx()).coerceAtMost(size.height - measured.size.height - 2f)
+            drawText(
+                textLayoutResult = measured,
+                color = if (isSelected) accent else labelColor.copy(alpha = 0.78f),
+                topLeft = Offset(labelX, labelY),
+            )
         }
-        drawCircle(accent, 16.dp.toPx(), center)
+
+        drawCircle(accentContainer, 24.dp.toPx(), center)
+        drawCircle(accent, 18.dp.toPx(), center)
+        val centerInitial = textMeasurer.measure(centerName.take(1), labelStyle)
+        drawText(
+            textLayoutResult = centerInitial,
+            color = onAccent,
+            topLeft = Offset(center.x - centerInitial.size.width / 2f, center.y - centerInitial.size.height / 2f),
+        )
     }
 }
 
@@ -407,13 +1319,31 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
     var relationship by rememberSaveable(id) { mutableStateOf(saved.optString("relationship")) }
     var catchphrase by rememberSaveable(id) { mutableStateOf(saved.optString("catchphrase")) }
     var notes by rememberSaveable(id) { mutableStateOf(saved.optString("notes")) }
+
     PageBody {
-        EditorField("称呼", address, { address = it }, 80)
-        EditorField("相处关系", relationship, { relationship = it }, 200)
-        EditorField("口头禅", catchphrase, { catchphrase = it }, 120)
-        EditorField("备注", notes, { notes = it }, 600, multiline = true)
-        Button(onClick = { model.command("character.preferences", json("address" to address, "relationship" to relationship,
-            "catchphrase" to catchphrase, "notes" to notes)) }, enabled = model.foreground && !model.busy) { Text("保存角色设置") }
+        Section("相处方式与设定", "这些信息会融入 ${pocket.name} 与你的日常对话") {
+            EditorField("称呼", address, { address = it }, 80, placeholder = "希望伙伴怎么称呼你")
+            EditorField("相处关系", relationship, { relationship = it }, 200, placeholder = "例如：老朋友、搭档、室友")
+            EditorField("口头禅", catchphrase, { catchphrase = it }, 120, placeholder = "希望伙伴偶尔带上的表达习惯")
+            EditorField("备注", notes, { notes = it }, 600, multiline = true, placeholder = "补充其他相处注意事项")
+        }
+        Button(
+            onClick = {
+                model.command(
+                    "character.preferences",
+                    json("address" to address, "relationship" to relationship, "catchphrase" to catchphrase, "notes" to notes),
+                )
+            },
+            enabled = model.foreground && !model.busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp),
+            shape = MaterialTheme.shapes.medium,
+        ) {
+            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("保存角色设置")
+        }
     }
 }
 
@@ -423,7 +1353,7 @@ internal fun ModelPage(model: PocketViewModel) {
     var address by rememberSaveable { mutableStateOf(saved.optString("baseUrl")) }
     var name by rememberSaveable { mutableStateOf(saved.optString("model")) }
     var memoryModel by rememberSaveable { mutableStateOf(saved.optString("memoryModel")) }
-    var key by androidx.compose.runtime.remember { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
     var active by rememberSaveable { mutableStateOf(saved.optBoolean("enabled")) }
     var clear by rememberSaveable { mutableStateOf(false) }
     var memory by rememberSaveable { mutableStateOf(false) }
@@ -432,44 +1362,136 @@ internal fun ModelPage(model: PocketViewModel) {
     val serviceSaved = service.isNotBlank() && service == address.trim().trimEnd('/') && key.isEmpty() && !clear
     val selected = saved.optString(if (memory) "memoryModel" else "model")
     val enabled = model.foreground && !model.busy
-    androidx.compose.runtime.LaunchedEffect(saved) {
+
+    LaunchedEffect(saved) {
         key = ""
         clear = false
     }
+
     PageBody {
-        Section("API 服务", "OpenAI 兼容 Chat Completions") {
-            EditorField("API 地址", address, { address = it }, 500)
-            EditorField(if (saved.optBoolean("hasKey")) "API Key · 已保存" else "API Key", key, { key = it }, 4000, secret = true)
-            if (saved.optBoolean("hasKey")) Toggle("清除已保存密钥", clear) { clear = it }
-            Button(onClick = { model.command("model.save", json("baseUrl" to address, "model" to saved.optString("model"),
-                "apiKey" to key, "memoryModel" to saved.optString("memoryModel"), "enabled" to saved.optBoolean("enabled"),
-                "clear" to clear)) }, enabled = enabled && !(clear && key.isNotEmpty())) { Text("保存服务") }
-        }
-        Section("用途配置", if (serviceSaved) service else "请先保存 API 服务") {
-            Toggle("启用文字聊天模型", active) { active = it }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!memory, { memory = false }, { Text("文字聊天") })
-                FilterChip(memory, { memory = true }, { Text("记忆总结") })
+        Section(
+            title = "1. API 服务连接",
+            detail = "支持 OpenAI 兼容 Chat Completions 接口，密钥加密存于 Android Keystore",
+            badge = if (serviceSaved) "已保存" else "待保存",
+        ) {
+            EditorField("API 地址", address, { address = it }, 500, placeholder = "https://api.openai.com/v1")
+            EditorField(
+                label = if (saved.optBoolean("hasKey")) "API Key（已保存，留空则保持不变）" else "API Key",
+                value = key,
+                update = { key = it },
+                limit = 4000,
+                secret = true,
+            )
+            if (saved.optBoolean("hasKey")) {
+                Toggle("清除已保存密钥", clear) { clear = it }
             }
-            if (memory) EditorField("记忆总结模型", memoryModel, { memoryModel = it }, 500)
-            else EditorField("文字聊天模型", name, { name = it }, 500)
-            Action("检索可用模型", enabled && serviceSaved) { model.command("model.list") }
-            Button(onClick = { model.command("model.save", json("baseUrl" to service, "model" to name, "apiKey" to "",
-                "memoryModel" to memoryModel, "enabled" to active, "clear" to false)) }, enabled = enabled && serviceSaved) { Text("保存用途配置") }
-            Action("测试接口", enabled && serviceSaved && selected.isNotBlank() && selected == (if (memory) memoryModel else name).trim()) { test = true }
+            Button(
+                onClick = {
+                    model.command(
+                        "model.save",
+                        json(
+                            "baseUrl" to address,
+                            "model" to saved.optString("model"),
+                            "apiKey" to key,
+                            "memoryModel" to saved.optString("memoryModel"),
+                            "enabled" to saved.optBoolean("enabled"),
+                            "clear" to clear,
+                        ),
+                    )
+                },
+                enabled = enabled && !(clear && key.isNotEmpty()),
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+            ) { Text("保存服务配置") }
         }
-        if (serviceSaved && model.availableModels.isNotEmpty()) Section("可用模型") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (value in model.availableModels) {
-                    FilterChip(selected = value == if (memory) memoryModel else name,
-                        onClick = { if (memory) memoryModel = value else name = value },
-                        enabled = enabled, label = { Text(value) })
+
+        Section(
+            title = "2. 用途与模型配置",
+            detail = if (serviceSaved) service else "请先在上方保存 API 服务",
+        ) {
+            Toggle("启用文字聊天模型", active) { active = it }
+
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !memory,
+                    onClick = { memory = false },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    icon = {},
+                ) { Text("文字聊天") }
+                SegmentedButton(
+                    selected = memory,
+                    onClick = { memory = true },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    icon = {},
+                ) { Text("记忆总结") }
+            }
+
+            if (memory) {
+                EditorField("记忆总结模型", memoryModel, { memoryModel = it }, 500, placeholder = "输入或从下方选择模型 ID")
+            } else {
+                EditorField("文字聊天模型", name, { name = it }, 500, placeholder = "输入或从下方选择模型 ID")
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { model.command("model.list") },
+                    enabled = enabled && serviceSaved,
+                    modifier = Modifier.weight(1f),
+                    shape = MaterialTheme.shapes.medium,
+                ) { Text("检索可用模型") }
+                OutlinedButton(
+                    onClick = { test = true },
+                    enabled = enabled && serviceSaved && selected.isNotBlank() && selected == (if (memory) memoryModel else name).trim(),
+                    modifier = Modifier.weight(1f),
+                    shape = MaterialTheme.shapes.medium,
+                ) { Text("测试接口") }
+            }
+
+            Button(
+                onClick = {
+                    model.command(
+                        "model.save",
+                        json(
+                            "baseUrl" to service,
+                            "model" to name,
+                            "apiKey" to "",
+                            "memoryModel" to memoryModel,
+                            "enabled" to active,
+                            "clear" to false,
+                        ),
+                    )
+                },
+                enabled = enabled && serviceSaved,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+            ) { Text("保存用途配置") }
+        }
+
+        if (serviceSaved && model.availableModels.isNotEmpty()) {
+            Section("可用模型", "点击快速填入当前用途", badge = "${model.availableModels.size} 个") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (value in model.availableModels) {
+                        FilterChip(
+                            selected = value == if (memory) memoryModel else name,
+                            onClick = { if (memory) memoryModel = value else name = value },
+                            enabled = enabled,
+                            label = { Text(value) },
+                        )
+                    }
                 }
             }
         }
     }
-    if (test) AlertDialog(onDismissRequest = { test = false }, title = { Text("测试接口？") },
-        text = { Text("向 $service 的 $selected 发送一条模拟消息。服务商可能按用量计费。") },
-        confirmButton = { TextButton(onClick = { test = false; model.command("model.test", json("memory" to memory)) }) { Text("开始测试") } },
-        dismissButton = { TextButton(onClick = { test = false }) { Text("取消") } })
+
+    if (test) {
+        AlertDialog(
+            onDismissRequest = { test = false },
+            title = { Text("测试模型接口？") },
+            text = { Text("将向 $service 的 $selected 发送一条模拟测试消息，服务商可能按用量计费。") },
+            confirmButton = {
+                Button(onClick = { test = false; model.command("model.test", json("memory" to memory)) }) { Text("开始测试") }
+            },
+            dismissButton = { TextButton(onClick = { test = false }) { Text("取消") } },
+        )
+    }
 }

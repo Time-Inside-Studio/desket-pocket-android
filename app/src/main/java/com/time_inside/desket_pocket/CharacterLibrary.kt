@@ -1,6 +1,7 @@
 package com.time_inside.desket_pocket
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
@@ -72,6 +73,21 @@ internal class CharacterPackages(private val root: File) {
             decodeBitmap(File(folder, "payload/$filename"), pixels)
         }
     }
+
+    fun avatar(key: String): ImageBitmap? = runCatching {
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val folder = File(root, key)
+        val outer = descriptor(folder)
+        val manifestPath = relativePath(outer.getString("contentManifest")).substringAfter("payload/")
+        val base = manifestPath.substringBeforeLast('/', "")
+        fun scoped(name: String) = if (base.isEmpty()) relativePath(name) else "$base/${relativePath(name)}"
+        val manifest = JSONObject(File(folder, "payload/$manifestPath").readText(Charsets.UTF_8))
+        val avatarRelative = manifest.optJSONObject("presentation")?.optString("avatar").orEmpty()
+        if (avatarRelative.isBlank()) return null
+        val file = File(folder, "payload/${scoped(avatarRelative)}")
+        if (!file.isFile || file.length() > 2L * 1024 * 1024) return null
+        decodeRawBitmap(file, 262_144L, 512)?.asImageBitmap()
+    }.getOrNull()
 
     fun preview(source: InputStream, validImage: (File) -> Boolean): PackagePreview {
         val stage = File(root, ".preview-${UUID.randomUUID()}").apply { check(mkdir()) }
@@ -224,12 +240,26 @@ private fun imageBounds(file: File): BitmapFactory.Options {
     return bounds
 }
 
-private fun decodeBitmap(file: File, pixels: Long): ImageBitmap? {
+private fun decodeRawBitmap(file: File, pixels: Long, maxDimension: Int): Bitmap? {
     val bounds = imageBounds(file)
     if (bounds.outWidth < 1 || bounds.outHeight < 1) return null
     val maxSize = maxOf(bounds.outWidth, bounds.outHeight)
     val sample = generateSequence(1) { previous -> previous * 2 }.first {
-        maxSize / it <= 1024 && (bounds.outWidth.toLong() / it) * (bounds.outHeight / it) <= pixels
+        maxSize / it <= maxDimension && (bounds.outWidth.toLong() / it) * (bounds.outHeight / it) <= pixels
     }
-    return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inScaled = false
+    }
+    return BitmapFactory.decodeFile(file.path, options)?.also { it.setHasMipMap(true) }
+}
+
+private fun decodeBitmap(file: File, pixels: Long): ImageBitmap? {
+    val maxDimension = when {
+        pixels >= 1_000_000L -> 2048
+        pixels >= 300_000L -> 1024
+        else -> 512
+    }
+    return decodeRawBitmap(file, pixels, maxDimension)?.asImageBitmap()
 }

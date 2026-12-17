@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -82,7 +83,10 @@ internal class CharacterView(context: Context) : View(context) {
     var zoomWindow: ((Float, Float, Float) -> Unit)? = null
     var finishGesture: (() -> Unit)? = null
     private val longPress = Runnable {
-        if (gesture == Gesture.Pressed && isShown && performLongClick()) gesture = Gesture.Consumed
+        if (gesture == Gesture.Pressed && isShown && performLongClick()) {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            gesture = Gesture.Consumed
+        }
     }
     private val pinch by lazy {
         ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {

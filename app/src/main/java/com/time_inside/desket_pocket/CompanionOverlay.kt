@@ -48,10 +48,15 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     private lateinit var model: PocketViewModel
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var area: OverlayArea
+    private var safeTop = 0
+    private var safeBottom = 0
+    private var safeLeft = 0
+    private var safeRight = 0
     private lateinit var placement: OverlayPlacement
     private var root: CharacterView? = null
     private var panel: OverlayPanel? = null
     private var hidePanel: Job? = null
+    private var lockedHintShown = false
     private val density get() = displayContext.resources.displayMetrics.density
     private fun dp(size: Int) = (size * density).roundToInt()
 
@@ -103,16 +108,40 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         if (Build.VERSION.SDK_INT >= 30) {
             val metrics = windows.currentWindowMetrics
             val insets = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            return OverlayArea((metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(1),
-                (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(1), density)
+            safeTop = insets.top
+            safeBottom = insets.bottom
+            safeLeft = insets.left
+            safeRight = insets.right
+            return OverlayArea(metrics.bounds.width().coerceAtLeast(1), metrics.bounds.height().coerceAtLeast(1), density)
         }
-        val metrics = resources.displayMetrics
-        return OverlayArea(metrics.widthPixels, metrics.heightPixels, density)
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windows.defaultDisplay.getRealMetrics(metrics)
+        safeTop = 0
+        safeBottom = 0
+        safeLeft = 0
+        safeRight = 0
+        return OverlayArea(metrics.widthPixels.coerceAtLeast(1), metrics.heightPixels.coerceAtLeast(1), density)
     }
 
-    private fun layout(flags: Int) = WindowManager.LayoutParams(-2, -2,
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-        PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
+    private fun layout(flags: Int, edgeToEdge: Boolean = false) = WindowManager.LayoutParams(
+        -2,
+        -2,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            if (edgeToEdge) WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS else 0,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        if (edgeToEdge) {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
+        }
+    }
 
     private fun attach() {
         area = availableArea()
@@ -120,12 +149,27 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         placement = OverlayPlacement(preferences.getFloat("horizontal", defaults.horizontal),
             preferences.getFloat("vertical", defaults.vertical), preferences.getFloat("scale", defaults.scale),
             preferences.getBoolean("locked", false))
-        params = layout(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        params = layout(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, edgeToEdge = true)
         val window = CharacterView(displayContext).apply {
             bind(model, true)
-            moveWindow = { dx, dy -> if (!placement.locked) position(area.drag(placement, dx, dy)) }
-            zoomWindow = { factor, focusX, focusY -> if (!placement.locked) position(area.zoom(placement, factor, focusX, focusY)) }
-            finishGesture = ::savePlacement
+            moveWindow = { dx, dy ->
+                if (!placement.locked) position(area.drag(placement, dx, dy, model.overlayVisibleBounds))
+                else if (!lockedHintShown) {
+                    lockedHintShown = true
+                    bubble("已锁定位置和大小，长按打开菜单可解锁")
+                }
+            }
+            zoomWindow = { factor, focusX, focusY ->
+                if (!placement.locked) position(area.zoom(placement, factor, focusX, focusY, model.overlayVisibleBounds))
+                else if (!lockedHintShown) {
+                    lockedHintShown = true
+                    bubble("已锁定位置和大小，长按打开菜单可解锁")
+                }
+            }
+            finishGesture = {
+                lockedHintShown = false
+                savePlacement()
+            }
             setOnLongClickListener { showMenu(); true }
             visibility = View.GONE
         }
@@ -136,10 +180,19 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         scope.launch {
             var lastReply = model.state?.details?.optString("replyId")
             var lastHidden = false
-            snapshotFlow { Triple(model.foreground, model.overlayHidden, model.state) }.collect { (foreground, hidden, state) ->
+            var lastBounds = model.overlayVisibleBounds
+            snapshotFlow { listOf(model.foreground, model.overlayHidden, model.state, model.overlayVisibleBounds) }.collect { values ->
+                val foreground = values[0] as Boolean
+                val hidden = values[1] as Boolean
+                val state = values[2] as PocketState?
+                val bounds = values[3] as OverlayVisibleBounds
                 if (state == null || !Settings.canDrawOverlays(this@CompanionOverlay)) {
                     stopSelf()
                     return@collect
+                }
+                if (lastBounds != bounds) {
+                    lastBounds = bounds
+                    position(placement)
                 }
                 if (lastHidden != hidden) {
                     if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
@@ -163,7 +216,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
 
     private fun position(next: OverlayPlacement) {
         placement = next
-        val frame = area.frame(placement)
+        val frame = area.frame(placement, model.overlayVisibleBounds)
         params.width = frame.width
         params.height = frame.height
         params.x = frame.x
@@ -192,26 +245,38 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     private fun showPanel(width: Int, input: Boolean = false, content: @Composable () -> Unit) {
         dismissPanel()
         if (root?.isShown != true || model.foreground || model.overlayHidden) return
+        val margin = dp(12)
+        val safeW = (area.width - safeLeft - safeRight).coerceAtLeast(1)
+        val safeH = (area.height - safeTop - safeBottom).coerceAtLeast(1)
+        val maxWidth = (safeW - margin * 2).coerceAtLeast(1)
         val flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
             if (input) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        val options = layout(flags).apply {
-            this.width = minOf(dp(width), area.width)
+        var anchorAbove = input
+        val options = layout(flags, edgeToEdge = false).apply {
+            this.width = minOf(dp(width), maxWidth)
             if (input) {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                 if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(fitInsetsTypes or WindowInsets.Type.ime())
                 else softInputMode = softInputMode or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                y = dp(8)
+                y = dp(12)
             } else {
-                x = (params.x + (params.width - this.width) / 2).coerceIn(0, area.width - this.width)
-                val below = area.height - params.y - params.height
-                val above = params.y >= below
+                val bounds = model.overlayVisibleBounds
+                val visCenterX = params.x + (params.width * (bounds.left + bounds.right) / 2f).roundToInt() - safeLeft
+                val visTop = (params.y + (params.height * bounds.top).roundToInt() - safeTop).coerceIn(0, safeH)
+                val visBottom = (params.y + (params.height * bounds.bottom).roundToInt() - safeTop).coerceIn(0, safeH)
+                val maxX = (safeW - this.width - margin).coerceAtLeast(margin)
+                x = (visCenterX - this.width / 2).coerceIn(margin, maxX)
+                val spaceBelow = safeH - visBottom
+                val above = visTop >= spaceBelow
+                anchorAbove = above
                 gravity = Gravity.START or if (above) Gravity.BOTTOM else Gravity.TOP
-                y = (area.height - maxOf(params.y, below) + dp(4)).coerceAtMost((area.height - dp(180)).coerceAtLeast(0))
+                val offset = if (above) safeH - visTop + dp(8) else visBottom + dp(8)
+                y = offset.coerceIn(dp(8), (safeH - dp(200)).coerceAtLeast(dp(8)))
             }
         }
         val view = OverlayPanel(displayContext)
-        view.bind(this, { if (panel === view) dismissPanel() }, content)
+        view.bind(this, { if (panel === view) dismissPanel() }, anchorAbove = anchorAbove, content = content)
         try {
             windows.addView(view, options)
             panel = view
@@ -223,7 +288,15 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
 
     private fun bubble(message: String) {
         if (panel != null && hidePanel == null) return
-        showPanel(252) { OverlayReply(message) }
+        val name = model.state?.name.orEmpty()
+        showPanel(276) {
+            OverlayReply(
+                name = name,
+                message = message,
+                onReply = { select(Shortcut.Chat) },
+                onDismiss = ::dismissPanel,
+            )
+        }
         hidePanel = scope.launch {
             delay((2000L + message.length * 220L).coerceIn(4200L, 15000L))
             dismissPanel()
@@ -231,18 +304,20 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     }
 
     private fun showMenu() {
-        showPanel(288) { OverlayMenu(model, placement.locked, ::select) }
+        showPanel(296) { OverlayMenu(model, placement.locked, ::dismissPanel, ::select) }
     }
 
     private fun select(action: Shortcut) {
         dismissPanel()
         when (action) {
             Shortcut.Feed -> model.action("feed")
-            Shortcut.Play -> model.action("play")
             Shortcut.Rest -> model.action("rest")
-            Shortcut.Chat -> showPanel(360, input = true) { OverlayComposer(model, ::dismissPanel) }
+            Shortcut.Chat -> showPanel(372, input = true) { OverlayComposer(model, ::dismissPanel) }
             Shortcut.Wardrobe -> {
                 model.wardrobeRequested = true
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            Shortcut.OpenApp -> {
                 startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             Shortcut.Hide -> model.setHidden(true)

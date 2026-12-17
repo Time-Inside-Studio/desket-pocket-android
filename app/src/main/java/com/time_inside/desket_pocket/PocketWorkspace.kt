@@ -3,8 +3,16 @@ package com.time_inside.desket_pocket
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -13,62 +21,83 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -79,13 +108,31 @@ internal fun JSONObject.rows(name: String): List<JSONObject> = optJSONArray(name
 internal fun JSONArray?.strings(): List<String> = this?.let { rows -> (0 until rows.length()).map { rows.optString(it) } }.orEmpty()
 
 private enum class Page(val title: String) {
-    Home("我的空间"), Characters("角色库"), Companion("陪伴"), Relations("人物关系网"), Resources("资源包"), Settings("设置"),
-    Archive("角色档案"), Chat("对话记录"), Sessions("会话管理"), Wardrobe("衣柜"), Memory("记忆总结"),
-    Events("重要事件"), Worldbook("个人世界书"), Model("链接"), Preferences("角色设置"), Extras("更多"),
+    Home("我的空间"),
+    Companion("陪伴"),
+    Characters("角色库"),
+    Extras("更多"),
+    Relations("人物关系网"),
+    Resources("资源包"),
+    Settings("设置"),
+    Archive("角色档案"),
+    Chat("对话记录"),
+    Sessions("会话管理"),
+    Wardrobe("衣柜"),
+    Memory("记忆总结"),
+    Events("重要事件"),
+    Worldbook("个人世界书"),
+    Model("链接与模型"),
+    Preferences("角色设置"),
 }
 
-private val destinations = mapOf(Page.Home to Icons.Default.Home, Page.Characters to Icons.Default.Person,
-    Page.Companion to Icons.Default.Favorite, Page.Extras to Icons.Default.MoreVert)
+private val destinations = listOf(
+    Page.Home to Icons.Default.Home,
+    Page.Companion to Icons.Default.Favorite,
+    Page.Characters to Icons.Default.Person,
+    Page.Extras to Icons.Default.MoreVert,
+)
+private val topLevelPages = destinations.map { it.first }.toSet()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +143,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     var inspectTarget by rememberSaveable { mutableStateOf<Page?>(null) }
     var highlighted by rememberSaveable { mutableStateOf("") }
     var discard by rememberSaveable { mutableStateOf(false) }
+    var confirmStop by rememberSaveable { mutableStateOf(false) }
     val messages = remember { SnackbarHostState() }
     val enabled = model.foreground && !model.busy
     val pocket = model.state
@@ -109,27 +157,33 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         trail += page.name
         page = target
     }
+
     fun root(target: Page) {
         model.clearInspection()
         trail = emptyArray()
         page = target
     }
+
     fun leave() {
         if (page == Page.Wardrobe && !model.command("wardrobe.close")) return
         page = trail.lastOrNull()?.let(Page::valueOf) ?: Page.Home
         trail = trail.dropLast(1).toTypedArray()
-        if (page in destinations) model.clearInspection()
+        if (page in topLevelPages) model.clearInspection()
     }
+
     fun back() {
         if (page == Page.Wardrobe && pocket?.details?.optJSONObject("wardrobe")?.optJSONObject("draft")?.optBoolean("dirty") == true) {
             discard = true
         } else leave()
     }
+
     fun showCharacter(entry: CharacterEntry) {
         highlighted = entry.key
         root(Page.Characters)
     }
+
     BackHandler(page != Page.Home || trail.isNotEmpty()) { if (starting == null && inspectTarget == null) back() }
+
     LaunchedEffect(model.wardrobeRequested, enabled) {
         if (model.wardrobeRequested && enabled) {
             model.wardrobeRequested = false
@@ -139,6 +193,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
             }
         }
     }
+
     LaunchedEffect(model.busy, starting, inspectTarget) {
         if (model.busy) return@LaunchedEffect
         if (starting != null && starting == model.currentCharacter?.key) root(Page.Companion)
@@ -146,195 +201,1063 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         starting = null
         inspectTarget = null
     }
+
     LaunchedEffect(model.notice) {
         if (model.notice.isNotBlank()) {
             messages.showSnackbar(model.notice, withDismissAction = true)
             model.dismissNotice()
         }
     }
-    val topLevel = page in destinations
+
+    val topLevel = page in topLevelPages
     val stage = page == Page.Companion && pocket != null
-    Scaffold(snackbarHost = { SnackbarHost(messages) }, topBar = {
-        if (!stage) TopAppBar(title = { Text(page.title) }, navigationIcon = {
-            if (trail.isNotEmpty() || !topLevel) IconButton(onClick = ::back) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
-            } else if (page == Page.Home) Image(painterResource(R.drawable.desket_icon), null,
-                Modifier.padding(start = 12.dp, end = 8.dp).size(32.dp))
-        })
-    }, bottomBar = {
-        if (topLevel && !stage) NavigationBar {
-            destinations.forEach { (target, icon) ->
-                NavigationBarItem(selected = target == page, onClick = { root(target) },
-                    enabled = starting == null && inspectTarget == null,
-                    icon = { Icon(icon, null) }, label = { Text(target.title) })
-            }
-        }
-    }) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            when (page) {
-                Page.Home -> PageBody {
-                    when {
-                        pocket != null -> Section(pocket.name, if (pocket.sleeping) "休息中" else "正在陪伴") {
-                            Button(onClick = { open(Page.Companion) }) { Text("继续陪伴") }
-                            Action("打开对话", enabled) { open(Page.Chat) }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val sessionTitle = pocket?.details?.optJSONObject("session")?.optString("title").orEmpty()
+    val modelSaved = model.modelSettings
+    val modelBadge = when {
+        modelSaved.optBoolean("enabled") && modelSaved.optString("baseUrl").isNotBlank() -> "已启用"
+        modelSaved.optString("baseUrl").isNotBlank() -> "已配置"
+        else -> "本地台词"
+    }
+
+    Scaffold(
+        modifier = if (stage) Modifier else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(messages) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        topBar = {
+            if (!stage) {
+                TopAppBar(
+                    scrollBehavior = scrollBehavior,
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    title = {
+                        if (page == Page.Chat && sessionTitle.isNotBlank()) {
+                            Column {
+                                Text(
+                                    text = sessionTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = pocket?.name.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = page.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        model.libraryEntries.isNotEmpty() -> LibraryPrompt { open(Page.Characters) }
-                        !model.busy -> ImportPrompt(enabled, choosePackage)
+                    },
+                    navigationIcon = {
+                        if (trail.isNotEmpty() || !topLevel) {
+                            IconButton(onClick = ::back) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                            }
+                        } else if (page == Page.Home) {
+                            Image(
+                                painter = painterResource(R.drawable.desket_icon),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .padding(start = 14.dp, end = 6.dp)
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        }
+                    },
+                    actions = {
+                        if (page == Page.Chat && pocket != null) {
+                            FilledTonalButton(
+                                onClick = { open(Page.Sessions) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .heightIn(min = 36.dp),
+                            ) {
+                                Icon(PocketIcons.Sessions, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("会话", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            if (topLevel && !stage) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    destinations.forEach { (target, icon) ->
+                        NavigationBarItem(
+                            selected = target == page,
+                            onClick = { root(target) },
+                            enabled = starting == null && inspectTarget == null,
+                            icon = { Icon(icon, contentDescription = null) },
+                            label = { Text(target.title, maxLines = 1) },
+                        )
                     }
-                    Destination("角色库", "已安装 ${model.libraryEntries.distinctBy { it.id }.size} 个角色") { open(Page.Characters) }
-                    Destination("资源包", "导入与管理 .petpkg") { open(Page.Resources) }
-                    Destination("设置", "链接与模型配置") { open(Page.Settings) }
                 }
-                Page.Characters -> CharacterList(model, highlighted, choosePackage, onStart = { entry ->
-                    if (model.currentCharacter == entry) root(Page.Companion)
-                    else if (model.selectCharacter(entry.key)) starting = entry.key
-                }, onInspect = { entry, target ->
-                    if (model.currentCharacter == entry) open(target)
-                    else if (model.inspectCharacter(entry.key)) inspectTarget = target
-                })
-                Page.Resources -> PageBody {
-                    Button(onClick = choosePackage, enabled = enabled) { Text("导入资源包") }
-                    for (entry in model.libraryEntries) Destination(entry.name, "角色包 · ${entry.version}") { showCharacter(entry) }
-                }
-                Page.Settings -> PageBody {
-                    MeterSwitch(model)
-                    Destination("链接", "模型服务和用途配置") { open(Page.Model) }
-                }
-                Page.Extras -> PageBody {
-                    Destination("人物关系网") { open(Page.Relations) }
-                    Destination("资源包") { open(Page.Resources) }
-                    Destination("设置") { open(Page.Settings) }
-                }
-                Page.Model -> ModelPage(model)
-                Page.Archive -> profile?.let { ArchivePage(model, it, { open(Page.Preferences) }, { open(Page.Relations) }) }
-                Page.Preferences -> profile?.let { PreferencesPage(model, it) }
-                Page.Relations -> profile?.let { RelationsPage(it) }
-                Page.Companion -> if (pocket != null) CompanionScene(model, pocket, ::back,
-                    chat = { open(Page.Chat) }, wardrobe = { open(Page.Wardrobe) }) {
-                    Destination("对话记录") { open(Page.Chat) }
-                    Destination("衣柜", enabled = enabled) { open(Page.Wardrobe) }
-                    Destination("角色档案") { open(Page.Archive) }
-                    Destination("角色设置") { open(Page.Preferences) }
-                    Destination("记忆总结") { open(Page.Memory) }
-                    Destination("重要事件") { open(Page.Events) }
-                    Destination("个人世界书") { open(Page.Worldbook) }
-                    Destination("保存并停止", enabled = enabled) { model.command("character.stop") }
-                }
-                Page.Chat -> pocket?.let { ChatPage(model, it) { open(Page.Sessions) } }
-                Page.Sessions -> pocket?.let { SessionsPage(model, it, ::leave) }
-                Page.Wardrobe -> pocket?.let { WardrobePage(model, it) }
-                Page.Memory -> pocket?.let { MemoryPage(model, it) }
-                Page.Events -> pocket?.let { EventsPage(model, it) }
-                Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
             }
-            if (profile == null && !model.busy && page !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Resources)) {
-                PageBody { LibraryPrompt { root(Page.Characters) } }
+        },
+        floatingActionButton = {
+            if (page == Page.Characters && model.libraryEntries.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = { if (enabled) choosePackage() },
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("导入角色包") },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            } else if (page == Page.Resources) {
+                ExtendedFloatingActionButton(
+                    onClick = { if (enabled) choosePackage() },
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("导入 .petpkg") },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
             }
-            if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        },
+    ) { padding ->
+        val contentModifier = if (stage) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+        }
+        Box(contentModifier) {
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    fadeIn(tween(PocketMotion.Short4, easing = PocketMotion.EmphasizedDecelerate)) togetherWith
+                        fadeOut(tween(PocketMotion.Short3, easing = PocketMotion.EmphasizedAccelerate))
+                },
+                label = "workspace-page",
+            ) { currentPage ->
+                when (currentPage) {
+                    Page.Home -> HomePage(
+                        model = model,
+                        pocket = pocket,
+                        enabled = enabled,
+                        modelBadge = modelBadge,
+                        onOpen = ::open,
+                        onRoot = ::root,
+                        onImport = choosePackage,
+                    )
+                    Page.Characters -> CharacterList(
+                        model = model,
+                        highlighted = highlighted,
+                        choosePackage = choosePackage,
+                        onStart = { entry ->
+                            if (model.currentCharacter == entry) root(Page.Companion)
+                            else if (model.selectCharacter(entry.key)) starting = entry.key
+                        },
+                        onInspect = { entry, target ->
+                            if (model.currentCharacter == entry) open(target)
+                            else if (model.inspectCharacter(entry.key)) inspectTarget = target
+                        },
+                    )
+                    Page.Resources -> ResourcesPage(model, enabled, choosePackage, ::showCharacter)
+                    Page.Settings -> PageBody {
+                        SectionLabel("界面与显示")
+                        GroupedSurface {
+                            MeterSwitch(model)
+                        }
+                        SectionLabel("智能对话")
+                        GroupedSurface {
+                            DestinationRow(
+                                title = "链接与模型",
+                                detail = "配置 OpenAI 兼容接口、聊天与记忆模型",
+                                icon = PocketIcons.Link,
+                                badge = modelBadge,
+                                onClick = { open(Page.Model) },
+                            )
+                        }
+                    }
+                    Page.Extras -> PageBody {
+                        SectionLabel("角色与资源")
+                        GroupedSurface {
+                            DestinationRow(
+                                title = "人物关系网",
+                                detail = if (profile != null) "浏览 ${profile.name} 的关系图谱" else "需先在角色库启动或查看角色",
+                                icon = PocketIcons.Relations,
+                                onClick = { open(Page.Relations) },
+                            )
+                            GroupedDivider()
+                            DestinationRow(
+                                title = "资源包管理",
+                                detail = "导入与查看已安装的 .petpkg 角色包",
+                                icon = PocketIcons.Package,
+                                badge = "${model.libraryEntries.size} 个",
+                                onClick = { open(Page.Resources) },
+                            )
+                        }
+                        SectionLabel("系统与模型")
+                        GroupedSurface {
+                            DestinationRow(
+                                title = "链接与模型",
+                                detail = "管理 API 服务、聊天与记忆总结模型",
+                                icon = PocketIcons.Link,
+                                badge = modelBadge,
+                                onClick = { open(Page.Model) },
+                            )
+                            GroupedDivider()
+                            DestinationRow(
+                                title = "显示与偏好设置",
+                                detail = "状态条显示与界面选项",
+                                icon = PocketIcons.Tune,
+                                onClick = { open(Page.Settings) },
+                            )
+                        }
+                    }
+                    Page.Model -> ModelPage(model)
+                    Page.Archive -> profile?.let { ArchivePage(model, it, { open(Page.Preferences) }, { open(Page.Relations) }) }
+                    Page.Preferences -> profile?.let { PreferencesPage(model, it) }
+                    Page.Relations -> profile?.let { RelationsPage(it) }
+                    Page.Companion -> if (pocket != null) {
+                        CompanionScene(
+                            model = model,
+                            pocket = pocket,
+                            back = ::back,
+                            chat = { open(Page.Chat) },
+                            wardrobe = { open(Page.Wardrobe) },
+                        ) { dismiss ->
+                            SectionLabel("互动与装扮")
+                            GroupedSurface {
+                                DestinationRow("对话记录", "查看历史消息与切换会话", PocketIcons.Chat) {
+                                    dismiss(); open(Page.Chat)
+                                }
+                                GroupedDivider()
+                                DestinationRow("衣柜", "试穿衣服、配件、姿态与表情", PocketIcons.Wardrobe, enabled = enabled) {
+                                    dismiss(); open(Page.Wardrobe)
+                                }
+                            }
+                            SectionLabel("记忆与日程")
+                            GroupedSurface {
+                                DestinationRow("记忆总结", "管理长期记忆与自动整理", PocketIcons.Memory) {
+                                    dismiss(); open(Page.Memory)
+                                }
+                                GroupedDivider()
+                                DestinationRow("重要事件", "设置纪念日、日程与提醒", PocketIcons.Event) {
+                                    dismiss(); open(Page.Events)
+                                }
+                                GroupedDivider()
+                                DestinationRow("个人世界书", "补充背景设定与关键词词条", PocketIcons.Worldbook) {
+                                    dismiss(); open(Page.Worldbook)
+                                }
+                            }
+                            SectionLabel("角色资料")
+                            GroupedSurface {
+                                DestinationRow("角色档案", "查看角色设定与随包文档", PocketIcons.Archive) {
+                                    dismiss(); open(Page.Archive)
+                                }
+                                GroupedDivider()
+                                DestinationRow("角色设置", "称呼、相处关系与备注", PocketIcons.Tune) {
+                                    dismiss(); open(Page.Preferences)
+                                }
+                                GroupedDivider()
+                                DestinationRow("人物关系网", "浏览角色关联人物", PocketIcons.Relations) {
+                                    dismiss(); open(Page.Relations)
+                                }
+                            }
+                            GroupedSurface(
+                                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                            ) {
+                                DestinationRow(
+                                    title = "保存并停止陪伴",
+                                    detail = "保存进度并退出当前陪伴状态",
+                                    icon = PocketIcons.Power,
+                                    enabled = enabled,
+                                    destructive = true,
+                                ) {
+                                    dismiss()
+                                    confirmStop = true
+                                }
+                            }
+                        }
+                    }
+                    Page.Chat -> pocket?.let { ChatPage(model, it) { open(Page.Sessions) } }
+                    Page.Sessions -> pocket?.let { SessionsPage(model, it, ::leave) }
+                    Page.Wardrobe -> pocket?.let { WardrobePage(model, it) }
+                    Page.Memory -> pocket?.let { MemoryPage(model, it) }
+                    Page.Events -> pocket?.let { EventsPage(model, it) }
+                    Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
+                }
+
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Resources)) {
+                    Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                        LibraryPrompt { root(Page.Characters) }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = model.busy,
+                modifier = Modifier.align(Alignment.TopCenter),
+                enter = fadeIn(tween(PocketMotion.Short3)),
+                exit = fadeOut(tween(PocketMotion.Short3)),
+            ) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
         }
     }
+
+    // Package Preview Dialog
     model.packagePreview?.let { preview ->
-        AlertDialog(onDismissRequest = { model.command("package.cancel") }, title = { Text(preview.entry.name) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("角色包 · ${preview.entry.version}\n发布者 ${preview.publisher}\n${preview.files} 个文件 · 摘要完整")
-                Text(if (preview.signed) "本地来源 · 发布者签名待核验" else "本地来源 · 未签名")
-                model.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        }, confirmButton = { TextButton(onClick = { model.command("package.install") }, enabled = enabled) { Text("确认安装") } },
-            dismissButton = { TextButton(onClick = { model.command("package.cancel") }, enabled = enabled) { Text("取消") } })
+        AlertDialog(
+            onDismissRequest = { model.command("package.cancel") },
+            icon = { Icon(PocketIcons.Package, contentDescription = null) },
+            title = { Text(preview.entry.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusPill("v${preview.entry.version}")
+                        StatusPill(
+                            text = if (preview.signed) "含签名待核验" else "本地未签名",
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GroupedSurface(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("发布者：${preview.publisher}", style = MaterialTheme.typography.bodyMedium)
+                            Text("包含 ${preview.files} 个文件 · 摘要校验完整", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    model.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { model.command("package.install") }, enabled = enabled) { Text("确认安装") }
+            },
+            dismissButton = {
+                TextButton(onClick = { model.command("package.cancel") }, enabled = enabled) { Text("取消") }
+            },
+        )
     }
+
+    // Installed Confirmation Dialog
     model.installed?.let { entry ->
-        AlertDialog(onDismissRequest = model::dismissInstallation, title = { Text("安装完成") },
-            text = { Text("${entry.name} · ${entry.version} 已加入角色库。") },
-            confirmButton = { TextButton(onClick = { model.dismissInstallation(); showCharacter(entry) }) { Text("查看角色") } },
-            dismissButton = { TextButton(onClick = model::dismissInstallation) { Text("完成") } })
+        AlertDialog(
+            onDismissRequest = model::dismissInstallation,
+            icon = { Icon(Icons.Default.Check, contentDescription = null) },
+            title = { Text("安装完成") },
+            text = { Text("${entry.name}（${entry.version}）已加入角色库，前往角色库即可启动陪伴。") },
+            confirmButton = {
+                Button(onClick = { model.dismissInstallation(); showCharacter(entry) }) { Text("查看角色") }
+            },
+            dismissButton = {
+                TextButton(onClick = model::dismissInstallation) { Text("完成") }
+            },
+        )
     }
-    if (model.packagePreview == null) model.error?.let { error ->
-        AlertDialog(onDismissRequest = model::dismissError, title = { Text("操作失败") },
-            text = { Text(error, Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = model::dismissError) { Text("知道了") } })
+
+    // Error Dialog
+    if (model.packagePreview == null) {
+        model.error?.let { error ->
+            AlertDialog(
+                onDismissRequest = model::dismissError,
+                title = { Text("操作未能完成") },
+                text = { Text(error, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
+                confirmButton = { Button(onClick = model::dismissError) { Text("知道了") } },
+            )
+        }
     }
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("放弃当前搭配？") },
-        text = { Text("离开衣柜将放弃尚未应用的调整。") }, confirmButton = {
-            TextButton(onClick = { discard = false; leave() }, enabled = enabled) { Text("放弃调整") }
-        }, dismissButton = { TextButton(onClick = { discard = false }) { Text("继续调整") } })
+
+    // Wardrobe Discard Dialog
+    if (discard) {
+        AlertDialog(
+            onDismissRequest = { discard = false },
+            title = { Text("放弃当前搭配？") },
+            text = { Text("离开衣柜将放弃尚未应用的试穿调整。") },
+            confirmButton = {
+                TextButton(
+                    onClick = { discard = false; leave() },
+                    enabled = enabled,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("放弃调整") }
+            },
+            dismissButton = {
+                Button(onClick = { discard = false }) { Text("继续调整") }
+            },
+        )
+    }
+
+    // Stop Companion Confirmation Dialog
+    if (confirmStop) {
+        AlertDialog(
+            onDismissRequest = { confirmStop = false },
+            icon = { Icon(PocketIcons.Power, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("保存并停止陪伴？") },
+            text = { Text("当前角色状态与聊天记录会自动保存，稍后可随时在角色库中重新启动。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmStop = false
+                        model.command("character.stop")
+                    },
+                    enabled = enabled,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("确认停止") }
+            },
+            dismissButton = {
+                Button(onClick = { confirmStop = false }) { Text("继续陪伴") }
+            },
+        )
+    }
 }
 
 @Composable
-private fun CharacterList(model: PocketViewModel, highlighted: String, choosePackage: () -> Unit,
-                          onStart: (CharacterEntry) -> Unit, onInspect: (CharacterEntry, Page) -> Unit) {
+private fun HomePage(
+    model: PocketViewModel,
+    pocket: PocketState?,
+    enabled: Boolean,
+    modelBadge: String,
+    onOpen: (Page) -> Unit,
+    onRoot: (Page) -> Unit,
+    onImport: () -> Unit,
+) {
+    val uniqueCount = model.libraryEntries.distinctBy { it.id }.size
+    PageBody {
+        when {
+            pocket != null -> {
+                // Hero Active Companion Hub Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(width = 88.dp, height = 108.dp),
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            ) {
+                                LiveCharacter(model, Modifier.fillMaxSize().padding(4.dp), interactive = false)
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = pocket.name,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusPill(
+                                        text = if (pocket.sleeping) "休息中" else "正在陪伴",
+                                        containerColor = if (pocket.sleeping) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = if (pocket.sleeping) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    if (model.floating) {
+                                        StatusPill(
+                                            text = if (model.overlayHidden) "悬浮隐藏" else "悬浮中",
+                                            icon = PocketIcons.Floating,
+                                        )
+                                    }
+                                }
+                                if (pocket.status.isNotBlank()) {
+                                    Text(
+                                        text = pocket.status,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (model.showMeters) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                            ) {
+                                CompanionMetersRow(
+                                    pocket = pocket,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = { onRoot(Page.Companion) },
+                                modifier = Modifier
+                                    .weight(1.25f)
+                                    .heightIn(min = 46.dp),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Icon(Icons.Default.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("进入陪伴")
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpen(Page.Chat) },
+                                enabled = enabled,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Icon(PocketIcons.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("对话")
+                            }
+                        }
+                    }
+                }
+
+                // Quick Companion Shortcuts (2x2 Grid)
+                SectionLabel("快捷入口")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        QuickHubCard(
+                            icon = PocketIcons.Wardrobe,
+                            title = "衣柜换装",
+                            subtitle = "服饰与姿态",
+                            enabled = enabled,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpen(Page.Wardrobe) },
+                        )
+                        QuickHubCard(
+                            icon = PocketIcons.Memory,
+                            title = "记忆总结",
+                            subtitle = "长期记忆库",
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpen(Page.Memory) },
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        QuickHubCard(
+                            icon = PocketIcons.Event,
+                            title = "重要事件",
+                            subtitle = "日程与提醒",
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpen(Page.Events) },
+                        )
+                        QuickHubCard(
+                            icon = PocketIcons.Worldbook,
+                            title = "个人世界书",
+                            subtitle = "背景设定词条",
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpen(Page.Worldbook) },
+                        )
+                    }
+                }
+            }
+            model.libraryEntries.isNotEmpty() -> {
+                LibraryPrompt { onRoot(Page.Characters) }
+            }
+            !model.busy -> {
+                ImportPrompt(enabled, onImport)
+            }
+        }
+
+        SectionLabel("空间管理")
+        GroupedSurface {
+            DestinationRow(
+                title = "角色库",
+                detail = if (uniqueCount > 0) "已安装 $uniqueCount 个角色，支持版本切换" else "导入并管理本地角色",
+                icon = Icons.Default.Person,
+                badge = if (uniqueCount > 0) "$uniqueCount" else "",
+                onClick = { onRoot(Page.Characters) },
+            )
+            GroupedDivider()
+            DestinationRow(
+                title = "资源包",
+                detail = "导入与管理 .petpkg 角色包",
+                icon = PocketIcons.Package,
+                onClick = { onOpen(Page.Resources) },
+            )
+            GroupedDivider()
+            DestinationRow(
+                title = "链接与模型",
+                detail = "文字聊天与记忆总结接口配置",
+                icon = PocketIcons.Link,
+                badge = modelBadge,
+                onClick = { onOpen(Page.Model) },
+            )
+            GroupedDivider()
+            DestinationRow(
+                title = "设置",
+                detail = "状态条显示与界面偏好",
+                icon = PocketIcons.Tune,
+                onClick = { onOpen(Page.Settings) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickHubCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResourcesPage(
+    model: PocketViewModel,
+    enabled: Boolean,
+    choosePackage: () -> Unit,
+    onShowCharacter: (CharacterEntry) -> Unit,
+) {
+    PageBody(bottomPadding = 88.dp) {
+        if (model.libraryEntries.isEmpty()) {
+            EmptyStateCard(
+                icon = PocketIcons.Package,
+                title = "还没有已安装的资源包",
+                detail = "选择本地的 .petpkg v4 角色包，校验完整性后即可加入角色库。",
+                action = {
+                    Button(onClick = choosePackage, enabled = enabled) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入资源包")
+                    }
+                },
+            )
+        } else {
+            SectionLabel("已安装的角色包（${model.libraryEntries.size}）")
+            GroupedSurface {
+                model.libraryEntries.forEachIndexed { index, entry ->
+                    if (index > 0) GroupedDivider()
+                    val avatar = model.characterAvatars[entry.key]
+                    Surface(
+                        onClick = { onShowCharacter(entry) },
+                        color = androidx.compose.ui.graphics.Color.Transparent,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CharacterAvatar(
+                                bitmap = avatar,
+                                name = entry.name,
+                                active = model.currentCharacter == entry,
+                                size = 44.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "${entry.id} · v${entry.version}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            StatusPill(
+                                text = "查看",
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterList(
+    model: PocketViewModel,
+    highlighted: String,
+    choosePackage: () -> Unit,
+    onStart: (CharacterEntry) -> Unit,
+    onInspect: (CharacterEntry, Page) -> Unit,
+) {
     val enabled = model.foreground && !model.busy
     var search by rememberSaveable(highlighted) { mutableStateOf("") }
-    val entries = model.libraryEntries.filter { it.name.contains(search.trim(), true) || it.id.contains(search.trim(), true) }
-        .sortedByDescending { it.key == highlighted }.groupBy { it.id }
-    PageBody {
+    val entries = model.libraryEntries
+        .filter { it.name.contains(search.trim(), true) || it.id.contains(search.trim(), true) }
+        .sortedByDescending { it.key == highlighted }
+        .groupBy { it.id }
+
+    PageBody(bottomPadding = 88.dp) {
         if (model.libraryEntries.isEmpty()) {
             if (!model.busy) ImportPrompt(enabled, choosePackage)
             return@PageBody
         }
-        EditorField("搜索角色名称或 ID", search, { search = it }, 100)
-        if (entries.isEmpty()) Action("清除筛选") { search = "" }
+
+        SearchField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = "搜索角色名称或 ID",
+            limit = 100,
+        )
+
+        if (entries.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Default.Person,
+                title = "没有匹配的角色",
+                detail = "换个关键词试试，或清除当前筛选。",
+                action = {
+                    FilledTonalButton(onClick = { search = "" }) { Text("清除筛选") }
+                },
+            )
+            return@PageBody
+        }
+
         for ((id, versions) in entries) {
-            val preferred = versions.firstOrNull { it.key == highlighted } ?: versions.firstOrNull { it == model.currentCharacter } ?: versions.last()
+            val preferred = versions.firstOrNull { it.key == highlighted }
+                ?: versions.firstOrNull { it == model.currentCharacter }
+                ?: versions.last()
             var key by rememberSaveable(id, highlighted) { mutableStateOf(preferred.key) }
             val entry = versions.firstOrNull { it.key == key } ?: preferred
             val active = model.currentCharacter == entry
-            val status = when {
-                model.opening == entry.key -> "启动中…"
+            val opening = model.opening == entry.key
+            val statusText = when {
+                opening -> "启动中…"
                 active -> "正在陪伴"
                 else -> "已安装"
             }
-            Section(entry.name, "$status · ${entry.version}") {
-                if (versions.size > 1) {
-                    Text("资源版本", style = MaterialTheme.typography.labelLarge)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (version in versions) FilterChip(entry == version, { key = version.key }, { Text(version.version) }, enabled = enabled)
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (active) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)) else null,
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CharacterAvatar(
+                            bitmap = model.characterAvatars[entry.key],
+                            name = entry.name,
+                            active = active,
+                            size = 54.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "版本 ${entry.version} · ${entry.id}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        StatusPill(
+                            text = statusText,
+                            containerColor = when {
+                                active -> MaterialTheme.colorScheme.primaryContainer
+                                opening -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = when {
+                                active -> MaterialTheme.colorScheme.onPrimaryContainer
+                                opening -> MaterialTheme.colorScheme.onTertiaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
                     }
-                }
-                Button(onClick = { onStart(entry) }, enabled = enabled) { Text(if (active) "继续陪伴" else "启动角色") }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { onInspect(entry, Page.Preferences) }, enabled = enabled) { Text("角色设置") }
-                    TextButton(onClick = { onInspect(entry, Page.Archive) }, enabled = enabled) { Text("角色档案") }
+
+                    if (versions.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("选择资源版本", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (version in versions) {
+                                    FilterChip(
+                                        selected = entry == version,
+                                        onClick = { key = version.key },
+                                        label = { Text(version.version) },
+                                        enabled = enabled,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = { onStart(entry) },
+                            enabled = enabled,
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Text(if (active) "继续陪伴" else "启动角色")
+                        }
+                        FilledTonalButton(
+                            onClick = { onInspect(entry, Page.Archive) },
+                            enabled = enabled,
+                            shape = MaterialTheme.shapes.medium,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text("档案")
+                        }
+                        FilledTonalButton(
+                            onClick = { onInspect(entry, Page.Preferences) },
+                            enabled = enabled,
+                            shape = MaterialTheme.shapes.medium,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text("设置")
+                        }
+                    }
                 }
             }
         }
-        Action("导入资源包", enabled, choosePackage)
+    }
+}
+
+@Composable
+private fun CharacterAvatar(
+    bitmap: ImageBitmap?,
+    name: String,
+    active: Boolean,
+    size: androidx.compose.ui.unit.Dp,
+) {
+    Surface(
+        modifier = Modifier.size(size),
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        else MaterialTheme.colorScheme.surfaceContainerHighest,
+        border = if (active) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = name.take(1),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun ImportPrompt(enabled: Boolean, choosePackage: () -> Unit) {
-    Section("添加第一个角色", "选择 .petpkg 角色包，预览并确认安装后，从角色库启动。") {
-        Button(onClick = choosePackage, enabled = enabled) { Text("选择资源包") }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Image(
+                    painter = painterResource(R.drawable.desket_icon),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("添加第一个伙伴", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        text = "从本地导入 .petpkg 角色包开始陪伴",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OnboardingStepRow("1", "选择本地 .petpkg 角色包并核对摘要")
+                OnboardingStepRow("2", "在角色库启动角色，轻触互动或换装")
+                OnboardingStepRow("3", "按需开启悬浮窗陪伴或配置对话模型")
+            }
+
+            Button(
+                onClick = choosePackage,
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("选择资源包")
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingStepRow(step: String, text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(step, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun LibraryPrompt(onBrowse: () -> Unit) {
-    Section("从角色库启动", "选择角色，按需调整角色设置，然后开始陪伴。") {
-        Button(onClick = onBrowse) { Text("浏览角色库") }
-    }
+    EmptyStateCard(
+        icon = Icons.Default.Favorite,
+        title = "从角色库唤醒伙伴",
+        detail = "选择一个已安装的角色，按需调整称呼与偏好，然后开始陪伴。",
+        action = {
+            Button(onClick = onBrowse, shape = MaterialTheme.shapes.medium) {
+                Text("浏览角色库")
+            }
+        },
+    )
 }
 
 @Composable
-private fun Destination(title: String, detail: String = "", enabled: Boolean = true, open: () -> Unit) {
-    ListItem(headlineContent = { Text(title) }, supportingContent = if (detail.isBlank()) null else ({ Text(detail) }),
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-        modifier = Modifier.clickable(enabled = enabled, onClick = open))
+internal fun PageBody(
+    bottomPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content,
+    )
 }
 
 @Composable
-internal fun PageBody(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
-}
-
-@Composable
-internal fun Section(title: String, detail: String = "", content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun Section(
+    title: String,
+    detail: String = "",
+    badge: String = "",
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    if (detail.isNotBlank()) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (badge.isNotBlank()) {
+                    StatusPill(badge)
+                }
+            }
             content()
         }
     }
@@ -342,9 +1265,15 @@ internal fun Section(title: String, detail: String = "", content: @Composable Co
 
 @Composable
 internal fun Action(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, enabled = enabled) { Text(label) }
+    FilledTonalButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = MaterialTheme.shapes.medium,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+    ) { Text(label) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WardrobePage(model: PocketViewModel, pocket: PocketState) {
     val wardrobe = pocket.details.optJSONObject("wardrobe")
@@ -354,67 +1283,201 @@ private fun WardrobePage(model: PocketViewModel, pocket: PocketState) {
     if (wardrobe == null) return
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(pressed) {
+        if (pressed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
     val preview = wardrobe.getJSONObject("preview")
+    val badgeBg by animateColorAsState(
+        targetValue = if (pressed) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+        animationSpec = tween(PocketMotion.Short4, easing = PocketMotion.Emphasized),
+        label = "wardrobe-badge-bg",
+    )
+    val badgeContent by animateColorAsState(
+        targetValue = if (pressed) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+        animationSpec = tween(PocketMotion.Short4, easing = PocketMotion.Emphasized),
+        label = "wardrobe-badge-fg",
+    )
+
     val stage: @Composable (Modifier) -> Unit = { modifier ->
-        Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            Box {
-                if (pressed) LiveCharacter(model, Modifier.fillMaxSize())
-                else OutfitPreview(model, preview, false, Modifier.fillMaxSize())
-                Text(if (pressed) "当前搭配" else "试穿预览", Modifier.padding(12.dp), style = MaterialTheme.typography.labelLarge)
+        Surface(
+            modifier = modifier,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.16f),
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                            )
+                        )
+                    )
+            ) {
+                if (pressed) LiveCharacter(model, Modifier.fillMaxSize().padding(10.dp))
+                else OutfitPreview(model, preview, false, Modifier.fillMaxSize().padding(10.dp))
+
+                StatusPill(
+                    text = if (pressed) "当前搭配" else "试穿预览",
+                    containerColor = badgeBg,
+                    contentColor = badgeContent,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp),
+                )
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        if (maxWidth > maxHeight) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            stage(Modifier.weight(.4f).fillMaxHeight())
-            WardrobeChoices(model, wardrobe, source, Modifier.weight(.6f).fillMaxHeight())
-        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            stage(Modifier.weight(.42f).fillMaxWidth())
-            WardrobeChoices(model, wardrobe, source, Modifier.weight(.58f).fillMaxWidth())
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        if (maxWidth > maxHeight) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                stage(Modifier.weight(.42f).fillMaxHeight())
+                WardrobeChoices(model, wardrobe, source, Modifier.weight(.58f).fillMaxHeight())
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                stage(Modifier.weight(.42f).fillMaxWidth())
+                WardrobeChoices(model, wardrobe, source, Modifier.weight(.58f).fillMaxWidth())
+            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WardrobeChoices(model: PocketViewModel, wardrobe: JSONObject, source: MutableInteractionSource, modifier: Modifier) {
+private fun WardrobeChoices(
+    model: PocketViewModel,
+    wardrobe: JSONObject,
+    source: MutableInteractionSource,
+    modifier: Modifier,
+) {
     val enabled = model.foreground && !model.busy
     val tab = wardrobe.getString("tab")
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((id, title) in listOf("outfit" to "衣服", "headwear" to "配件", "pose" to "姿态", "expression" to "表情")) {
-                FilterChip(selected = tab == id, onClick = { model.command("wardrobe.tab", json("tab" to id)) },
-                    enabled = enabled, label = { Text(title) })
+    val tabs = listOf("outfit" to "衣服", "headwear" to "配件", "pose" to "姿态", "expression" to "表情")
+    val dirty = wardrobe.optJSONObject("draft")?.optBoolean("dirty") == true
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            tabs.forEachIndexed { index, (id, title) ->
+                SegmentedButton(
+                    selected = tab == id,
+                    onClick = { model.command("wardrobe.tab", json("tab" to id)) },
+                    enabled = enabled,
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                    icon = {},
+                ) {
+                    Text(title, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
+
         val cards = wardrobe.rows("cards")
         androidx.compose.runtime.key(tab) {
-            LazyVerticalGrid(columns = GridCells.Adaptive(92.dp), modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(96.dp),
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 4.dp),
+            ) {
                 items(cards, key = { it.getString("id") }) { card ->
                     val selected = card.optBoolean("selected")
+                    val applied = card.optBoolean("applied")
                     val available = card.optBoolean("enabled")
-                    Surface(selected = selected, enabled = enabled && available,
+                    Surface(
+                        selected = selected,
+                        enabled = enabled && available,
                         onClick = { model.command("wardrobe.select", json("id" to card.getString("id"))) },
                         shape = MaterialTheme.shapes.medium,
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer) {
-                        Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            val thumbnail = card.optJSONObject("thumbnail")
-                            if (thumbnail != null) OutfitPreview(model, thumbnail, true, Modifier.fillMaxWidth().height(76.dp))
-                            else Box(Modifier.height(76.dp), contentAlignment = Alignment.Center) {
-                                Text("不可用", style = MaterialTheme.typography.labelSmall)
+                        color = when {
+                            selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = when {
+                            selected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                            applied -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            else -> null
+                        },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(78.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val thumbnail = card.optJSONObject("thumbnail")
+                                if (thumbnail != null) {
+                                    OutfitPreview(model, thumbnail, true, Modifier.fillMaxSize())
+                                } else {
+                                    Text("不可用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (selected || applied) {
+                                    StatusPill(
+                                        text = if (applied) "当前" else "待应用",
+                                        containerColor = if (applied) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary,
+                                        contentColor = if (applied) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.align(Alignment.TopEnd),
+                                    )
+                                }
                             }
-                            Text(card.getString("label"), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
-                            if (selected || card.optBoolean("applied")) Text(if (card.optBoolean("applied")) "已应用" else "已选择",
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = card.getString("label"),
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {}, interactionSource = source, enabled = enabled, modifier = Modifier.weight(1f)) { Text("按住对比") }
-            Button(onClick = { model.command("wardrobe.confirm") }, modifier = Modifier.weight(1f),
-                enabled = enabled && wardrobe.optJSONObject("draft")?.optBoolean("dirty") == true) { Text("应用搭配") }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = {},
+                interactionSource = source,
+                enabled = enabled,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 46.dp),
+            ) {
+                Text("按住对比")
+            }
+            Button(
+                onClick = { model.command("wardrobe.confirm") },
+                enabled = enabled && dirty,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .weight(1.25f)
+                    .heightIn(min = 46.dp),
+            ) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("应用搭配")
+            }
         }
     }
 }
