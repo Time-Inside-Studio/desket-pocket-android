@@ -634,6 +634,7 @@ internal fun CompanionScene(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        CollectionBackdrop(model)
         // Live Character Stage
         LiveCharacter(
             model = model,

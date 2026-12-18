@@ -25,8 +25,9 @@ private const val maxMetadata = 8 * 1024 * 1024
 private const val maxPackage = 512L * 1024 * 1024
 private const val maxFile = 64L * 1024 * 1024
 
-internal data class CharacterEntry(val key: String, val id: String, val name: String, val version: String)
-internal data class CollectionEntry(val key: String, val name: String, val version: String, val members: List<String>)
+internal data class CharacterEntry(val key: String, val id: String, val name: String, val version: String, val collectionId: String = "")
+internal data class CollectionEntry(val key: String, val name: String, val version: String, val members: List<String>,
+    val id: String, val description: String, val active: Boolean = false, val spoilers: Boolean = false, val enabled: Boolean = true)
 internal data class PackagePreview(val entry: CharacterEntry, val stage: File, val publisher: String, val files: Int, val signed: Boolean)
 internal data class ArchiveDocument(val id: String, val title: String, val relative: String, val path: String)
 internal data class CharacterAssets(
@@ -62,32 +63,70 @@ internal class CharacterPackages(private val root: File) {
             val outer = descriptor(folder)
             check(outer.getString("packageType") == "character")
             val data = JSONObject(File(folder, relativePath(outer.getString("contentManifest"))).readText(Charsets.UTF_8))
-            entry(folder.name, outer).copy(id = data.getString("characterId"), name = data.getString("name"), version = data.getString("packageVersion"))
+            entry(folder.name, outer).copy(id = data.getString("characterId"), name = data.getString("name"), version = data.getString("packageVersion"),
+                collectionId = data.optJSONObject("presentation")?.optString("collectionId").orEmpty())
         }.getOrNull() }
         .sortedWith(compareBy(CharacterEntry::name, CharacterEntry::version))
 
-    fun collections(): List<CollectionEntry> = root.listFiles().orEmpty().mapNotNull { folder ->
+    val catalog = CollectionCatalog(root)
+
+    fun collections(): List<CollectionEntry> = catalog.active(root.listFiles().orEmpty().mapNotNull { folder ->
         if (!folder.isDirectory || !folder.name.matches(Regex("[a-f0-9]{64}"))) return@mapNotNull null
         runCatching {
             val outer = descriptor(folder)
             if (outer.optString("packageType") != "collection") return@mapNotNull null
             val data = JSONObject(File(folder, relativePath(outer.getString("contentManifest"))).readText(Charsets.UTF_8))
-            CollectionEntry(folder.name, data.getString("name"), outer.getString("version"), data.rows("members").map { it.getString("characterId") })
+            CollectionEntry(folder.name, data.getString("name"), outer.getString("version"), data.rows("members").map { it.getString("characterId") },
+                data.getString("collectionId"), data.optString("description"))
         }.getOrNull()
-    }.sortedBy { it.name }
+    }.sortedBy { it.name })
 
     fun load(key: String): CharacterAssets {
         require(key.matches(Regex("[a-f0-9]{64}")))
         val folder = File(root, key)
         val manifestPath = descriptor(folder).getString("contentManifest").substringAfter("payload/")
-        return read(entry(key, descriptor(folder)), key, { filename ->
+        val assets = read(entry(key, descriptor(folder)), key, { filename ->
             val file = File(folder, "payload/$filename")
             check(file.isFile && file.length() <= maxMetadata) { "角色包资料缺失或大小超限" }
             file.readBytes()
         }, manifestPath) { filename, pixels ->
             decodeBitmap(File(folder, "payload/$filename"), pixels)
         }
+        val group = collections().resolve(assets.entry)
+        if (group != null) assets.pack.put("collection", catalog.read(group))
+        return assets
     }
+
+    fun roleText(entry: CharacterEntry): JSONObject {
+        require(entry.key.matches(Regex("[a-f0-9]{64}")))
+        val folder = File(root, entry.key)
+        val path = relativePath(descriptor(folder).getString("contentManifest"))
+        val manifest = JSONObject(File(folder, path).readText(Charsets.UTF_8))
+        require(manifest.getString("characterId") == entry.id && manifest.getString("packageVersion") == entry.version)
+        fun data(kind: String): JSONObject {
+            val file = File(folder, path.substringBeforeLast('/') + "/" + relativePath(manifest.getJSONObject("entrypoints").getString(kind)))
+            require(file.length() in 1..maxMetadata.toLong())
+            return JSONObject(file.readText(Charsets.UTF_8))
+        }
+        return json("characterId" to entry.id, "name" to entry.name, "version" to entry.version,
+            "profile" to data("profile"), "persona" to data("persona"))
+    }
+
+    fun collectionLayer(entry: CharacterEntry, group: CollectionEntry) = runCatching {
+        require(entry.key.matches(Regex("[a-f0-9]{64}")))
+        val folder = File(root, entry.key)
+        val manifest = File(folder, relativePath(descriptor(folder).getString("contentManifest")))
+        val data = JSONObject(manifest.readText(Charsets.UTF_8))
+        val themePath = relativePath(data.getJSONObject("presentation").getString("ui"))
+        val themeFile = File(manifest.parentFile, themePath)
+        require(themeFile.length() in 1..maxMetadata.toLong())
+        val theme = JSONObject(themeFile.readText(Charsets.UTF_8))
+        val scope = theme.getJSONObject("scope")
+        require(scope.getString("characterId") == entry.id && scope.getString("collectionId") == group.id)
+        val id = theme.getJSONObject("collectionLayer").getString("asset")
+        val path = relativePath(theme.getJSONObject("assets").getJSONObject(id).getString("file"))
+        decodeBitmap(File(manifest.parentFile, path), 500_000L)
+    }.getOrNull()
 
     fun avatar(key: String): ImageBitmap? = runCatching {
         require(key.matches(Regex("[a-f0-9]{64}")))
@@ -175,11 +214,13 @@ internal class CharacterPackages(private val root: File) {
                     check(id.matches(identifier) && memberIds.add(id)) { "集合成员标识无效或重复" }
                 }
                 check(entrypoints.length() in 1..16)
+                check(content.getString("name").isNotBlank() && content.getString("collectionId") != "ungrouped")
                 for (name in entrypoints.keys()) {
                     check(name in setOf("relations", "worldbook", "timeline", "theme", "ui", "scenes", "archive"))
                     val filename = relativePath(entrypoints.getString(name))
                     check(filename in indexed) { "集合资料缺失" }
                 }
+                catalog.validate(stage, content)
                 return PackagePreview(character, stage, manifest.getString("publisherId"), files.length(), "signature.json" in paths)
             }
             val candidate = read(character, key, { filename ->
@@ -283,14 +324,15 @@ internal class CharacterPackages(private val root: File) {
         val voice = manifest.optJSONObject("presentation")?.optString("voice")?.takeIf { it.isNotBlank() }?.let {
             File(root, "$revision/payload/${scoped(it)}")
         }
-        return CharacterAssets(entry.copy(id = id, name = manifest.getString("name"), version = version), revision, documents, archive, voice,
+        return CharacterAssets(entry.copy(id = id, name = manifest.getString("name"), version = version,
+            collectionId = manifest.optJSONObject("presentation")?.optString("collectionId").orEmpty()), revision, documents, archive, voice,
             { item -> file(item.path).also { check(it.size <= 1024 * 1024) { "档案文档超过 1 MiB" } }.toString(Charsets.UTF_8) }) { id, pixels ->
             assets.optJSONObject(id)?.let { bitmap(scoped(it.getString("file")), pixels) }
         }
     }
 }
 
-private fun relativePath(name: String): String {
+internal fun relativePath(name: String): String {
     check(name.length in 1..240 && Normalizer.isNormalized(name, Normalizer.Form.NFC) && name.split('/').all { segment ->
         segment.isNotBlank() && segment !in setOf(".", "..") && !segment.endsWith('.') && !segment.endsWith(' ') &&
             segment.none { it < ' ' || it in "\\:<>\"|?*" }
@@ -331,7 +373,7 @@ private fun decodeRawBitmap(file: File, pixels: Long, maxDimension: Int): Bitmap
     return BitmapFactory.decodeFile(file.path, options)?.also { it.setHasMipMap(true) }
 }
 
-private fun decodeBitmap(file: File, pixels: Long): ImageBitmap? {
+internal fun decodeBitmap(file: File, pixels: Long): ImageBitmap? {
     val maxDimension = when {
         pixels >= 1_000_000L -> 2048
         pixels >= 300_000L -> 1024

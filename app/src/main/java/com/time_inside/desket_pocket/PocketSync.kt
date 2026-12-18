@@ -31,6 +31,9 @@ internal fun portableModel(settings: JSONObject): JSONObject {
     return json("baseUrl" to base, "model" to chat, "memoryModel" to memory, "enabled" to enabled)
 }
 
+internal val profileScopes = mapOf("memories" to "长期记忆", "events" to "重要事件", "summaries" to "会话摘要",
+    "care" to "养成状态", "wardrobe" to "衣柜搭配")
+
 internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONObject): String {
     fun change(label: String, key: String) = "$label：${current.getString(key).ifBlank { "未设置" }} → ${incoming.getString(key).ifBlank { "未设置" }}"
     return when (scope.getString("kind")) {
@@ -48,6 +51,11 @@ internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONO
             val titles = List(minOf(5, rows.length())) { rows.getJSONObject(it).getString("title").take(60) }
             "整本替换：${current.getJSONArray("entries").length()} 条 → ${rows.length()} 条\n${titles.joinToString("、")}"
         }
+        "memories", "events", "summaries" -> "整组替换：${current.getJSONArray("rows").length()} 条 → ${incoming.getJSONArray("rows").length()} 条"
+        "care" -> listOf("hunger", "energy", "cleanliness").zip(listOf("饱腹", "精力", "洁净")).joinToString(" · ") { (key, label) ->
+            "$label ${current.getInt(key)} → ${incoming.getInt(key)}"
+        }
+        "wardrobe" -> change("衣服", "outfit") + " · " + change("姿态", "pose")
         else -> error("未知同步类别")
     }
 }
@@ -66,6 +74,7 @@ internal enum class SyncDirection { SAME, PULL, PUSH, CONFLICT }
 internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, baseline: String?): SyncDirection {
     fun blank(value: JSONObject) = when (kind) {
         "preferences" -> listOf("address", "relationship", "catchphrase", "notes").all { value.getString(it).isEmpty() }
+        "memories", "events", "summaries" -> value.getJSONArray("rows").length() == 0
         "worldbook" -> value.getJSONArray("entries").length() == 0 && value.getBoolean("enabled") && value.getInt("budget") == 2400
         "model" -> value.getString("baseUrl").isEmpty() && value.getString("model").isEmpty() && value.getString("memoryModel").isEmpty() && !value.getBoolean("enabled")
         else -> false
@@ -81,6 +90,7 @@ internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, 
 }
 
 internal class PocketSync(private val context: Context) {
+    val groups = GroupHistory(context)
     private val store = PeerStore(context)
     private val discovery = PocketDiscovery(context)
     var discovered by mutableStateOf(JSONArray())
@@ -180,11 +190,15 @@ internal class PocketSync(private val context: Context) {
         if (remote.optBoolean("needsReview")) return report("等待电脑确认同步范围")
         if (!manual && !remote.getBoolean("automatic")) return report("电脑已暂停自动同步")
         val notes = mutableListOf<String>()
-        val labels = mapOf("model" to "模型", "preferences" to "相处偏好", "worldbook" to "世界书")
+        val labels = mapOf("model" to "模型", "preferences" to "相处偏好", "worldbook" to "世界书") + profileScopes
         suspend fun attempt(label: String, action: suspend () -> Unit) {
             try { action() } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: java.io.IOException) { throw failure }
             catch (failure: Exception) { notes.add("$label：" + (failure.message?.takeIf { it.firstOrNull()?.code in 0x4e00..0x9fff }?.take(80) ?: "等待重试")) }
+        }
+        if (entry != null && "messages" in enabled) attempt("对话记录") {
+            val scope = json("kind" to "messages", "characterId" to entry.id, "version" to entry.version)
+            syncMessages(peer, scope, read, apply, store::baseline) { key, value -> store.remember(key, value) }
         }
         for ((kind, label) in labels) {
             if (kind !in enabled || kind != "model" && entry == null) continue
@@ -222,10 +236,7 @@ internal class PocketSync(private val context: Context) {
                 }
             }
         }
-        if (entry != null && "messages" in enabled) attempt("对话记录") {
-            val scope = json("kind" to "messages", "characterId" to entry.id, "version" to entry.version)
-            syncMessages(peer, scope, read, apply, store::baseline) { key, value -> store.remember(key, value) }
-        }
+
         val resources = enabled.intersect(setOf("characters", "collections"))
         if (resources.isNotEmpty()) attempt("资源包") {
             try {
@@ -233,10 +244,11 @@ internal class PocketSync(private val context: Context) {
                 if (count > 0) { refresh(); notes.add("新增 $count 个资源包") }
             } catch (failure: Exception) { currentCoroutineContext().ensureActive(); refresh(); throw failure }
         }
+        if ("groups" in enabled) attempt("多人文字记录") { groups.sync(peer) }
         report(notes.joinToString("\n").ifBlank {
             when {
                 enabled.none { it != "credentials" } -> "请在两台设备上选中相同的同步内容"
-                entry == null && enabled.any { it == "preferences" || it == "worldbook" || it == "messages" } -> "已检查，启动角色后会同步它的资料"
+                entry == null && enabled.any { it in profileScopes || it == "preferences" || it == "worldbook" || it == "messages" } -> "已检查，启动角色后会同步它的资料"
                 else -> "同步完成"
             }
         })
@@ -392,7 +404,7 @@ internal class PocketSync(private val context: Context) {
                     if (method == "sync.pull") {
                         val result = exchange(endpoint) { it.request("read", request) }
                         val incoming = result.getJSONObject("value")
-                        val title = if (kind == "model") "模型设置" else "${entry?.name} · ${if (kind == "worldbook") "个人世界书" else "相处偏好"}"
+                        val title = if (kind == "model") "模型设置" else "${entry?.name} · ${profileScopes[kind] ?: if (kind == "worldbook") "个人世界书" else "相处偏好"}"
                         preview = Preview(scope, incoming, syncHash(local), result.getString("revision"),
                             "$title\n${syncSummary(scope, local, incoming)}")
                     } else {

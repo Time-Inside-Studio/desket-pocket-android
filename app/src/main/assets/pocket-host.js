@@ -24,6 +24,25 @@
   let careReady;
   let careDelivery;
   let book;
+  let collection;
+  let collectionWarning;
+  let previewId = 0;
+  const books = core.createCollectionWorldbook({ byteLength: bytes, randomUUID: () => scope?.platform.newId() ?? 'preview-' + ++previewId,
+    hash: value => [0, 1, 2, 3].map(seed => stableKey(seed + JSON.stringify(value))).join('') });
+
+  function collectionSnapshot(group) {
+    if (!group?.worldbook) return null;
+    const { base } = books.packageBase(group.id, group.name, group.worldbook);
+    const workspace = { ...books.empty(base), spoilers: group.spoilers === true, enabled: group.enabled !== false };
+    return { base, workspace, member: true, revision: group.revision };
+  }
+
+  function useCollection(group) {
+    collection = null;
+    collectionWarning = '';
+    try { collection = collectionSnapshot(group); }
+    catch (error) { collectionWarning = '集合世界书加载失败：' + error.message; }
+  }
   let wardrobe;
   let tryingOn = false;
   let wardrobeCatalog;
@@ -116,6 +135,9 @@
         return [{ id: event.id, title: event.title, time: occurrence - event.remindMinutes * 60000,
           occurrence, revision: event.revision }];
       }),
+      collectionWarning,
+      collection: collection && { name: collection.base.name, enabled: collection.workspace.enabled,
+        entries: collection.base.entries.filter(entry => !entry.spoiler || collection.workspace.spoilers).map(({ id, title }) => ({ id, title })) },
       book: { enabled: book.enabled, budget: book.budget, entries: book.entries.map(({ id, title, enabled }) => ({ id, title, enabled })) },
       model,
       wardrobe: wardrobeView(),
@@ -431,6 +453,7 @@
           companion = saved?.companion ?? core.companionStore.defaults();
           setupCare();
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
+          useCollection(pack.collection);
           presets = wardrobePresets(pack);
           const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
             assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })),
@@ -542,7 +565,7 @@
           const streaming = model.streaming !== false;
           const filter = new core.StreamDialogueFilter();
           const reply = await core.generateDialogue({ config: { ...request.config, ...state.character,
-            inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
+            collectionWorldbook: collection, inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
             prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
             memories: session.memoryPolicy === 'isolated' ? [] : recall(request.prepared.text) },
             history: request.history, text: request.prepared.text, stats: state, structured: true,
@@ -550,7 +573,7 @@
               const visible = filter.push(delta);
               if (visible) request.onDelta(visible);
             }, onResult: request.onResult }, {
-            now: scope.platform.now, adapter: manifest.runtime.adapter, persona: persona ?? {
+            selectCollection: books.select, now: scope.platform.now, adapter: manifest.runtime.adapter, persona: persona ?? {
               roleInstruction: '', evidenceInstruction: '', responseInstruction: '',
             }, canon: role.canon, mood: role.mood, touchDialogue: role.touchDialogue,
             async request(body, onDelta) {
@@ -633,11 +656,11 @@
         let fallback = false;
         const reply = await core.generateDialogue({ text, history, stats: state, maxTokens: config.maxOutputTokens,
           onResult(result) { fallback = result.status === 'fallback'; },
-          config: { ...state.character, ...extra, model: model.model, prompt: model.prompt || '', worldbook: book,
+          config: { ...state.character, ...extra, collectionWorldbook: collection, model: model.model, prompt: model.prompt || '', worldbook: book,
             timelineOrder: session.timelineOrder, sessionSummary: session.summary,
             memories: session.memoryPolicy === 'isolated' ? [] : recall(query) } }, {
           now: scope.platform.now, adapter: manifest.runtime.adapter, persona, canon: role.canon, mood: role.mood,
-          touchDialogue: role.touchDialogue, note() {},
+          touchDialogue: role.touchDialogue, selectCollection: books.select, note() {},
           text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '' },
           request(body) {
             if (signal.aborted) throw Error('请求已取消');
@@ -803,10 +826,35 @@
     return view();
   }
 
+  function profileSync(method, kind, incoming) {
+    const { portable, restore } = core.portableProfile;
+    storeSession();
+    if (method === 'sync.read') {
+      const source = kind === 'care' ? state : kind === 'wardrobe' ? state.settings : kind === 'summaries'
+        ? { rows: [...sessions.values()].map(record => record.info).filter(info => info.summary) } : { rows: companion[kind] };
+      return { value: portable(kind, source) };
+    }
+    const value = portable(kind, incoming);
+    if (kind === 'care') Object.assign(state, value, { lastUpdated: clock.wall });
+    else if (kind === 'wardrobe') {
+      if (tryingOn) throw Error('请先完成试穿');
+      const next = roles.validateSettings({ ...state.settings, ...value }, roles.defaultSettings());
+      if (JSON.stringify(portable(kind, next)) !== JSON.stringify(value)) throw Error('搭配与本机素材或授权不匹配');
+      state.settings = next;
+      appearanceSession.sync(next, presets);
+    } else if (kind === 'summaries') {
+      const rows = new Map(value.rows.map(item => [item.id, item.summary]));
+      if (value.rows.some(item => !sessions.has(item.id))) throw Error('请先同步对应的对话记录');
+      for (const record of sessions.values()) record.info.summary = rows.get(record.info.id) ?? '';
+    } else restore(kind, value, companion, hashText);
+    return update();
+  }
+
   function manage(method, params, signal) {
     if (method === 'sync.read' || method === 'sync.apply') {
       const target = params.scope;
       if (target?.characterId !== manifest.characterId || target.version !== manifest.packageVersion) throw Error('请先启动同步目标角色及对应版本');
+      if (core.portableProfile.kinds.includes(target.kind)) return profileSync(method, target.kind, params.value);
       if (target.kind === 'messages') return messageSync(method, target, params.value);
       if (!['preferences', 'worldbook'].includes(target.kind)) throw Error('同步范围无效');
       const preferences = target.kind === 'preferences';
@@ -865,6 +913,14 @@
         break;
       }
       case 'memory.list': return { ...view(), memories: core.memoryRecall.items((params.query ? recall(params.query) : companion.memories).slice(-100)) };
+      case 'group.remember': {
+        if (params.characterId !== manifest.characterId || !params.source || !params.text?.trim() || params.text.length > 600) throw Error('请核对记忆内容和目标角色');
+        const previous = companion.memories.find(item => item.sources.includes(params.source));
+        if (previous && previous.text !== params.text) throw Error('该次互动已有确认的记忆');
+        if (!previous && !core.companionStore.putMemory(companion, { text: params.text, pinned: true, importance: 50,
+          topics: ['共同互动'], sources: [params.source] }, memoryPorts(), clock.wall)) throw Error('记忆已遗忘或达到容量上限');
+        break;
+      }
       case 'memory.add': {
         if (typeof params.text !== 'string' || !params.text.trim() || params.text.length > 2000) throw Error('记忆正文须为 1–2000 字');
         if (!core.companionStore.putMemory(companion, { text: params.text, pinned: params.pinned === true, importance: 3 }, memoryPorts(), clock.wall)) throw Error('此记忆已被遗忘或达到容量上限');
@@ -963,6 +1019,13 @@
   }
 
   async function dispatch(method, params) {
+    if (method === 'group.prompt') {
+      const { record, speaker, prompt } = params;
+      const query = [record.topic, ...record.lines.slice(-16).map(item => item.text)].join('\n');
+      const personal = speaker?.book ? core.worldbook.validate(speaker.book, speaker.characterId) : null;
+      const references = speaker ? books.select(collectionSnapshot(speaker.collection), personal, query).text : '';
+      return { messages: core.groupPrompt(record, speaker, references, prompt) };
+    }
     if (method === 'runtime.start') return start(params);
     if (!runtime) throw Error('pocket-runtime-unavailable');
     if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
@@ -992,6 +1055,9 @@
         }
         case 'proactive.prepare': return prepareCare(params);
         case 'proactive.finish': return finishCare(params);
+        case 'collection.reload':
+          useCollection(params.group);
+          return view();
         case 'runtime.save':
           dirty = true;
           return view();

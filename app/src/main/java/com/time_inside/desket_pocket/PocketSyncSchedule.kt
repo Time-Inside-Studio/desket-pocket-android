@@ -13,6 +13,8 @@ import kotlinx.coroutines.launch
 
 internal fun syncDelay(method: String): Long? = when (method) {
     "package.install" -> 0L
+    "memory.add", "memory.update", "memory.delete", "memory.extract", "memory.remember", "session.update",
+    "event.save", "event.delete", "wardrobe.confirm", "role.action",
     "model.save", "character.preferences", "book.save", "book.delete", "book.settings", "chat.send" -> 3000L
     else -> null
 }

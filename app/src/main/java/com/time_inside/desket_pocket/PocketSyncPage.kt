@@ -35,14 +35,16 @@ import org.json.JSONArray
 private val syncScopeLabels = linkedMapOf(
     "preferences" to "角色相处偏好",
     "worldbook" to "个人世界书",
+    *profileScopes.toList().toTypedArray(),
     "messages" to "对话记录",
+    "groups" to "多人文字记录",
     "model" to "模型设置",
     "characters" to "角色包",
     "collections" to "角色集合包",
     "credentials" to "模型密钥",
 )
 
-private val manualKinds = listOf("preferences", "worldbook", "model")
+private val manualKinds = listOf("preferences", "worldbook", "model") + profileScopes.keys
 
 @Composable
 internal fun PocketSyncPage(model: PocketViewModel) {
@@ -104,7 +106,11 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             Text("只同步手机和电脑都选中的内容。角色资料跟随手机当前陪伴的角色。", style = MaterialTheme.typography.bodySmall)
             for ((kind, label) in syncScopeLabels) {
                 val detail = when (kind) {
+                    "memories", "events", "summaries" -> "按当前角色整组同步，双方修改时选择保留的版本。摘要需对应会话已同步。"
+                    "wardrobe" -> "衣服、配件、姿态与表情，素材权限由本机管理"
+                    "care" -> "饱腹、精力、洁净，首次差异由你选择"
                     "preferences" -> "称呼、关系、口头禅和备注"
+                    "groups" -> "双向补齐已结束的 2–4 人文字聊天。记忆候选和确认选择保留在本机。"
                     "messages" -> "合并当前角色的单人文字对话。手机每个会话保留最近 500 条，删除只影响本机。"
                     "model" -> "用于聊天和整理记忆的服务与模型"
                     "characters", "collections" -> "自动补齐缺少的包，可能消耗较多流量"

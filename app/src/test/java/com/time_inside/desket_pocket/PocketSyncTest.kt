@@ -134,6 +134,23 @@ class PocketSyncTest {
             assertEquals(true, same.getBoolean("unchanged"))
             assertFalse(same.has("value"))
             for (key in model.keys()) assertEquals(model.get(key), saved.get(key))
+            val profiles = json("kind" to "summaries", "characterId" to "test.role", "version" to "1.0.0")
+            val previous = peer.request("revision", json("scope" to profiles)).getString("revision")
+            val summary = json("rows" to JSONArray().put(json("id" to "default", "summary" to "相约海边")))
+            val update = json("scope" to profiles, "revision" to previous, "value" to summary)
+            assertEquals("applied", peer.request("apply", update).getString("state"))
+            assertThrows(IllegalStateException::class.java) { peer.request("apply", update) }
+            assertEquals(syncHash(summary), syncHash(peer.request("read", json("scope" to profiles)).getJSONObject("value")))
+            val people = listOf("test.role", "test.peer").map { json("characterId" to it, "version" to "1.0.0", "name" to it) }
+            val record = json("id" to "test.group", "participants" to JSONArray(people), "topic" to "出游", "started" to 1,
+                "ended" to 10, "status" to "completed", "lines" to JSONArray().put(json("id" to "line", "time" to 2,
+                    "name" to "test.role", "kind" to "assistant", "speaker" to "test.role", "text" to "出发吧")))
+            validateGroup(record)
+            val append = json("op" to "append", "record" to record)
+            assertEquals(true, peer.request("groups", append).getBoolean("added"))
+            assertEquals(false, peer.request("groups", append).getBoolean("added"))
+            val copy = peer.request("groups", json("op" to "read", "id" to "test.group")).getJSONObject("record")
+            assertEquals(syncHash(record), syncHash(copy))
             val chat = json("kind" to "messages", "characterId" to "test.role", "version" to "1.0.0")
             val info = json("id" to "default", "title" to "手机", "memoryPolicy" to "timeline", "createdAt" to 1)
             val messages = List(24) { index -> json("role" to if (index % 2 == 0) "user" else "assistant",

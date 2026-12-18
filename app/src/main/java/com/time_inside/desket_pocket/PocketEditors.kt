@@ -888,6 +888,11 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
                 }
             }
 
+            pocket.details.optString("collectionWarning").takeIf { it.isNotBlank() }?.let { Text(it) }
+            pocket.details.optJSONObject("collection")?.let { group ->
+                SectionLabel(group.getString("name") + " · 集合世界书" + if (group.optBoolean("enabled")) "" else "（关闭）")
+                for (entry in group.rows("entries")) Text(entry.getString("title"))
+            }
             SectionLabel("词条列表（${entries.size}）")
             if (entries.isEmpty()) {
                 EmptyStateCard(
@@ -1253,7 +1258,7 @@ private fun relationshipPoint(index: Int, count: Int, center: Offset): Offset {
 }
 
 @Composable
-private fun RelationshipPreview(
+internal fun RelationshipPreview(
     centerName: String,
     rows: List<JSONObject>,
     selection: Int,

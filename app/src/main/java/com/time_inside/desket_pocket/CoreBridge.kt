@@ -45,14 +45,23 @@ internal class PocketProfile(context: Context, characterId: String) {
 internal class CoreSandbox(private val context: Context) : AutoCloseable {
     private var sandbox: JavaScriptSandbox? = null
 
-    suspend fun open(character: CharacterAssets, connection: ModelConnection): Pair<CoreBridge, CoreBridge.Result> {
+    private suspend fun newIsolate(): JavaScriptIsolate {
         check(JavaScriptSandbox.isSupported()) { "请更新 Android System WebView，然后重试。" }
         val host = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).awaitResult { it.close() }
             .also { sandbox = it }
         check(host.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) {
             "当前 Android System WebView 缺少 Core 所需的异步执行能力。"
         }
-        val isolate = host.createIsolate()
+        return host.createIsolate()
+    }
+
+    suspend fun prompt(params: JSONObject, connection: ModelConnection): JSONObject = newIsolate().use { isolate ->
+        val bridge = CoreBridge.prepare(context, isolate, connection, "group")
+        checkNotNull(bridge.call("group.prompt", params).view)
+    }
+
+    suspend fun open(character: CharacterAssets, connection: ModelConnection): Pair<CoreBridge, CoreBridge.Result> {
+        val isolate = newIsolate()
         try {
             return CoreBridge.open(context, isolate, character, connection)
         } catch (failure: Exception) {
@@ -157,19 +166,23 @@ internal class CoreBridge private constructor(
     companion object {
         suspend fun open(context: Context, isolate: JavaScriptIsolate, character: CharacterAssets,
                          connection: ModelConnection): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
-            val profile = PocketProfile(context, character.entry.id)
-            val bridge = CoreBridge(isolate, profile, connection, character.entry.id)
+            val bridge = prepare(context, isolate, connection, character.entry.id)
+            val params = json("pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
+                "assetRevision" to character.revision, "saved" to bridge.profile.load(), "modelSettings" to connection.view())
+            bridge to bridge.call("runtime.start", params)
+        }
+
+        suspend fun prepare(context: Context, isolate: JavaScriptIsolate, connection: ModelConnection, id: String): CoreBridge = withContext(Dispatchers.IO) {
             val assets = context.assets
             val vendor = JSONObject(assets.open("vendor.json").bufferedReader(Charsets.UTF_8).use { it.readText() })
             val source = assets.open("desket-core.js").use { it.readBytes() }
             check(source.sha256() == vendor.getString("coreSha256")) { "Core 摘要校验失败" }
-            val params = json("pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
-                "assetRevision" to character.revision, "saved" to profile.load(), "modelSettings" to connection.view())
+
             val adapter = assets.open("pocket-host.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
             pushChunks(isolate, source.toString(Charsets.UTF_8))
             isolate.evaluateJavaScriptAsync("(0, eval)(coreSource.splice(0).join('')); 'ready';").awaitResult()
             isolate.evaluateJavaScriptAsync("$adapter\n;'ready';").awaitResult()
-            bridge to bridge.call("runtime.start", params)
+            CoreBridge(isolate, PocketProfile(context, id), connection, id)
         }
 
         private suspend fun pushChunks(isolate: JavaScriptIsolate, script: String) {

@@ -15,6 +15,24 @@ class CharacterPackagesTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun collectionSelectionUsesExplicitIdentityAndUniqueMembership() {
+        val root = folder.newFolder()
+        val catalog = CollectionCatalog(root)
+        val role = CharacterEntry("key", "test.alpha", "甲", "1.0")
+        val group = CollectionEntry("old", "岛", "1.2", listOf(role.id), "demo.island", "")
+        val next = group.copy(key = "new", version = "1.10")
+        val other = group.copy(key = "other", id = "demo.city")
+        assertEquals("new", catalog.active(listOf(group, next)).resolve(role)?.key)
+        assertEquals(null, catalog.active(listOf(group, other)).resolve(role))
+        assertEquals(other.id, catalog.active(listOf(group, other)).resolve(role.copy(collectionId = other.id))?.id)
+        catalog.configure(group, json("spoilers" to true))
+        val selected = CollectionCatalog(root).active(listOf(group, next)).single { it.active }
+        assertTrue(selected.spoilers)
+        assertEquals("old", selected.key)
+        assertFalse(catalog.active(listOf(other)).single().spoilers)
+    }
+
+    @Test
     fun emptyLibraryHasNoImplicitCharacter() {
         val packages = CharacterPackages(folder.newFolder())
         assertTrue(packages.entries().isEmpty())
@@ -54,12 +72,21 @@ class CharacterPackagesTest {
         assumeNotNull(directory, collectionFile)
         val root = folder.newFolder()
         val packages = CharacterPackages(root)
-        val archive = File(checkNotNull(directory)).listFiles().orEmpty().first { it.extension == "petpkg" }
+        val archive = File(checkNotNull(directory)).listFiles().orEmpty().first {
+            it.extension == "petpkg" && it.canonicalFile != File(checkNotNull(collectionFile)).canonicalFile
+        }
         fun install(file: File) = packages.install(packages.preview(file.inputStream()) { it.length() > 0 })
         val entry = install(archive)
         val collection = install(File(checkNotNull(collectionFile)))
         val installed = packages.collections().single()
         assertEquals(collection.key, installed.key)
+        if (packages.collections().resolve(entry) != null) {
+            val assets = packages.load(entry.key)
+            assertEquals(installed.id, assets.pack.getJSONObject("collection").getString("id"))
+            assertEquals(entry.id, packages.roleText(entry).getString("characterId"))
+            val details = buildCollectionDetails(packages, installed, listOf(entry))
+            assertTrue(details.nodes.any { it.optString("characterId") == entry.id })
+        }
         packages.uninstall(installed.key)
         assertTrue(packages.collections().isEmpty())
         assertEquals(entry, packages.entries().single())
@@ -100,7 +127,8 @@ class CharacterPackagesTest {
     fun desktopPackagesStartAndProduceDrawableScenes() {
         val directory = System.getenv("DESKET_TEST_PACKS")
         assumeNotNull(directory)
-        val archives = File(checkNotNull(directory)).listFiles().orEmpty().filter { it.extension == "petpkg" }
+        val collection = System.getenv("DESKET_TEST_COLLECTION")?.let { File(it).canonicalFile }
+        val archives = File(checkNotNull(directory)).listFiles().orEmpty().filter { it.extension == "petpkg" && it.canonicalFile != collection }
         assertTrue(archives.isNotEmpty())
         val packages = CharacterPackages(folder.newFolder())
         val script = File("../tools/verify-start.ts").canonicalFile

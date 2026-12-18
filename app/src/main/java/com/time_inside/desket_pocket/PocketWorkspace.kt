@@ -128,6 +128,7 @@ private enum class Page(val title: String) {
     About("关于 Desket Pocket"),
     Sync("设备同步"),
     Archive("角色档案"),
+    Groups("一起聊天"),
     Sessions("会话管理"),
     Wardrobe("衣柜"),
     Memory("记忆总结"),
@@ -364,6 +365,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             else if (model.inspectCharacter(entry.key)) inspectTarget = target
                         },
                     )
+                    Page.Groups -> GroupChatPage(model)
                     Page.Resources -> ResourcesPage(model, enabled, choosePackage, ::showCharacter)
                     Page.Settings -> PageBody {
                         SectionLabel("陪伴")
@@ -485,6 +487,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                         SectionLabel("角色与资源")
                         GroupedSurface {
+                            DestinationRow("一起聊天", "选择 2–4 位角色，查看共同记录与记忆", PocketIcons.Chat) { open(Page.Groups) }
+                            GroupedDivider()
                             DestinationRow(
                                 title = "人物关系网",
                                 detail = if (profile != null) "浏览 ${profile.name} 的关系图谱" else "启动或查看角色后可用",
@@ -540,6 +544,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.CompanionMenu -> if (pocket != null) {
                         PageBody(scroll = menuScroll) {
                             CompanionControls(model, pocket, ::leave)
+                            CollectionScenePicker(model)
                             SectionLabel("互动与装扮")
                             GroupedSurface {
                                 DestinationRow("会话管理", "新建、切换与整理会话", PocketIcons.Sessions) {
@@ -608,7 +613,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Usage, Page.Feedback)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }
@@ -1027,6 +1032,18 @@ private fun ResourcesPage(
             for (collection in model.collections) {
                 val available = collection.members.mapNotNull(installed::get)
                 Section(collection.name, "v${collection.version} · 已安装 ${available.size} / ${collection.members.size} 位成员") {
+                    fun configure(field: String, value: Boolean) {
+                        model.command("package.collection", json("key" to collection.key, field to value))
+                    }
+                    if (collection.active) {
+                        Text("当前版本")
+                        TextButton(onClick = { configure("enabled", !collection.enabled) }, enabled = enabled) {
+                            Text(if (collection.enabled) "关闭集合世界书" else "启用集合世界书")
+                        }
+                        TextButton(onClick = { configure("spoilers", !collection.spoilers) }, enabled = enabled) {
+                            Text(if (collection.spoilers) "隐藏剧透资料" else "允许剧透资料")
+                        }
+                    } else TextButton(onClick = { configure("active", true) }, enabled = enabled) { Text("使用此版本") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             for (member in available) {
@@ -1103,7 +1120,11 @@ private fun CharacterList(
 ) {
     val enabled = model.foreground && !model.busy
     var search by rememberSaveable(highlighted) { mutableStateOf("") }
+    var filter by rememberSaveable(highlighted) { mutableStateOf("") }
+    val groups = model.collections.filter { it.active }
+    val selected = groups.find { it.id == filter }
     val entries = model.libraryEntries
+        .filter { selected == null || groups.resolve(it) == selected }
         .filter { it.name.contains(search.trim(), true) || it.id.contains(search.trim(), true) }
         .sortedByDescending { it.key == highlighted }
         .groupBy { it.id }
@@ -1120,6 +1141,13 @@ private fun CharacterList(
             placeholder = "搜索角色名称或 ID",
             limit = 100,
         )
+        if (groups.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { filter = "" }, enabled = selected != null) { Text("全部作品") }
+                for (group in groups) FilledTonalButton(onClick = { filter = group.id }, enabled = group != selected) { Text(group.name) }
+            }
+            if (selected != null) CollectionDetails(model, selected, onStart)
+        }
 
         if (entries.isEmpty()) {
             EmptyStateCard(
@@ -1127,7 +1155,7 @@ private fun CharacterList(
                 title = "没有匹配的角色",
                 detail = "换个关键词试试，或清除当前筛选。",
                 action = {
-                    FilledTonalButton(onClick = { search = "" }) { Text("清除筛选") }
+                    FilledTonalButton(onClick = { search = ""; filter = "" }) { Text("清除筛选") }
                 },
             )
             return@PageBody
@@ -1255,7 +1283,7 @@ private fun CharacterList(
 }
 
 @Composable
-private fun CharacterAvatar(
+internal fun CharacterAvatar(
     bitmap: ImageBitmap?,
     name: String,
     active: Boolean,

@@ -11,7 +11,7 @@ const { SessionStore } = runtime('../session-store.cjs');
 const characterId = 'test.role';
 const key = randomBytes(32);
 const repo = new SettingsRepository(process.argv[3], {
-  library: { view: () => ({ items: [{ characterId, version: '1.0.0' }] }), resolve: () => ({ manifest: { name: '角色' } }) },
+  library: { view: () => ({ items: [{ characterId, version: '1.0.0' }, { characterId: 'test.peer', version: '1.0.0' }] }), resolve: () => ({ manifest: { name: '角色' } }) },
   safeStorage: {
     isEncryptionAvailable: () => true,
     encryptString(value: string) {
@@ -27,7 +27,12 @@ const repo = new SettingsRepository(process.argv[3], {
     },
   },
 });
-const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], local: (ip: string) => ip === '127.0.0.1', port: 0 });
+const { Store } = runtime('../shared-chat/store.cjs');
+const { exchangeGroups } = runtime('./pocket-groups.cjs');
+const chat = { store: new Store(process.argv[3]) };
+const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], local: (ip: string) => ip === '127.0.0.1', port: 0 }, {
+  groups: (input: object) => exchangeGroups(repo, chat, input),
+});
 repo.database = new ProfileDatabase(join(process.argv[3], 'messages.db'));
 const store = new SessionStore(repo.database, { ...repo.profiles.ensurePrimary(characterId).profile, name: '角色' });
 store.append('default', ['user', 'assistant'].map((role, index) => ({ id: `pc${index}`, role, text: `电脑${index}`, time: index, channel: 'desktop' })));
@@ -36,7 +41,7 @@ console.log(JSON.stringify(Array.from(boundCodeBytes(started.invite))));
 for await (const line of console) {
   if (line === 'quit') break;
   if (line === 'confirm') {
-    await sync.command('pocket-options', { scopes: ['model', 'messages'], automatic: true });
+    await sync.command('pocket-options', { scopes: ['model', 'messages', 'groups', 'summaries', 'memories'], automatic: true });
     console.log('confirmed');
     continue;
   }

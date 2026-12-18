@@ -192,6 +192,22 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private val packages = library.packages
     private val sandbox = CoreSandbox(application)
     private val connection = ModelConnection(application)
+    suspend fun collectionDetails(group: CollectionEntry, members: List<CharacterEntry>) = withContext(Dispatchers.IO) {
+        buildCollectionDetails(packages, group, members)
+    }
+
+    suspend fun collectionLayer(entry: CharacterEntry, group: CollectionEntry) = withContext(Dispatchers.IO) {
+        packages.collectionLayer(entry, group)
+    }
+
+    suspend fun collectionImage(group: CollectionEntry, path: String) = withContext(Dispatchers.IO) {
+        packages.catalog.image(group, path)
+    }
+
+    private val sceneChoices = application.getSharedPreferences("pocket-scenes", android.content.Context.MODE_PRIVATE)
+    fun selectedScene(id: String) = sceneChoices.getString(id, "").orEmpty()
+    fun selectScene(id: String, scene: String) { sceneChoices.edit().putString(id, scene).apply() }
+
     fun usageRequests() = connection.usage.read()
     var recentIssues by mutableStateOf(emptyList<String>())
         private set
@@ -218,6 +234,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private var discoveryRequested = false
     private var syncing: Job? = null
     private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }) { backgroundSync() }
+    val groupChat = GroupChat(viewModelScope, sync.groups, connection::view, connection::requestAssist,
+        ::queued, ::overlayError) { syncSchedule.schedule(3000L) }
     val needsWorkerSync get() = !active && sync.automaticReady && !syncRunning
     val needsWorkerCare get() = !active && !checkingCare
 
@@ -512,7 +530,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                     withTimeout(timeout) { execute(command) }
                     if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
-                    else if (command.interactive && (command.method != "chat.send" || "messages" in sync.scopes)) {
+                    else if (command.interactive && (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
                         syncDelay(command.method)?.let { syncSchedule.schedule(it) }
                     }
                 } catch (rejected: CommandRejected) {
@@ -695,7 +713,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             execute(Command("model.save", portableModel(value).put("apiKey", key).put("clear", false)))
         } else {
             val result = checkNotNull(engine).call("sync.apply", json("scope" to scope, "value" to value))
-            check(accept(result)) { "角色设置更新失败" }
+            applyResult(checkNotNull(engine), result)
             clearInspection()
         }
     }
@@ -729,6 +747,32 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 }
                 return checkNotNull(result.view)
             }
+            "group.prompt", "group.remember" -> {
+                val params = command.params
+                val person = params.optJSONObject("participant")
+                val entry = person?.let { target -> libraryEntries.find {
+                    it.id == target.getString("characterId") && it.version == target.getString("version")
+                } ?: error("请先安装参与角色的对应版本") }
+                if (command.method == "group.prompt") {
+                    if (entry != null) params.put("speaker", withContext(Dispatchers.IO) {
+                        val saved = PocketProfile(getApplication(), entry.id).load()
+                        val speaker = packages.roleText(entry)
+                        collections.resolve(entry)?.let { speaker.put("collection", packages.catalog.read(it)) }
+                        speaker.put("preferences", saved?.optJSONObject("state")?.optJSONObject("character"))
+                            .put("book", saved?.optJSONObject("book"))
+                    })
+                    return engine?.call(command.method, params)?.view ?: sandbox.prompt(params, connection)
+                }
+                requireNotNull(entry)
+                if (entry.id == currentCharacter?.id) {
+                    val current = checkNotNull(engine)
+                    applyResult(current, current.call(command.method, params))
+                } else {
+                    val assets = withContext(Dispatchers.IO) { packages.load(entry.key) }
+                    val (editor, _) = sandbox.open(assets, connection)
+                    editor.use { it.call(command.method, params) }
+                }
+            }
             "sync.snapshot" -> return readSync(command.params.getJSONObject("scope"))
             "sync.receive" -> {
                 val scope = command.params.getJSONObject("scope")
@@ -746,6 +790,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val (entries, groups) = withContext(Dispatchers.IO) { packages.entries() to packages.collections() }
         libraryEntries = entries
         collections = groups
+        val current = currentCharacter
+        if (current != null) engine?.let { bridge ->
+            val group = withContext(Dispatchers.IO) { groups.resolve(current)?.let(packages.catalog::read) }
+            applyResult(bridge, bridge.call("collection.reload", json("group" to group)))
+        }
         characterAvatars = characterAvatars.filterKeys { key -> entries.any { it.key == key } }
         if (foreground) refreshAvatars(entries)
     }
@@ -795,6 +844,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         when (command.method) {
             "runtime.start" -> {
                 refreshLibrary()
+                try { sync.groups.load() } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    error = "共同记录读取失败"
+                }
                 val key = withContext(Dispatchers.IO) { library.selected() }
                 if (libraryEntries.any { it.key == key }) changeCharacter(checkNotNull(key))
                 else CompanionWidget.clear(getApplication())
@@ -843,6 +896,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "package.cancel" -> {
                 packagePreview?.let { withContext(Dispatchers.IO) { packages.discard(it) } }
                 packagePreview = null
+            }
+            "package.collection" -> {
+                val group = collections.single { it.key == command.params.getString("key") }
+                withContext(Dispatchers.IO) { packages.catalog.configure(group, command.params) }
+                refreshLibrary()
             }
             "package.install" -> {
                 val preview = packagePreview ?: return

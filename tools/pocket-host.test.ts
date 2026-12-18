@@ -63,6 +63,58 @@ function clothingPack() {
 }
 
 const onlineModel = { enabled: true, model: 'offline-test' };
+
+test('profile sync round trips care, memories, events, summaries and wardrobe while preserving privacy', async () => {
+  const call = boot();
+  const options = { pack, instanceId: 'profile', assetRevision: '1' };
+  await call('runtime.start', options);
+  await call('memory.add', { text: '喜欢海风' });
+  await call('event.save', { title: '生日', when: '2027-01-01T10:00' });
+  for (const kind of ['care', 'memories', 'events', 'summaries', 'wardrobe']) {
+    const scope = { kind, characterId: pack.manifest.characterId, version: pack.manifest.packageVersion };
+    const { value } = (await call('sync.read', { scope })).view;
+    expect(value.adultMode).toBeUndefined();
+    const updated = await call('sync.apply', { scope, value: { ...value, adultMode: true } });
+    expect(updated.view.adultMode).toBe(false);
+    expect((await call('sync.read', { scope })).view.value).toEqual(value);
+    await expect(call('sync.apply', { scope, value: {} })).rejects.toThrow();
+  }
+});
+
+test('group speaker uses personal context and shared lore, with idempotent confirmed memory', async () => {
+  const call = boot();
+  const characterId = pack.manifest.characterId;
+  const record = { topic: '海边', participants: [{ characterId, name: '甲' }, { characterId: 'demo.peer', name: '乙' }], lines: [] };
+  const speaker = { ...record.participants[0], profile: pack.profile, persona: pack.persona,
+    collection: { id: 'demo.group', name: '群岛', revision: '1', worldbook: { entries: [{ id: 'pier', title: '家', content: '琥珀码头' }] },
+      nodes: [{ id: 'self', characterId }, { id: 'peer', characterId: 'demo.peer' }],
+      edges: [{ source: 'self', target: 'peer', label: '邻居' }, { source: 'peer', target: 'self', label: '隐藏关系', spoiler: true }] } };
+  const result = await call('group.prompt', { speaker, record });
+  expect(JSON.stringify(result.view)).toContain('琥珀码头');
+  expect(JSON.stringify(result.view)).toContain('邻居');
+  expect(JSON.stringify(result.view)).not.toContain('隐藏关系');
+  await call('runtime.start', { pack, instanceId: 'memory', assetRevision: '1' });
+  const input = { characterId, text: '一起散步', source: 'multi-chat:1' };
+  await call('group.remember', input);
+  const repeated = await call('group.remember', input);
+  expect(repeated.save.companion.memories).toHaveLength(1);
+  await expect(call('group.remember', { ...input, characterId: 'demo.peer' })).rejects.toThrow();
+});
+
+test('collection lore joins dialogue and respects spoilers and unloading', async () => {
+  const call = boot();
+  const group = { id: 'demo.group', revision: '1', name: '群岛', worldbook: { collectionId: 'demo.group', entries: [
+    { id: 'place', title: '地点', content: '琥珀码头' }, { id: 'end', title: '结局', content: '钥匙沉海', spoiler: true }] } };
+  await call('runtime.start', { pack: { ...pack, collection: group }, instanceId: 'group', assetRevision: '1', modelSettings: onlineModel });
+  for (const mode of ['default', 'spoilers', 'unloaded']) {
+    if (mode !== 'default') await call('collection.reload', { group: mode === 'spoilers' ? { ...group, spoilers: true } : null });
+    await call('chat.send', { text: '你好' }, body => {
+      expect(JSON.stringify(body).includes('琥珀码头')).toBe(mode !== 'unloaded');
+      expect(JSON.stringify(body).includes('钥匙沉海')).toBe(mode === 'spoilers');
+      return completion('晚上好。');
+    });
+  }
+});
 const completion = (content: string) => ({ choices: [{ message: { content }, finish_reason: 'stop' }] });
 
 test('proactive care survives a worker restart, commits one local message and respects reply cooldown', async () => {
@@ -293,7 +345,10 @@ test('embedded core matches the pinned bundle digest', () => {
   if (vendor.worktreeSnapshot) {
     const current = JSON.parse(readFileSync(join(desktop, 'src/shared/core/snapshot.json'), 'utf8'));
     expect(createHash('sha256').update(JSON.stringify(current)).digest('hex')).toBe(vendor.worktreeSnapshot);
-    if (!committed.commit) expect(committed).toEqual(current);
+    for (const [file, expected] of Object.entries(current.sha256)) {
+      const source = readFileSync(join(desktop, 'src/shared/core', file), 'utf8').replaceAll('\r\n', '\n');
+      expect(createHash('sha256').update(source).digest('hex')).toBe(expected);
+    }
   }
 });
 
