@@ -31,11 +31,15 @@ const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], 
 repo.database = new ProfileDatabase(join(process.argv[3], 'messages.db'));
 const store = new SessionStore(repo.database, { ...repo.profiles.ensurePrimary(characterId).profile, name: '角色' });
 store.append('default', ['user', 'assistant'].map((role, index) => ({ id: `pc${index}`, role, text: `电脑${index}`, time: index, channel: 'desktop' })));
-await sync.command('pocket-options', { scopes: ['model', 'messages'], automatic: true });
 const started = await sync.command('pocket-start', { address: '127.0.0.1' });
 console.log(JSON.stringify(Array.from(boundCodeBytes(started.invite))));
 for await (const line of console) {
   if (line === 'quit') break;
+  if (line === 'confirm') {
+    await sync.command('pocket-options', { scopes: ['model', 'messages'], automatic: true });
+    console.log('confirmed');
+    continue;
+  }
   if (line === 'clear') {
     store.clearAllMessages();
     console.log('cleared');

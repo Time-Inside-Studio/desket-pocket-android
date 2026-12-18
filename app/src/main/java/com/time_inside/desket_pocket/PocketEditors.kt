@@ -287,7 +287,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                         }
                     }
                     IconButton(
-                        enabled = enabled && model.generatingTitle == null && session.optInt("messageCount") > 0,
+                        enabled = enabled && model.generatingTitle == null && session.optInt("messageCount") >= 2,
                         onClick = { model.regenerateTitle(id) },
                     ) {
                         if (model.generatingTitle == id) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp))

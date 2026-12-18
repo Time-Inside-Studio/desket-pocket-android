@@ -102,7 +102,9 @@ internal class PocketSync(private val context: Context) {
             message = "已切换角色，请重新选择要同步的资料"
         }
     }
-    val automaticReady get() = automatic && address.isNotEmpty() && !pending && preview == null
+    var needsReview by mutableStateOf(store.needsReview)
+        private set
+    val automaticReady get() = !needsReview && automatic && address.isNotEmpty() && !pending && preview == null
     private var monitor: Pair<PocketPeer, String>? = null
     val supportsChanges get() = monitor != null
     suspend fun desktopHandlesCare(entry: CharacterEntry): Boolean {
@@ -168,13 +170,14 @@ internal class PocketSync(private val context: Context) {
 
     suspend fun reconcile(entry: CharacterEntry?, manual: Boolean, read: suspend (JSONObject) -> JSONObject,
                           apply: suspend (JSONObject, JSONObject, String) -> Unit, refresh: suspend () -> Unit) {
-        if (address.isEmpty() || pending || preview != null || !manual && !automatic) return
+        if (needsReview || address.isEmpty() || pending || preview != null || !manual && !automatic) return
         message = ""
         monitor = null
         val (peer, remote) = connect()
         remote.optString("cursor").takeIf { it.isNotBlank() }?.let { monitor = peer to it }
         val enabled = scopes.intersect(remote.getJSONArray("scopes").strings().toSet())
         conflicts = emptySet()
+        if (remote.optBoolean("needsReview")) return report("等待电脑确认同步范围")
         if (!manual && !remote.getBoolean("automatic")) return report("电脑已暂停自动同步")
         val notes = mutableListOf<String>()
         val labels = mapOf("model" to "模型", "preferences" to "相处偏好", "worldbook" to "世界书")
@@ -274,6 +277,7 @@ internal class PocketSync(private val context: Context) {
                     read: suspend (JSONObject) -> JSONObject, write: suspend (JSONObject, JSONObject) -> Unit) {
         message = ""
         try {
+            check(!needsReview || method == "sync.options" || method == "sync.forget") { "请先确认同步范围" }
             when (method) {
                 "sync.pair" -> {
                     check(address.isEmpty()) { "请先解除本机配对" }
@@ -287,6 +291,7 @@ internal class PocketSync(private val context: Context) {
                             store.route(peer, invite.endpoints + peer.advertised, local)
                         }
                     }
+                    needsReview = true
                     address = store.address
                     message = "已连接电脑"
                     try { handshake(paired, tailnet) } catch (_: java.io.IOException) { message = "已配对，稍后可同步更新电脑地址" }
@@ -298,10 +303,13 @@ internal class PocketSync(private val context: Context) {
                     message = "已验证配对电脑，连接地址已更新"
                 }
                 "sync.options" -> {
-                    scopes = params.getJSONArray("scopes").strings().toSet()
+                    val selected = params.getJSONArray("scopes").strings().toSet()
+                    val enabled = params.getBoolean("automatic")
+                    withContext(Dispatchers.IO) { store.options(selected, enabled) }
+                    scopes = selected
                     conflicts = conflicts.intersect(scopes)
-                    automatic = params.getBoolean("automatic")
-                    store.options(scopes, automatic)
+                    automatic = enabled
+                    needsReview = false
                     preview = null
                     message = "同步设置已保存"
                 }
@@ -319,6 +327,7 @@ internal class PocketSync(private val context: Context) {
                 "sync.forget" -> {
                     withContext(Dispatchers.IO) { store.forget() }
                     address = ""
+                    needsReview = false
                     conflicts = emptySet()
                     monitor = null
                     last = ""

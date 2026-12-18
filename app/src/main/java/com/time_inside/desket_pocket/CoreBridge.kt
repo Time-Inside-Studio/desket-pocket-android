@@ -71,6 +71,7 @@ internal class CoreBridge private constructor(
     private val isolate: JavaScriptIsolate,
     private val profile: PocketProfile,
     private val connection: ModelConnection,
+    private val characterId: String,
 ) : AutoCloseable {
     private var nextId = 0L
 
@@ -89,7 +90,7 @@ internal class CoreBridge private constructor(
                     val batch = StringBuilder()
                     var lastFlush = 0L
                     var previous = ""
-                    connection.request(modelRequest) { delta ->
+                    connection.request(modelRequest, characterId, method) { delta ->
                         batch.append(delta)
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastFlush > 50 || batch.length >= 8192) {
@@ -157,7 +158,7 @@ internal class CoreBridge private constructor(
         suspend fun open(context: Context, isolate: JavaScriptIsolate, character: CharacterAssets,
                          connection: ModelConnection): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
             val profile = PocketProfile(context, character.entry.id)
-            val bridge = CoreBridge(isolate, profile, connection)
+            val bridge = CoreBridge(isolate, profile, connection, character.entry.id)
             val assets = context.assets
             val vendor = JSONObject(assets.open("vendor.json").bufferedReader(Charsets.UTF_8).use { it.readText() })
             val source = assets.open("desket-core.js").use { it.readBytes() }

@@ -92,6 +92,12 @@ class PocketSyncTest {
             assertThrows(SSLException::class.java) { PocketPeer.parse(wrong, loopback = true).pair() }
             val invitation = PocketPeer.parse(invite, loopback = true)
             val peer = invitation.pair()
+            val waiting = peer.request("hello", JSONObject())
+            assertEquals(true, waiting.getBoolean("needsReview"))
+            assertEquals(0, waiting.getJSONArray("scopes").length())
+            input.write("confirm\n")
+            input.flush()
+            assertEquals("confirmed", output.readLine())
             val cursor = peer.request("hello", JSONObject()).getString("cursor")
             assertThrows(IllegalStateException::class.java) { invitation.pair() }
             val scope = json("scope" to json("kind" to "model"))

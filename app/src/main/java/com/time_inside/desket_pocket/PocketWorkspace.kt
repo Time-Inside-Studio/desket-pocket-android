@@ -122,6 +122,8 @@ private enum class Page(val title: String) {
     Relations("人物关系网"),
     Resources("资源包"),
     Settings("设置"),
+    Usage("全局用量"),
+    Feedback("问题与反馈"),
     About("关于 Desket Pocket"),
     Sync("设备同步"),
     Archive("角色档案"),
@@ -401,6 +403,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 badge = modelBadge,
                                 onClick = { open(Page.Model) },
                             )
+                            GroupedDivider()
+                            DestinationRow(Page.Usage.title, "按供应商和模型查看本机 Token 用量", PocketIcons.Memory) { open(Page.Usage) }
                         }
                         SectionLabel("设备")
                         GroupedSurface {
@@ -410,6 +414,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                         SectionLabel("应用")
                         GroupedSurface {
+                            DestinationRow(Page.Feedback.title, "快速调查、近期问题与反馈报告", PocketIcons.Chat) { open(Page.Feedback) }
+                            GroupedDivider()
                             DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} · 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
                                 open(Page.About)
                             }
@@ -508,6 +514,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                     }
                     Page.Model -> ModelPage(model)
+                    Page.Usage -> UsagePage(model)
+                    Page.Feedback -> FeedbackPage(model)
                     Page.Sync -> PocketSyncPage(model)
                     Page.Archive -> profile?.let { ArchivePage(model, it, { open(Page.Preferences) }, { open(Page.Relations) }) }
                     Page.Preferences -> profile?.let { PreferencesPage(model, it) }
@@ -594,7 +602,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.About, Page.Sync, Page.Resources)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.About, Page.Sync, Page.Resources, Page.Usage, Page.Feedback)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }
@@ -675,6 +683,10 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 title = { Text("操作未能完成") },
                 text = { Text(error, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
                 confirmButton = { Button(onClick = model::dismissError) { Text("知道了") } },
+                dismissButton = { TextButton(onClick = {
+                    model.dismissError()
+                    open(Page.Feedback)
+                }) { Text("快速调查") } },
             )
         }
     }

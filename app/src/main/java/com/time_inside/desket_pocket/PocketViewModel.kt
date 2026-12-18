@@ -142,6 +142,15 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private val packages = library.packages
     private val sandbox = CoreSandbox(application)
     private val connection = ModelConnection(application)
+    fun usageRequests() = connection.usage.read()
+    var recentIssues by mutableStateOf(emptyList<String>())
+        private set
+
+    private fun recordIssue(method: String, failure: Throwable) {
+        val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
+        val status = Regex("HTTP [1-5][0-9]{2}").find(failure.message.orEmpty())?.value ?: failure.javaClass.simpleName
+        recentIssues = (listOf("$time · $method · $status") + recentIssues).take(5)
+    }
     private val sync = PocketSync(application)
     val syncPeer get() = sync.address
     val syncMessage get() = sync.message
@@ -149,6 +158,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val syncPending get() = sync.pending
     val syncScopes get() = sync.scopes
     val syncAutomatic get() = sync.automatic
+    val syncNeedsReview get() = sync.needsReview
     val syncLast get() = sync.last
     val syncConflicts get() = sync.conflicts
     var syncRunning by mutableStateOf(false)
@@ -249,7 +259,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             val finish = json("id" to prepared.getString("id"))
             if (bridge === engine && model === modelSettings && canDeliverCare()) {
                 try {
-                    val response = withContext(Dispatchers.IO) { connection.requestAssist(body, model.getString("baseUrl"), false) }
+                    val response = withContext(Dispatchers.IO) { connection.requestAssist(body, model.getString("baseUrl"), entry.id, "care") }
                     finish.put("response", response)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { finish.put("failed", true) }
@@ -274,6 +284,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private data class AssistInput(val key: String, val session: String, val last: String?, val prefix: String,
                                    val settings: JSONObject, val model: JSONObject)
     private var recommended by mutableStateOf<Pair<AssistInput, List<String>>?>(null)
+    private val suggestionsByTurn = SuggestionCache<AssistInput>(viewModelScope)
     private var predicted by mutableStateOf<Pair<AssistInput, String>?>(null)
     val suggestions get() = recommended?.takeIf { it.first == assistInput("suggest") }?.second.orEmpty()
     val completion get() = predicted?.takeIf { it.first == assistInput("complete") }?.second.orEmpty()
@@ -301,15 +312,23 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         notice = "已保存对话辅助设置"
     }
 
-    private fun assistInput(kind: String): AssistInput? {
-        if (!chatVisible || !foreground || pendingChat != null || !modelSettings.optBoolean("enabled") ||
+    private fun assistInput(kind: String, visibleOnly: Boolean = true): AssistInput? {
+        if ((visibleOnly && (!chatVisible || !foreground)) || pendingChat != null || !modelSettings.optBoolean("enabled") ||
             assistSettings.optJSONObject(kind)?.optBoolean("enabled") != true) return null
         val current = state ?: return null
-        val session = current.details.getJSONObject("session").getString("id")
+        val info = current.details.getJSONObject("session")
+        val session = info.getString("id")
         val last = current.messages.lastOrNull()
-        if (kind == "suggest" && (!draft.empty || last?.fromUser == true)) return null
+        if (kind == "suggest" && ((visibleOnly && !draft.empty) || last?.fromUser == true)) return null
         if (kind == "complete" && (!completionReady || draft.dialogue.isBlank() || draft.preview.length >= 2000)) return null
-        return AssistInput(chatKey, session, last?.id, draft.dialogue, assistSettings, modelSettings)
+        val key = "${currentCharacter?.key}:${info.optLong("createdAt")}:${info.optLong("messageCount")}"
+        return AssistInput(key, session, last?.id, if (kind == "complete") draft.dialogue else "", assistSettings, modelSettings)
+    }
+
+    private suspend fun recommendations(input: AssistInput) = suggestionsByTurn.get(input) {
+        val result = assist("suggest", input.session) { input == assistInput("suggest", visibleOnly = false) }
+        val choices = result.getJSONArray("suggestions")
+        List(choices.length()) { choices.getString(it) }
     }
 
     private suspend fun assist(kind: String, sessionId: String, prefix: String = "", valid: () -> Boolean): JSONObject {
@@ -318,8 +337,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val prepared = queued("assist.prepare", params)
         check(bridge === engine && valid()) { "会话已更新" }
         val baseUrl = modelSettings.getString("baseUrl")
+        val character = checkNotNull(currentCharacter).id
         val response = withContext(Dispatchers.IO) {
-            connection.requestAssist(prepared.getJSONObject("body"), baseUrl, kind == "complete")
+            connection.requestAssist(prepared.getJSONObject("body"), baseUrl, character, kind)
         }
         check(bridge === engine && valid()) { "会话已更新" }
         return queued("assist.finish", params.put("revision", prepared.getString("revision")).put("response", response))
@@ -336,12 +356,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 nextSample = SystemClock.elapsedRealtime() + 1200
             }
             try {
-                val result = assist(kind, input.session, input.prefix) { input == assistInput(kind) }
-                if (input != assistInput(kind)) return@collectLatest
                 if (kind == "suggest") {
-                    val choices = result.getJSONArray("suggestions")
-                    recommended = input to List(choices.length()) { choices.getString(it) }
-                } else predicted = input to result.getString("suffix").take((2000 - draft.preview.length).coerceAtLeast(0))
+                    val choices = recommendations(input)
+                    if (input == assistInput(kind)) recommended = input to choices
+                } else {
+                    val result = assist(kind, input.session, input.prefix) { input == assistInput(kind) }
+                    if (input == assistInput(kind)) predicted = input to result.getString("suffix").take((2000 - draft.preview.length).coerceAtLeast(0))
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { return@collectLatest }
         }
@@ -356,7 +377,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun regenerateTitle(sessionId: String, automatic: Boolean = false) {
-        if (generatingTitle != null) return
+        if (generatingTitle != null || pendingChat != null) return
         val settings = assistSettings
         val model = modelSettings
         generatingTitle = sessionId
@@ -393,12 +414,15 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         syncDelay(command.method)?.let(syncSchedule::schedule)
                     }
                 } catch (rejected: CommandRejected) {
+                    recordIssue(command.method, rejected)
                     error = rejected.message.orEmpty()
                 } catch (timeout: TimeoutCancellationException) {
+                    recordIssue(command.method, timeout)
                     failed(command.method, "操作超时，请重试。")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
+                    recordIssue(command.method, failure)
                     failed(command.method, failure.localizedMessage ?: "操作暂时无法完成。")
                 } finally {
                     if (command.method == "chat.send") {
@@ -430,7 +454,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val wasActive = active
         floating = enabled
         overlayHidden = false
-        if (enabled) notice = "切到其他应用后，长按角色打开快捷菜单，双指缩放"
         if (wasActive != active) syncActivity()
     }
 
@@ -655,7 +678,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             try {
                 sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
                 if (command.method in setOf("sync.pair", "sync.options", "sync.forget")) {
-                    PocketSyncWorker.schedule(getApplication(), sync.automatic && sync.address.isNotEmpty())
+                    PocketSyncWorker.schedule(getApplication(), sync.automaticReady)
                 }
             } finally {
                 syncSchedule.activity(active)

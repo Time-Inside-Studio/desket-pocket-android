@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,12 +50,11 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     val enabled = model.foreground && !model.busy
     val ready = enabled && !model.syncRunning && !model.syncPending && model.syncPreview.isEmpty()
     var advanced by rememberSaveable(paired) { mutableStateOf(false) }
-    var choosing by rememberSaveable { mutableStateOf(false) }
+    val review = model.syncNeedsReview
+    var scopes by remember(paired, review, model.syncScopes) { mutableStateOf(model.syncScopes) }
+    var automatic by remember(paired, review, model.syncAutomatic) { mutableStateOf(model.syncAutomatic) }
+    val dirty = scopes != model.syncScopes || automatic != model.syncAutomatic
     var confirmForget by remember { mutableStateOf(false) }
-    val selected = syncScopeLabels.filterKeys { it in model.syncScopes }.values.joinToString("、")
-    fun options(scopes: Set<String>, automatic: Boolean) {
-        model.command("sync.options", json("scopes" to JSONArray(scopes.toList()), "automatic" to automatic))
-    }
 
     DisposableEffect(model, model.foreground, paired) {
         model.discoverPeers(model.foreground && !paired)
@@ -62,7 +62,9 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     }
 
     PageBody {
-        if (paired) {
+        if (review) {
+            Section("确认同步范围", "已连接电脑。请核对下方选项，点击「完成配对」后生效。") {}
+        } else if (paired) {
             Section("已配对电脑", if (model.syncRunning) "正在同步…" else model.syncLast.ifEmpty { "等待第一次同步" }) {
                 Button(onClick = { model.command("sync.now") }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
                     Text("立即同步")
@@ -94,35 +96,45 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             }
         }
 
-        Section("同步设置") {
+        if (paired) Section("同步设置") {
             SwitchRow("自动同步", "两台设备都开启后，修改会自动同步到另一台。",
-                checked = model.syncAutomatic, enabled = enabled && !model.syncPending && model.syncPreview.isEmpty()) {
-                options(model.syncScopes, it)
+                checked = automatic, enabled = ready) {
+                automatic = it
             }
-            Text(selected.ifBlank { "还没有选择同步内容" }, style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { choosing = !choosing }) { Text(if (choosing) "收起同步内容" else "选择同步内容") }
-            if (choosing) {
-                Text("只同步手机和电脑都选中的内容。角色资料跟随手机当前陪伴的角色。", style = MaterialTheme.typography.bodySmall)
-                for ((kind, label) in syncScopeLabels) {
-                    val detail = when (kind) {
-                        "preferences" -> "称呼、关系、口头禅和备注"
-                        "messages" -> "合并当前角色的单人文字对话。手机每个会话保留最近 500 条，删除只影响本机。"
-                        "model" -> "用于聊天和整理记忆的服务与模型"
-                        "characters", "collections" -> "自动补齐缺少的包，可能消耗较多流量"
-                        "credentials" -> "在高级设置中输入新密钥，再到电脑确认。已有密钥只保存在原设备。"
-                        else -> "关键词和条目会一起同步"
-                    }
-                    SwitchRow(label, detail, checked = kind in model.syncScopes, enabled = ready) { checked ->
-                        val next = if (checked) model.syncScopes + kind else model.syncScopes - kind
-                        options(next, model.syncAutomatic)
-                    }
+            Text("只同步手机和电脑都选中的内容。角色资料跟随手机当前陪伴的角色。", style = MaterialTheme.typography.bodySmall)
+            for ((kind, label) in syncScopeLabels) {
+                val detail = when (kind) {
+                    "preferences" -> "称呼、关系、口头禅和备注"
+                    "messages" -> "合并当前角色的单人文字对话。手机每个会话保留最近 500 条，删除只影响本机。"
+                    "model" -> "用于聊天和整理记忆的服务与模型"
+                    "characters", "collections" -> "自动补齐缺少的包，可能消耗较多流量"
+                    "credentials" -> "在高级设置中输入新密钥，再到电脑确认。已有密钥只保存在原设备。"
+                    else -> "关键词和条目会一起同步"
+                }
+                SwitchRow(label, detail, checked = kind in scopes, enabled = ready) { checked ->
+                    scopes = if (checked) scopes + kind else scopes - kind
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    model.command("sync.options", json("scopes" to JSONArray(scopes.toList()), "automatic" to automatic))
+                }, enabled = ready && (review || dirty)) { Text(if (review) "完成配对" else "保存") }
+                if (dirty) OutlinedButton(onClick = {
+                    scopes = model.syncScopes
+                    automatic = model.syncAutomatic
+                }, enabled = ready) { Text("重置") }
+            }
         }
-        OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+        if (paired) {
+            Button(onClick = { confirmForget = true }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {
+                Text("解除配对")
+            }
+        }
+        if (!review) OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
             Text(if (advanced) "收起高级设置" else "高级设置")
         }
-        if (advanced) {
+        if (!review && advanced) {
             if (paired) {
                 ConnectionSettings(model, ready)
                 if ("credentials" in model.syncScopes) ShareKey(model, ready)
@@ -140,9 +152,6 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                         }
                     }
                 }
-                TextButton(onClick = { confirmForget = true }, enabled = enabled) {
-                    Text("解除配对", color = MaterialTheme.colorScheme.error)
-                }
             } else {
                 var invite by remember { mutableStateOf("") }
                 Section("其他配对方式", "跨网络时，在两台设备上打开 Tailscale 后直接扫码即可自动连接，也可以粘贴电脑提供的完整邀请。") {
@@ -157,7 +166,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
         onDismissRequest = { confirmForget = false },
         title = { Text("解除配对？") },
         text = { Text("手机将停止同步并清除配对信息。请同时在电脑上解除配对，以后可以重新扫码连接。") },
-        confirmButton = { TextButton(onClick = { model.command("sync.forget"); confirmForget = false }, enabled = enabled) { Text("解除配对") } },
+        confirmButton = { TextButton(onClick = { model.command("sync.forget"); confirmForget = false }, enabled = enabled) { Text("解除配对", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } },
     )
 }
@@ -175,7 +184,7 @@ private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
             permissionDenied = true
         }
     }
-    Section("连接电脑", "让两台设备连上同一个 Wi-Fi。在电脑的「设置 → 设备同步」中开启同步，再扫描 Desket Bound Code 或兼容二维码。") {
+    Section("连接电脑", "让两台设备连上同一个 Wi-Fi。在电脑的「设备同步」中开启同步，再扫描 Desket Bound Code 或兼容二维码。") {
         Button(onClick = {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 permissionDenied = false

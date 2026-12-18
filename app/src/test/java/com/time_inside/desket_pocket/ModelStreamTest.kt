@@ -14,7 +14,7 @@ class ModelStreamTest {
             "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"},\"finish_reason\":null}]}",
             "data: {\"choices\":\r\ndata: [{\"delta\":{\"content\":\"🌙\"}}]}",
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
-            "data: {\"choices\":[],\"usage\":{}}",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}",
             "data: [DONE]",
         ).joinToString("\r\n\r\n")
         val input = object : ByteArrayInputStream(response.toByteArray()) {
@@ -23,6 +23,26 @@ class ModelStreamTest {
         val drafts = mutableListOf<String>()
         val result = readChatStream(input) { drafts.add(it) }
         assertEquals(listOf("你好", "🌙"), drafts)
+        val body = json("model" to "demo", "messages" to org.json.JSONArray().put(json("content" to "测试🌙")))
+        val row = usageRecord(1, 250, "example.com", "role.demo", "chat.send", "success", body, result)
+        assertEquals(14L, row.getLong("total"))
+        assertEquals(10L, row.getLong("input"))
+        assertEquals(4L, row.getLong("output"))
+        assertEquals(3, row.getInt("inputLength"))
+        assertEquals(3, row.getInt("outputLength"))
+        assertEquals(false, row.toString().contains("你好"))
+        val directory = java.nio.file.Files.createTempDirectory("usage").toFile()
+        try {
+            val log = UsageJournal(directory)
+            log.append(row)
+            log.append(usageRecord(2, 300, "example.com", "role.demo", "suggest", "failed", body, null))
+            val (rows, unsaved) = UsageJournal(directory).read()
+            assertEquals(false, unsaved)
+            assertEquals(2, rows.size)
+            assertEquals(true, rows.first().isNull("total"))
+            assertEquals("suggest", rows.first().getString("feature"))
+            assertEquals(250, rows.last().getInt("durationMs"))
+        } finally { directory.deleteRecursively() }
         assertEquals("你好🌙", result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"))
     }
 

@@ -178,11 +178,13 @@ internal class PeerStore(context: Context) {
     val address get() = settings.getString("address", "").orEmpty()
     val scopes get() = settings.getStringSet("scopes", setOf("preferences", "worldbook", "model")).orEmpty().toSet()
     val automatic get() = settings.getBoolean("automatic", true)
+    val needsReview get() = settings.getBoolean("needsReview", false)
     val endpoints get() = settings.getStringSet("endpoints", emptySet()).orEmpty().toList()
     val last get() = settings.getString("last", "").orEmpty()
 
     fun options(scopes: Set<String>, automatic: Boolean) {
-        settings.edit().putStringSet("scopes", scopes).putBoolean("automatic", automatic).apply()
+        check(settings.edit().putStringSet("scopes", scopes).putBoolean("automatic", automatic)
+            .putBoolean("needsReview", false).commit()) { "同步设置保存失败" }
     }
 
     fun route(peer: PocketPeer, endpoints: List<String>, local: List<String>) {
@@ -205,7 +207,8 @@ internal class PeerStore(context: Context) {
 
     fun save(peer: PocketPeer) {
         val encrypted = secret.encrypt(peer.credentials())
-        check(settings.edit().putString("address", peer.address).putString("peer", encrypted).commit()) { "配对信息保存失败" }
+        check(settings.edit().putString("address", peer.address).putString("peer", encrypted)
+            .putBoolean("needsReview", true).commit()) { "配对信息保存失败" }
     }
 
     fun forget() {

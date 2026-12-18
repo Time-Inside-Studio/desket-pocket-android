@@ -1,12 +1,14 @@
 package com.time_inside.desket_pocket
 
 import android.content.Context
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.File
 import java.net.URI
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -16,11 +18,13 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal class ModelConnection(context: Context) {
     private val settings = context.getSharedPreferences("pocket-model", Context.MODE_PRIVATE)
+    val usage = UsageJournal(context.noBackupFilesDir)
     private val alias = "desket-pocket-model-v1"
     private val secret = PocketSecret(alias)
 
@@ -49,16 +53,18 @@ internal class ModelConnection(context: Context) {
         return view()
     }
 
-    suspend fun request(body: JSONObject, onDelta: suspend (String) -> Unit = {}): JSONObject = exchange("chat/completions", body, onDelta)
+    suspend fun request(body: JSONObject, character: String, feature: String, onDelta: suspend (String) -> Unit = {}): JSONObject =
+        exchange("chat/completions", body, onDelta, character = character, feature = feature)
 
-    suspend fun requestAssist(body: JSONObject, expectedBase: String, completion: Boolean): JSONObject =
-        exchange("chat/completions", body, expectedBase = expectedBase, timeout = if (completion) 8000 else 20000)
+    suspend fun requestAssist(body: JSONObject, expectedBase: String, character: String, kind: String): JSONObject =
+        exchange("chat/completions", body, expectedBase = expectedBase, timeout = if (kind == "complete") 8000 else 20000,
+            character = character, feature = kind)
 
     suspend fun test(memory: Boolean) {
         val model = view().getString(if (memory) "memoryModel" else "model")
         require(model.isNotBlank()) { "请先保存用途配置" }
         val messages = org.json.JSONArray().put(json("role" to "user", "content" to "Reply with OK."))
-        val result = request(json("model" to model, "messages" to messages, "max_tokens" to 16))
+        val result = request(json("model" to model, "messages" to messages, "max_tokens" to 16), "", "model.test")
         check(result.getJSONArray("choices").getJSONObject(0).has("message")) { "服务响应缺少消息" }
     }
 
@@ -68,14 +74,18 @@ internal class ModelConnection(context: Context) {
     }
 
     private suspend fun exchange(route: String, body: JSONObject?, onDelta: suspend (String) -> Unit = {},
-                                 expectedBase: String? = null, timeout: Int = 30_000): JSONObject {
+                                 expectedBase: String? = null, timeout: Int = 30_000,
+                                 character: String = "", feature: String = ""): JSONObject {
         val saved = settings.all
         val base = saved["baseUrl"] as? String ?: ""
         check(expectedBase == null || expectedBase == base && saved["enabled"] == true) { "模型设置已更新" }
         require(base.isNotEmpty()) { "请先保存接口地址" }
-        origin(base)
+        val (host, port) = origin(base)
         val location = base.removeSuffix("/chat/completions") + "/$route"
         val connection = URI(location).toURL().openConnection() as HttpsURLConnection
+        var start: Long? = null
+        var time = 0L
+        var response: JSONObject? = null
         try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = minOf(12_000, timeout)
@@ -88,6 +98,9 @@ internal class ModelConnection(context: Context) {
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                if (stream) body.put("stream_options", json("include_usage" to true))
+                time = System.currentTimeMillis()
+                start = SystemClock.elapsedRealtime()
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             val code = connection.responseCode
@@ -95,7 +108,7 @@ internal class ModelConnection(context: Context) {
             val output = ByteArrayOutputStream()
             connection.inputStream.use { input ->
                 if (stream && connection.contentType?.substringBefore(';')?.trim().equals("text/event-stream", true)) {
-                    return readChatStream(input, onDelta)
+                    return readChatStream(input, onDelta).also { response = it }
                 }
                 val buffer = ByteArray(8192)
                 while (true) {
@@ -105,8 +118,13 @@ internal class ModelConnection(context: Context) {
                     output.write(buffer, 0, read)
                 }
             }
-            return JSONObject(output.toString("UTF-8"))
+            return JSONObject(output.toString("UTF-8")).also { response = it }
         } finally {
+            if (body != null && start != null) {
+                val provider = if (port == 443) host else "$host:$port"
+                val status = if (response != null) "success" else if (currentCoroutineContext().isActive) "failed" else "cancelled"
+                usage.append(usageRecord(time, SystemClock.elapsedRealtime() - start, provider, character, feature, status, body, response))
+            }
             connection.disconnect()
         }
     }
@@ -116,6 +134,53 @@ internal class ModelConnection(context: Context) {
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "模型地址须为 HTTPS 接口地址" }
         return uri.host.lowercase() to (if (uri.port < 0) 443 else uri.port)
     }
+}
+
+internal class UsageJournal(directory: File) {
+    private val file = File(directory, "model-usage.jsonl")
+    private val previous = File(directory, "model-usage.jsonl.previous")
+    private val pending = mutableListOf<JSONObject>()
+
+    @Synchronized fun append(row: JSONObject) {
+        pending.add(row)
+        try {
+            if (file.length() >= 2 * 1024 * 1024) check(file.renameTo(previous))
+            file.appendText(pending.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+            pending.clear()
+        } catch (_: Exception) {
+            if (pending.size > 500) pending.removeAt(0)
+        }
+    }
+
+    @Synchronized fun read(): Pair<List<JSONObject>, Boolean> {
+        val rows = mutableListOf<JSONObject>()
+        for (source in listOf(previous, file)) if (source.exists()) {
+            source.forEachLine(Charsets.UTF_8) { line ->
+                runCatching { JSONObject(line) }.getOrNull()?.takeIf { it.has("time") && it.has("model") }?.let(rows::add)
+            }
+        }
+        rows.addAll(pending)
+        return rows.asReversed() to pending.isNotEmpty()
+    }
+}
+
+internal fun usageRecord(time: Long, durationMs: Long, provider: String, character: String, feature: String,
+                         status: String, body: JSONObject, response: JSONObject?): JSONObject {
+    fun lengthOf(value: Any?): Int = when (value) {
+        is String -> value.codePointCount(0, value.length)
+        is JSONArray -> (0 until value.length()).sumOf { lengthOf(value.opt(it)) }
+        is JSONObject -> lengthOf(value.opt("content") ?: value.opt("text") ?: value.opt("message"))
+        else -> 0
+    }
+    val usage = response?.optJSONObject("usage")
+    fun tokens(key: String) = (usage?.opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }
+    val input = tokens("prompt_tokens") ?: tokens("input_tokens")
+    val output = tokens("completion_tokens") ?: tokens("output_tokens")
+    val total = tokens("total_tokens") ?: if (input != null && output != null) input + output else null
+    return json("time" to time, "durationMs" to durationMs, "provider" to provider, "model" to body.optString("model"),
+        "character" to character, "feature" to feature, "status" to status,
+        "inputLength" to lengthOf(body.opt("messages")), "outputLength" to lengthOf(response?.opt("choices")),
+        "input" to input, "output" to output, "total" to total)
 }
 
 internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String) -> Unit): JSONObject {
@@ -132,6 +197,7 @@ internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String
     val content = StringBuilder()
     val data = StringBuilder()
     var finish: String? = null
+    var usage: JSONObject? = null
     var done = false
     while (true) {
         currentCoroutineContext().ensureActive()
@@ -154,6 +220,7 @@ internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String
         if (payload.isBlank()) continue
         val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: error("模型流式响应格式无效")
         check(chunk.isNull("error")) { "模型服务中断了回复" }
+        chunk.optJSONObject("usage")?.let { usage = it }
         val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: continue
         if (choice.optInt("index", 0) != 0) continue
         if (!choice.isNull("finish_reason")) finish = choice.getString("finish_reason")
@@ -167,7 +234,7 @@ internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String
     }
     check(finish == "stop" || done && finish == null) { "模型回复中断或已达输出上限，请重新发送。" }
     val choice = json("message" to json("content" to content.toString()), "finish_reason" to "stop")
-    return json("choices" to JSONArray().put(choice))
+    return json("choices" to JSONArray().put(choice)).putOpt("usage", usage)
 }
 
 internal class PocketSecret(private val alias: String) {

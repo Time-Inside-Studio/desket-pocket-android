@@ -724,6 +724,13 @@
     const revision = JSON.stringify([manifest.characterId, info.createdAt, messageRevision(record),
       ...(kind === 'title' ? [info.title, info.updatedAt] : [])]);
     if (method === 'assist.prepare') {
+      if (kind === 'title') {
+        const turns = record.messages.filter(row => row.kind !== 'event' && row.channel !== 'qq');
+        const last = turns.at(-1);
+        if (last?.role !== 'assistant' || last.incomplete || turns.at(-2)?.role !== 'user' || turns.at(-2).incomplete) {
+          throw Error('请等待一轮对话结束后再生成标题');
+        }
+      }
       const body = core.chatAssist.prepare({ kind, prefix, settings, prompts: params.prompts, model: model.model, name: manifest.name,
         identity: profile.identity, character: state.character, stats: state, appearance: state.settings,
         messages: record.messages, summary: info.summary });

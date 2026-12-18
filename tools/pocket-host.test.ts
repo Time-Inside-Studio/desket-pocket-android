@@ -161,6 +161,7 @@ test('assistance uses current character context and leaves drafts and suggestion
   await call('runtime.start', { pack, instanceId: 'assist', assetRevision: '1', modelSettings: onlineModel });
   const settings = { suggest: { enabled: true, model: 'ideas' }, complete: { enabled: true } };
   const start = { kind: 'suggest', sessionId: 'default', settings };
+  await expect(call('assist.prepare', { ...start, kind: 'title' })).rejects.toThrow('请等待一轮对话结束');
   const first = (await call('assist.prepare', start)).view;
   expect(first.body.model).toBe('ideas');
   expect(JSON.parse(first.body.messages[1].content).character.name).toBe(pack.manifest.name);
