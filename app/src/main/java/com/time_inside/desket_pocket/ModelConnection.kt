@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.net.URI
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -12,6 +14,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal class ModelConnection(context: Context) {
@@ -21,9 +26,10 @@ internal class ModelConnection(context: Context) {
 
     fun view(): JSONObject = json("baseUrl" to settings.getString("baseUrl", ""), "model" to settings.getString("model", ""),
         "memoryModel" to settings.getString("memoryModel", ""),
+        "streaming" to settings.getBoolean("streaming", true),
         "enabled" to settings.getBoolean("enabled", false), "hasKey" to settings.contains("secret"))
 
-    fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean): JSONObject {
+    fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?): JSONObject {
         val base = baseUrl.trim().trimEnd('/')
         val name = model.trim()
         val typed = apiKey.trim()
@@ -36,15 +42,16 @@ internal class ModelConnection(context: Context) {
             require(old.isNotEmpty() && base.isNotEmpty() && origin(old) == origin(base)) { "服务域名已变更，请重新输入或清除密钥" }
         }
         val changes = settings.edit().putString("baseUrl", base).putString("model", name).putString("memoryModel", memoryModel.trim()).putBoolean("enabled", enabled)
+        if (streaming != null) changes.putBoolean("streaming", streaming)
         if (clear) changes.remove("secret")
         else if (typed.isNotEmpty()) changes.putString("secret", secret.encrypt(typed))
         check(changes.commit()) { "模型配置保存失败" }
         return view()
     }
 
-    fun request(body: JSONObject): JSONObject = exchange("chat/completions", body)
+    suspend fun request(body: JSONObject, onDelta: suspend (String) -> Unit = {}): JSONObject = exchange("chat/completions", body, onDelta)
 
-    fun test(memory: Boolean) {
+    suspend fun test(memory: Boolean) {
         val model = view().getString(if (memory) "memoryModel" else "model")
         require(model.isNotBlank()) { "请先保存用途配置" }
         val messages = org.json.JSONArray().put(json("role" to "user", "content" to "Reply with OK."))
@@ -52,12 +59,12 @@ internal class ModelConnection(context: Context) {
         check(result.getJSONArray("choices").getJSONObject(0).has("message")) { "服务响应缺少消息" }
     }
 
-    fun models(): List<String> {
+    suspend fun models(): List<String> {
         val rows = exchange("models", null).getJSONArray("data")
         return List(rows.length().coerceAtMost(500)) { rows.getJSONObject(it).getString("id") }.distinct().sorted()
     }
 
-    private fun exchange(route: String, body: JSONObject?): JSONObject {
+    private suspend fun exchange(route: String, body: JSONObject?, onDelta: suspend (String) -> Unit = {}): JSONObject {
         val base = settings.getString("baseUrl", "").orEmpty()
         require(base.isNotEmpty()) { "请先保存接口地址" }
         origin(base)
@@ -67,7 +74,8 @@ internal class ModelConnection(context: Context) {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 12_000
             connection.readTimeout = 30_000
-            connection.setRequestProperty("Accept", "application/json")
+            val stream = body?.optBoolean("stream") == true
+            connection.setRequestProperty("Accept", if (stream) "text/event-stream, application/json" else "application/json")
             settings.getString("secret", null)?.let { connection.setRequestProperty("Authorization", "Bearer ${secret.decrypt(it)}") }
             if (body != null) {
                 connection.requestMethod = "POST"
@@ -79,6 +87,9 @@ internal class ModelConnection(context: Context) {
             check(code in 200..299) { "模型服务返回 HTTP $code" }
             val output = ByteArrayOutputStream()
             connection.inputStream.use { input ->
+                if (stream && connection.contentType?.substringBefore(';')?.trim().equals("text/event-stream", true)) {
+                    return readChatStream(input, onDelta)
+                }
                 val buffer = ByteArray(8192)
                 while (true) {
                     val read = input.read(buffer)
@@ -98,6 +109,58 @@ internal class ModelConnection(context: Context) {
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "模型地址须为 HTTPS 接口地址" }
         return uri.host.lowercase() to (if (uri.port < 0) 443 else uri.port)
     }
+}
+
+internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String) -> Unit): JSONObject {
+    val bounded = object : FilterInputStream(input) {
+        private var remaining = 2_000_000
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val count = super.read(buffer, offset, length)
+            if (count > 0) remaining -= count
+            check(remaining >= 0) { "流式响应大小超限" }
+            return count
+        }
+    }
+    val reader = bounded.bufferedReader(Charsets.UTF_8)
+    val content = StringBuilder()
+    val data = StringBuilder()
+    var finish: String? = null
+    var done = false
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val line = reader.readLine()?.removePrefix("\uFEFF")
+        if (line == null && data.isEmpty()) break
+        if (!line.isNullOrEmpty()) {
+            if (line.startsWith("data:")) {
+                if (data.isNotEmpty()) data.append('\n')
+                data.append(line.substring(5).removePrefix(" "))
+            }
+            continue
+        }
+        if (data.isEmpty()) continue
+        val payload = data.toString().trim()
+        data.clear()
+        if (payload == "[DONE]") {
+            done = true
+            break
+        }
+        if (payload.isBlank()) continue
+        val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: error("模型流式响应格式无效")
+        check(chunk.isNull("error")) { "模型服务中断了回复" }
+        val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: continue
+        if (choice.optInt("index", 0) != 0) continue
+        if (!choice.isNull("finish_reason")) finish = choice.getString("finish_reason")
+        val delta = choice.optJSONObject("delta") ?: continue
+        check(delta.isNull("refusal")) { "模型未提供回复" }
+        val text = delta.opt("content") as? String ?: continue
+        if (text.isEmpty()) continue
+        check(content.length + text.length <= 256_000) { "模型响应大小超限" }
+        content.append(text)
+        onDelta(text)
+    }
+    check(finish == "stop" || done && finish == null) { "模型回复中断或已达输出上限，请重新发送。" }
+    val choice = json("message" to json("content" to content.toString()), "finish_reason" to "stop")
+    return json("choices" to JSONArray().put(choice))
 }
 
 internal class PocketSecret(private val alias: String) {

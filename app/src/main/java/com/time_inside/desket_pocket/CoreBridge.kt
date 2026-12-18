@@ -76,7 +76,7 @@ internal class CoreBridge private constructor(
 
     data class Result(val view: JSONObject?, val presentation: List<JSONObject>)
 
-    suspend fun call(method: String, params: JSONObject = JSONObject()): Result = withContext(Dispatchers.Default) {
+    suspend fun call(method: String, params: JSONObject = JSONObject(), onDraft: (String) -> Unit = {}): Result = withContext(Dispatchers.Default) {
         val id = ++nextId
         val packet = json("id" to id, "method" to method, "params" to params)
         val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime())
@@ -85,7 +85,27 @@ internal class CoreBridge private constructor(
         val modelRequest = output.optJSONObject("transport")
         if (modelRequest != null) {
             val result = withContext(Dispatchers.IO) {
-                runCatching { connection.request(modelRequest) }.fold(
+                runCatching {
+                    val batch = StringBuilder()
+                    var lastFlush = 0L
+                    var previous = ""
+                    connection.request(modelRequest) { delta ->
+                        batch.append(delta)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastFlush > 50 || batch.length >= 8192) {
+                            lastFlush = now
+                            val argument = provideArgument(json("text" to batch.toString()))
+                            batch.clear()
+                            val draft = isolate.evaluateJavaScriptAsync(
+                                "PocketHost.transportDelta($argument.text, ${System.currentTimeMillis()})"
+                            ).awaitResult()
+                            if (draft != previous) {
+                                previous = draft
+                                withContext(Dispatchers.Main) { onDraft(draft) }
+                            }
+                        }
+                    }
+                }.fold(
                     onSuccess = { json("body" to it) },
                     onFailure = { json("error" to (it.localizedMessage ?: "模型连接失败")) },
                 )

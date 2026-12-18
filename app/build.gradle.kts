@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -14,9 +16,17 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0-dev"
+        val vendor = JsonSlurper().parseText(file("src/main/assets/vendor.json").readText(Charsets.UTF_8)) as Map<*, *>
+        val coreVersion = vendor["coreVersion"] as String
+        val coreCommit = vendor["coreCommit"] as String
+        require(coreVersion.matches(Regex("[0-9A-Za-z.+-]+")) && coreCommit.matches(Regex("[a-f0-9]{40}")))
+        buildConfigField("String", "DESKET_CORE", "\"$coreVersion · ${coreCommit.take(7)}\"")
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

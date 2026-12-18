@@ -193,13 +193,16 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         model.overlay(true)
         scope.launch {
             var lastReply = model.state?.details?.optString("replyId")
+            var streamingPanel: OverlayPanel? = null
             var lastHidden = false
             var lastBounds = model.overlayVisibleBounds
-            snapshotFlow { listOf(model.foreground, model.overlayHidden, model.state, model.overlayVisibleBounds) }.collect { values ->
+            snapshotFlow { listOf(model.foreground, model.overlayHidden, model.state, model.overlayVisibleBounds,
+                model.pendingReply.isNotBlank()) }.collect { values ->
                 val foreground = values[0] as Boolean
                 val hidden = values[1] as Boolean
                 val state = values[2] as PocketState?
                 val bounds = values[3] as OverlayVisibleBounds
+                val streaming = values[4] as Boolean
                 if (state == null || !Settings.canDrawOverlays(this@CompanionOverlay)) {
                     stopSelf()
                     return@collect
@@ -220,9 +223,16 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                 if (foreground || hidden) dismissPanel() else {
                     window.invalidate()
                     val notice = state.details.optString("notice")
-                    if (notice.isNotBlank()) bubble(notice)
+                    if (streaming && lastReply == reply) {
+                        if (streamingPanel == null && (panel == null || showingReply)) {
+                            bubble(model.pendingReply, streaming = true)
+                            streamingPanel = panel
+                        }
+                    } else if (notice.isNotBlank()) bubble(notice)
                     else if (reply.isNotBlank() && lastReply != reply && state.status.isNotBlank()) bubble(state.status)
+                    else if (panel != null && panel === streamingPanel) dismissPanel()
                 }
+                if (!streaming || foreground || hidden) streamingPanel = null
                 lastReply = reply
             }
         }
@@ -309,18 +319,18 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         }
     }
 
-    private fun bubble(message: String) {
+    private fun bubble(message: String, streaming: Boolean = false) {
         if (panel != null && !showingReply) return
         val name = model.state?.name.orEmpty()
-        showPanel(if (message.length > 32) 316 else 252, bubble = true) {
+        showPanel(if (streaming || message.length > 32) 316 else 252, bubble = true) {
             OverlayReply(
                 name = name,
-                message = message,
+                message = if (streaming) model.pendingReply else message,
                 onReply = { select(Shortcut.Chat) },
                 onDismiss = ::dismissPanel,
             )
         }
-        if (message.length > 100) return
+        if (streaming || message.length > 100) return
         hidePanel = scope.launch {
             delay((2000L + message.length * 220L).coerceIn(4200L, 15000L))
             dismissPanel()

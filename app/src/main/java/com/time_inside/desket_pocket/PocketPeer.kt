@@ -2,6 +2,7 @@ package com.time_inside.desket_pocket
 
 import android.content.Context
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.Proxy
 import java.net.URI
 import java.security.MessageDigest
@@ -10,30 +11,46 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.EmptyCoroutineContext
+import org.json.JSONArray
 import org.json.JSONObject
 
-internal class PocketPeer private constructor(val address: String, val fingerprint: String, private val bearer: String,
-                                              private val loopback: Boolean = false, private val shortCode: Boolean = false,
-                                              private val tailnet: TailnetRoute? = null) {
-    private val host = address.substringBefore(':')
+internal class PocketPeer private constructor(
+    val endpoints: List<String>,
+    val fingerprint: String,
+    private val bearer: String,
+    private val loopback: Boolean = false,
+    private val shortCode: Boolean = false,
+    private val tailnet: TailnetRoute? = null,
+    val advertised: List<String> = emptyList(),
+) {
+    val address: String = endpoints.first()
+    private val parsed = requireNotNull(splitEndpoint(address)) { "请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口" }
+    private val host = parsed.first
     private val network = syncNetwork(host)
     private val pin: ByteArray
 
     init {
-        require(loopback && host == "127.0.0.1" && address.matches(Regex("127\\.0\\.0\\.1:[0-9]{1,5}")) ||
-            address == "$host:$servicePort" && network != null) { "请填写电脑端显示的局域网或 Tailscale IPv4 地址和端口" }
-        require(!shortCode || network == SyncNetwork.LAN) { "Tailscale 配对请使用二维码或完整邀请" }
+        require(endpoints.isNotEmpty() && endpoints.size <= 24) { "请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口" }
+        for (item in endpoints) {
+            val (itemHost, itemPort) = splitEndpoint(item)
+                ?: throw IllegalArgumentException("请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口")
+            val validLoopback = loopback && (itemHost == "127.0.0.1" || itemHost == "::1")
+            val itemNet = syncNetwork(itemHost)
+            require(validLoopback || itemPort == servicePort && itemNet != null) { "请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口" }
+            require(!shortCode || itemNet == SyncNetwork.LAN && ':' !in itemHost) { "Tailscale 或 IPv6 配对请使用扫码或完整邀请" }
+        }
         val encoded = Regex("[A-Za-z0-9_-]{43}")
         require(encoded.matches(fingerprint) && (if (shortCode) Regex("[0-9]{8}").matches(bearer) else encoded.matches(bearer))) { "配对邀请格式无效" }
         pin = Base64.getUrlDecoder().decode(fingerprint)
     }
 
-    fun at(endpoint: String, route: TailnetRoute?) = PocketPeer(endpoint, fingerprint, bearer, tailnet = route)
+    fun at(endpoint: String, route: TailnetRoute?) = PocketPeer(listOf(endpoint), fingerprint, bearer, loopback, shortCode, route)
     fun credentials() = "$fingerprint.$bearer"
 
     private fun matches(certificate: X509Certificate): Boolean = MessageDigest.isEqual(pin,
@@ -54,10 +71,24 @@ internal class PocketPeer private constructor(val address: String, val fingerpri
         SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
     }
 
-    fun pair(route: TailnetRoute? = null): PocketPeer {
-        val invitation = if (network == SyncNetwork.TAILSCALE) at(address, route) else this
-        val response = invitation.request(if (shortCode) "pin" else "pair", JSONObject())
-        return PocketPeer(address, fingerprint, response.getString("token"), loopback, tailnet = route)
+    fun pair(route: TailnetRoute? = null, local: List<String> = emptyList()): PocketPeer {
+        val links = if (endpoints.size > 1) ipv4LanInterfaces() else emptyList()
+        val ordered = if (endpoints.size > 1) orderPairingEndpoints(endpoints, route != null) { sameSubnet(it, links) } else endpoints
+        val payload = if (local.isEmpty()) JSONObject() else json("addresses" to JSONArray(local))
+        var lastError: IOException? = null
+        for (target in ordered) {
+            val invitation = at(target, route)
+            try {
+                val response = invitation.request(if (shortCode) "pin" else "pair", payload, fastConnect = ordered.size > 1)
+                val remote = response.optJSONArray("addresses")?.strings().orEmpty()
+                return PocketPeer(listOf(target), fingerprint, response.getString("token"), loopback, tailnet = route, advertised = remote)
+            } catch (ssl: SSLException) {
+                throw ssl
+            } catch (io: IOException) {
+                lastError = io
+            }
+        }
+        throw lastError ?: IOException("同步地址暂时不可达")
     }
 
     suspend fun waitForChange(cursor: String): Boolean = withContext(Dispatchers.IO) {
@@ -74,7 +105,12 @@ internal class PocketPeer private constructor(val address: String, val fingerpri
         }
     }
 
-    fun request(route: String, body: JSONObject, onOpen: ((HttpsURLConnection) -> Unit)? = null): JSONObject {
+    fun request(
+        route: String,
+        body: JSONObject,
+        fastConnect: Boolean = false,
+        onOpen: ((HttpsURLConnection) -> Unit)? = null,
+    ): JSONObject {
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= maxBytes) { "同步数据超过大小限制" }
         val url = URI("https://$address/desket/v1/$route").toURL()
@@ -85,13 +121,13 @@ internal class PocketPeer private constructor(val address: String, val fingerpri
         try {
             connection.sslSocketFactory = tls
             connection.setHostnameVerifier { name, session ->
-                name == host && (session.peerCertificates.firstOrNull() as? X509Certificate)?.let(::matches) == true
+                name.trim('[', ']') == host && (session.peerCertificates.firstOrNull() as? X509Certificate)?.let(::matches) == true
             }
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            val helloTimeout = if (network == SyncNetwork.TAILSCALE) 5000 else 2000
-            connection.connectTimeout = if (route == "hello") helloTimeout else 5000
-            connection.readTimeout = when (route) { "resources" -> 120000; "changes" -> 105000; "hello" -> helloTimeout; else -> 8000 }
+            val probeTimeout = if (network == SyncNetwork.TAILSCALE) 4000 else 2000
+            connection.connectTimeout = if (route == "hello" || fastConnect) probeTimeout else 5000
+            connection.readTimeout = when (route) { "resources" -> 120000; "changes" -> 105000; "hello" -> probeTimeout; else -> 8000 }
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(bytes.size)
@@ -124,12 +160,14 @@ internal class PocketPeer private constructor(val address: String, val fingerpri
     companion object {
         private const val maxBytes = 2 * 1024 * 1024
 
-        fun discovered(address: String, fingerprint: String, pin: String) = PocketPeer(address, fingerprint, pin, shortCode = true)
+        fun discovered(address: String, fingerprint: String, pin: String) = PocketPeer(listOf(address), fingerprint, pin, shortCode = true)
 
         fun parse(invite: String, loopback: Boolean = false): PocketPeer {
             val parts = invite.trim().split('#')
             require(parts.size == 2 && parts[1].count { it == '.' } == 1) { "请粘贴电脑端的完整邀请" }
-            return PocketPeer(parts[0], parts[1].substringBefore('.'), parts[1].substringAfter('.'), loopback)
+            val endpoints = parts[0].split(',').map(String::trim).filter(String::isNotEmpty).distinct()
+            require(endpoints.isNotEmpty()) { "请粘贴电脑端的完整邀请" }
+            return PocketPeer(endpoints, parts[1].substringBefore('.'), parts[1].substringAfter('.'), loopback)
         }
     }
 }

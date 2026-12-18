@@ -40,15 +40,20 @@ class PocketSyncTest {
         assertEquals(SyncDirection.CONFLICT, syncDirection("model", model("new"), model("different"), syncHash(base)))
     }
 
-    @Test fun invitationAcceptsOnlyLanOrTailnetIpv4AndTheSyncPort() {
+    @Test fun invitationAcceptsLanTailnetAndIpv6EndpointsIncludingMultiRouteInvites() {
         val suffix = "#${"a".repeat(43)}.${"b".repeat(43)}"
-        for (address in listOf("192.168.0.9", "172.31.23.2", "10.42.0.1", "100.64.0.1", "100.127.255.254")) {
-            assertEquals("$address:39761", PocketPeer.parse("$address:39761$suffix").address)
+        for (address in listOf("192.168.0.9:39761", "172.31.23.2:39761", "10.42.0.1:39761",
+                "100.64.0.1:39761", "100.127.255.254:39761", "[fd7a:115c:a1e0::1]:39761",
+                "[fd12:3456::9]:39761", "[240e:3b0::1234]:39761")) {
+            assertEquals(address, PocketPeer.parse("$address$suffix").address)
         }
+        val multi = PocketPeer.parse("192.168.0.9:39761,100.80.1.4:39761,[fd7a:115c:a1e0::1]:39761$suffix")
+        assertEquals(listOf("192.168.0.9:39761", "100.80.1.4:39761", "[fd7a:115c:a1e0::1]:39761"), multi.endpoints)
         for (address in listOf("127.0.0.1:39761", "1.2.3.4:39761", "10.2.3.4:443", "10.2.3.4@evil.com:39761",
                 "100.63.3.1:39761", "100.128.2.1:39761", "100.100.100.100:39761", "100.100.0.7:39761",
                 "100.115.92.12:39761", "100.115.93.253:39761", "100.064.1.4:39761", "100.71.2.4:80",
-                "172.32.0.1:39761", "10.1.2.999:39761", "10.1.2.003:39761", "localhost:39761")) {
+                "172.32.0.1:39761", "10.1.2.999:39761", "10.1.2.003:39761", "localhost:39761",
+                "[::1]:39761", "[fe80::1]:39761", "[fd7a:115c:a1e0::1]:443")) {
             assertThrows(IllegalArgumentException::class.java) { PocketPeer.parse(address + suffix) }
         }
     }
@@ -81,7 +86,8 @@ class PocketSyncTest {
         try {
             val output = child.inputStream.bufferedReader(Charsets.UTF_8)
             val input = child.outputStream.bufferedWriter(Charsets.UTF_8)
-            val invite = checkNotNull(output.readLine())
+            val boundCode = JSONArray(checkNotNull(output.readLine()))
+            val invite = checkNotNull(DesketBoundCode.unpack(IntArray(boundCode.length()) { boundCode.getInt(it) }))
             val wrong = invite.substringBefore('#') + "#" + "a".repeat(43) + "." + invite.substringAfterLast('.')
             assertThrows(SSLException::class.java) { PocketPeer.parse(wrong, loopback = true).pair() }
             val invitation = PocketPeer.parse(invite, loopback = true)

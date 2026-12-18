@@ -1,6 +1,9 @@
 package com.time_inside.desket_pocket
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -22,10 +25,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 
 private val syncScopeLabels = linkedMapOf(
@@ -142,7 +145,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 }
             } else {
                 var invite by remember { mutableStateOf("") }
-                Section("其他配对方式", "跨网络时，先在两台设备上连接 Tailscale，再从电脑的高级设置选择 Tailscale 地址并扫码。也可以粘贴电脑提供的邀请。") {
+                Section("其他配对方式", "跨网络时，在两台设备上打开 Tailscale 后直接扫码即可自动连接，也可以粘贴电脑提供的完整邀请。") {
                     EditorField("配对邀请", invite, { invite = it }, 256, secret = true)
                     Button(onClick = { if (model.command("sync.pair", json("invite" to invite.trim()))) invite = "" },
                         enabled = enabled && invite.isNotBlank()) { Text("使用邀请配对") }
@@ -161,13 +164,33 @@ internal fun PocketSyncPage(model: PocketViewModel) {
 
 @Composable
 private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let { model.command("sync.pair", json("invite" to it.trim())) }
+    val context = LocalContext.current
+    var showScanner by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            permissionDenied = false
+            showScanner = true
+        } else {
+            permissionDenied = true
+        }
     }
-    Section("连接电脑", "让两台设备连上同一个 Wi-Fi。在电脑的「设置 → 设备同步」中开启同步，再扫描二维码。") {
+    Section("连接电脑", "让两台设备连上同一个 Wi-Fi。在电脑的「设置 → 设备同步」中开启同步，再扫描 Desket Bound Code 或兼容二维码。") {
         Button(onClick = {
-            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("扫描电脑上的配对二维码").setBeepEnabled(false))
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                permissionDenied = false
+                showScanner = true
+            } else {
+                cameraPermission.launch(Manifest.permission.CAMERA)
+            }
         }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("扫码连接电脑") }
+        if (permissionDenied) {
+            Text(
+                "需要相机权限才能扫码，请授予权限或在高级设置中粘贴完整邀请。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         val peers = json("rows" to model.syncDiscovered).rows("rows").distinctBy { it.optString("fingerprint") }
         if (peers.isEmpty()) Text("正在查找附近的电脑…", style = MaterialTheme.typography.bodySmall)
         for (peer in peers) {
@@ -187,14 +210,24 @@ private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
             }
         }
     }
+    if (showScanner) {
+        BoundCodeScannerSheet(
+            onScanned = { invite -> model.command("sync.pair", json("invite" to invite.trim())) },
+            onDismiss = { showScanner = false },
+        )
+    }
 }
 
 @Composable
 private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
     var address by remember(model.syncPeer) { mutableStateOf(model.syncPeer) }
-    val link = if (syncNetwork(model.syncPeer.substringBefore(':')) == SyncNetwork.TAILSCALE) "Tailscale" else "局域网"
-    Section("连接方式", "上次连接：$link。通常会自动选择可用地址，换网络后也可填写电脑显示的地址。") {
-        EditorField("电脑地址", address, { address = it }, 64, placeholder = "192.168.1.2:39761")
+    val link = when (syncNetwork(splitEndpoint(model.syncPeer)?.first.orEmpty())) {
+        SyncNetwork.TAILSCALE -> "Tailscale"
+        SyncNetwork.IPV6 -> "IPv6"
+        else -> "局域网"
+    }
+    Section("连接方式", "上次连接：$link。配对后会自动交换局域网、Tailscale 和 IPv6 地址并择优连接，换网络后也可手动验证新地址。") {
+        EditorField("电脑地址", address, { address = it }, 96, placeholder = "192.168.1.2:39761")
         OutlinedButton(onClick = { model.command("sync.endpoint", json("address" to address.trim())) },
             enabled = ready && address.isNotBlank()) { Text("验证并保存地址") }
     }

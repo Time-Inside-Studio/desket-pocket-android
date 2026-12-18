@@ -23,13 +23,16 @@ function boot() {
   for (const file of ['desket-core.js', 'pocket-host.js']) runInContext(bytes(file).toString('utf8'), context);
   let id = 0;
   const wall = new Date(2026, 11, 17, 13).getTime();
-  return async (method: string, params: object = {}, transport?: (request: any) => object) => {
+  return async (method: string, params: object = {}, transport?: (request: any, push: (value: string) => string) => object) => {
     const request = { method, params, id: ++id };
     const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: wall + 20 * id, mono: 20 * id })})`;
     let output = JSON.parse(await runInContext(source, context));
     if (output.transport) {
       expect(transport).toBeDefined();
-      output = JSON.parse(await runInContext(`PocketHost.transportResult(${JSON.stringify({ body: transport!(output.transport) })})`, context));
+      let time = wall + 20 * id;
+      const push = (value: string) => runInContext(`PocketHost.transportDelta(${JSON.stringify(value)},${time += 60})`, context);
+      const body = transport!(output.transport, push);
+      output = JSON.parse(await runInContext(`PocketHost.transportResult(${JSON.stringify({ body })})`, context));
     }
     const reply = output.packets.at(-1);
     expect(reply.id).toBe(id);
@@ -42,9 +45,125 @@ function boot() {
   };
 }
 
+function clothingPack() {
+  const variant = structuredClone(pack);
+  const rules = variant.appearanceRules;
+  const art = variant.appearance.composition;
+  rules.poseNames.sitting = '坐下';
+  rules.restrictedOutfits = ['private'];
+  for (const [id, label] of Object.entries({ suit: '西装', private: '限定装' })) {
+    rules.outfitNames[id] = label;
+    art.assets[id] = { ...art.assets.body, file: id + '.png', outfit: id, restricted: id === 'private' };
+    art.poses.standing.bodies[id] = { default: id };
+  }
+  art.assets.eyes = { ...art.assets.body, file: 'eyes.png', order: 12 };
+  art.poses.standing.runtimeEyes.neutral = 'eyes';
+  art.poses.sitting = structuredClone(art.poses.standing);
+  return variant;
+}
+
+const onlineModel = { enabled: true, model: 'offline-test' };
+const completion = (content: string) => ({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+const packet = (appearance: object, intent = 'accept') => `<<<DESKET:HEAD>>>${JSON.stringify({ intent, mood: 'amused', appearance })}<<<DESKET:BODY>>>好。[m:neutral]换好了。<<<DESKET:END>>>`;
+
+test('inline turns stream only dialogue and commit poses, clothing and expressions together', async () => {
+  const call = boot();
+  await call('runtime.start', { pack: clothingPack(), instanceId: 'inline', assetRevision: '1', modelSettings: onlineModel });
+  const content = packet({ outfit: 'suit', pose: 'sitting' });
+  const result = await call('chat.send', { text: '换上西装，然后坐下吧' }, (body, push) => {
+    expect(body.stream).toBe(true);
+    expect(body.messages.at(-1).content).toContain('西装');
+    expect(body.messages.at(-1).content).not.toContain('限定装');
+    const chunks = content.split('好。');
+    expect(push(chunks[0])).toBe('');
+    expect(push('好。[m:neu')).toBe('好。');
+    expect(push('tral]换好了。<<<DESKET:END>>>')).toBe('好。换好了。');
+    return completion(content);
+  });
+  expect(result.view.notice).toBeUndefined();
+  expect(result.save.state.settings).toMatchObject({ outfit: 'suit', pose: 'sitting', adultMode: false });
+  expect(result.view.messages.at(-1).text).toBe('好。换好了。');
+  expect(result.events[0].payload.nativeAnimation.expression).toMatchObject({ enter: 'amused', settle: 'neutral' });
+  const failed = await call('chat.send', { text: '换回默认外观' }, (_, push) => {
+    const broken = packet({ outfit: 'base' }).split('<<<DESKET:END>>>')[0];
+    push(broken);
+    return completion(broken);
+  });
+  expect(failed.view.notice).toContain('中断');
+  expect(failed.view.messages).toHaveLength(2);
+  expect((await call('runtime.save')).save.state.settings.outfit).toBe('suit');
+});
+
+test('restricted artwork needs local consent, survives reload and clears on revocation', async () => {
+  const call = boot();
+  const params = { pack: clothingPack(), instanceId: 'privacy', assetRevision: '1', modelSettings: { ...onlineModel, streaming: false } };
+  await call('runtime.start', params);
+  const send = (intent = 'accept') => call('chat.send', { text: '换上限定装' }, body => {
+    expect(body.stream).toBeUndefined();
+    return completion(packet({ outfit: 'private', adultMode: true }, intent));
+  });
+  expect((await send()).save.state.settings).toMatchObject({ adultMode: false, outfit: 'base' });
+  const characterId = params.pack.manifest.characterId;
+  await expect(call('character.privacy', { characterId: 'other', enabled: true })).rejects.toThrow('当前角色已切换');
+  await call('character.privacy', { characterId, enabled: true });
+  expect((await send('decline')).save.state.settings.outfit).toBe('base');
+  const allowed = await send();
+  expect(allowed.save.state.settings.outfit).toBe('private');
+  const reopened = boot();
+  const restored = await reopened('runtime.start', { ...params, saved: allowed.save });
+  expect(restored.view.adultMode).toBe(true);
+  expect(restored.events[0].payload.assets).toContain('private');
+  await reopened('wardrobe.open');
+  const disabled = await reopened('character.privacy', { characterId, enabled: false });
+  expect(disabled.view.wardrobe).toBeNull();
+  expect(disabled.save.state.settings).toMatchObject({ adultMode: false, outfit: 'base' });
+  expect(disabled.events[0].payload.assets).not.toContain('private');
+});
+
+test('unrelated, negated, mismatched and unsupported targets preserve the current outfit', async () => {
+  const call = boot();
+  await call('runtime.start', { pack: clothingPack(), instanceId: 'guard', assetRevision: '1', modelSettings: onlineModel });
+  for (const [text, appearance] of [
+    ['下午好', { outfit: 'suit' }],
+    ['别换上西装', { outfit: 'suit' }],
+    ['请换上西装', { outfit: 'suit', pose: 'missing' }],
+    ['请换上西装', { pose: 'sitting' }],
+    ['请换上西装', { outfit: 'suit', meaning: { actor: 'user', mode: 'request' } }],
+  ] as const) {
+    const result = await call('chat.send', { text }, () => completion(packet(appearance)));
+    expect(result.save.state.settings).toMatchObject({ outfit: 'base', pose: 'standing', adultMode: false });
+  }
+});
+
+test('legacy segment streams hide JSON, plain text remains compatible and failures are retryable', async () => {
+  const call = boot();
+  await call('runtime.start', { pack, instanceId: 'legacy', assetRevision: '1', modelSettings: onlineModel });
+  const content = JSON.stringify({ segments: [{ emotion: 'amused', text: '早上好。' }] });
+  const first = await call('chat.send', { text: '早' }, (_, push) => {
+    expect(push(content)).toBe('早上好。');
+    return completion(content);
+  });
+  expect(first.view.messages.at(-1).text).toBe('早上好。');
+  const failed = await call('chat.send', { text: '晚安' }, (_, push) => {
+    expect(push('<think>草稿')).toBe('');
+    return completion('<think>草稿');
+  });
+  expect(failed.view.notice).toBeTruthy();
+  expect(failed.save).toBeUndefined();
+  const retry = await call('chat.send', { text: '晚安' }, (_, push) => {
+    expect(push('晚安。')).toBe('晚安。');
+    return completion('晚安。');
+  });
+  expect(retry.view.messages).toHaveLength(4);
+  expect(retry.view.messages.at(-1).text).toBe('晚安。');
+});
+
 test('embedded core matches the pinned bundle digest', () => {
   const sha = (file: string) => createHash('sha256').update(bytes(file)).digest('hex');
   expect(sha('desket-core.js')).toBe(vendor.coreSha256);
+  const snapshot = Bun.spawnSync(['git', 'show', `${vendor.desktopCommit}:src/shared/core/snapshot.json`], { cwd: desktop });
+  expect(snapshot.exitCode).toBe(0);
+  expect(JSON.parse(snapshot.stdout.toString('utf8'))).toMatchObject({ version: vendor.coreVersion, commit: vendor.coreCommit });
 });
 
 test('overlay pose is temporary, survives refresh and respects available artwork', async () => {

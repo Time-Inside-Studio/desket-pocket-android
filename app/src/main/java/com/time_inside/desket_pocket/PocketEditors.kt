@@ -1332,6 +1332,23 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
     var relationship by rememberSaveable(id) { mutableStateOf(saved.optString("relationship")) }
     var catchphrase by rememberSaveable(id) { mutableStateOf(saved.optString("catchphrase")) }
     var notes by rememberSaveable(id) { mutableStateOf(saved.optString("notes")) }
+    var confirmPrivate by remember(id) { mutableStateOf(false) }
+    val enabled = model.foreground && !model.busy
+    fun setPrivacy(value: Boolean) = model.command("character.privacy", json("characterId" to id, "enabled" to value))
+
+    if (confirmPrivate) {
+        AlertDialog(
+            onDismissRequest = { confirmPrivate = false },
+            title = { Text("开启成人素材？") },
+            text = { Text("仅限年满 18 岁的用户。${pocket.name} 的受限搭配将用于衣柜、对话和悬浮窗。使用在线模型时，可选搭配名称会发给模型服务。") },
+            confirmButton = {
+                TextButton(enabled = enabled, onClick = {
+                    if (setPrivacy(true)) confirmPrivate = false
+                }) { Text("我已满 18 岁，开启") }
+            },
+            dismissButton = { TextButton(onClick = { confirmPrivate = false }) { Text("取消") } },
+        )
+    }
 
     PageBody {
         Section("相处方式与设定", "这些信息会融入 ${pocket.name} 与你的日常对话") {
@@ -1357,6 +1374,11 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
             Spacer(Modifier.width(6.dp))
             Text("保存角色设置")
         }
+        Section("素材显示", "仅对本机的 ${pocket.name} 生效，切换后立即保存。可用搭配由角色包提供。") {
+            Toggle("成人素材（NSFW）", pocket.details.optBoolean("adultMode"), enabled) { checked ->
+                if (checked) confirmPrivate = true else setPrivacy(false)
+            }
+        }
     }
 }
 
@@ -1368,6 +1390,7 @@ internal fun ModelPage(model: PocketViewModel) {
     var memoryModel by rememberSaveable { mutableStateOf(saved.optString("memoryModel")) }
     var key by remember { mutableStateOf("") }
     var active by rememberSaveable { mutableStateOf(saved.optBoolean("enabled")) }
+    var streaming by rememberSaveable { mutableStateOf(saved.optBoolean("streaming", true)) }
     var clear by rememberSaveable { mutableStateOf(false) }
     var memory by rememberSaveable { mutableStateOf(false) }
     var test by rememberSaveable { mutableStateOf(false) }
@@ -1443,6 +1466,8 @@ internal fun ModelPage(model: PocketViewModel) {
                 EditorField("记忆总结模型", memoryModel, { memoryModel = it }, 500, placeholder = "输入或从下方选择模型 ID")
             } else {
                 EditorField("文字聊天模型", name, { name = it }, 500, placeholder = "输入或从下方选择模型 ID")
+                Toggle("流式回复", streaming) { streaming = it }
+                Text("边生成边显示文字。服务只支持完整回复时可关闭。", style = MaterialTheme.typography.bodySmall)
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1470,6 +1495,7 @@ internal fun ModelPage(model: PocketViewModel) {
                             "apiKey" to "",
                             "memoryModel" to memoryModel,
                             "enabled" to active,
+                            "streaming" to streaming,
                             "clear" to false,
                         ),
                     )

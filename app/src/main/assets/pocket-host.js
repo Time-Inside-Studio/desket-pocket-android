@@ -23,6 +23,9 @@
   let wardrobeCatalog;
   let wardrobeCache;
   let appearanceSession;
+  let character;
+  let decodeDialogue;
+  let draftReply = '';
   let presets;
   let profile;
   let facts;
@@ -77,6 +80,7 @@
       energy: state.energy,
       cleanliness: state.cleanliness,
       sleeping: roles.sleeping(state),
+      adultMode: state.settings.adultMode,
       status,
       replyId,
       edgePose,
@@ -131,7 +135,8 @@
     const candidate = roles.validateSettings(wardrobe.candidate(), state.settings);
     const poses = Object.entries(role.composition.poseNames).map(([id, label]) => ({ id, label,
       enabled: !!appearance.composition.poses[id]?.bodies[candidate.outfit] }));
-    const cards = wardrobeCatalog.build(tab, candidate, state.settings, previewPose, presets);
+    const cards = wardrobeCatalog.build(tab, candidate, state.settings, previewPose, presets)
+      .filter(card => tab !== 'outfit' || card.enabled);
     const preview = scene(null, candidate, null, true);
     for (const card of cards) {
       if (!card.enabled) continue;
@@ -166,6 +171,33 @@
     return appearance.composition.poses.sitting ? 'sitting' : role.composition.defaults.pose;
   }
 
+  function changePrivacy(enabled) {
+    if (typeof enabled !== 'boolean') throw Error('请选择素材显示范围');
+    tryingOn = false;
+    wardrobe.close();
+    wardrobeCache = null;
+    edgePose = '';
+    const settings = roles.validateSettings({ adultMode: enabled }, state.settings);
+    if (!enabled) {
+      settings.pantsReturn = null;
+      for (const [outfit, choices] of Object.entries(settings.outfitSubstates)) {
+        for (const pose of Object.keys(choices)) {
+          choices[pose] = role.composition.activeSubstate(presets, settings, outfit, pose);
+        }
+      }
+    }
+    state.settings = settings;
+    appearanceSession = new character.CharacterSession(settings, 'home', settings.pose, 'pocket');
+    publish({ kind: 'describe', payload: scene() });
+    dirty = true;
+    return view();
+  }
+
+  function assetAllowed(id, settings) {
+    const asset = appearance.composition.assets[id];
+    return !!asset && (settings.adultMode === true || !asset.restricted && !presets.assetPrivacy?.[id]);
+  }
+
   function overlayEdge(pose) {
     if (pose != null && !['standing', 'sitting'].includes(pose)) throw Error('边缘姿态无效');
     if (pose) {
@@ -175,8 +207,7 @@
           appearanceSession.locks.pose && appearanceSession.settings.pose !== pose) return view();
       const { body } = role.composition.resolve(appearance, settings, pose);
       const edit = role.composition.resolveEdit(presets, settings, settings.outfit, pose);
-      if (!art.assets[body] || art.assets[body].restricted || presets.assetPrivacy?.[body] ||
-          edit && role.composition.projectRestricted(presets, edit)) return view();
+      if (!assetAllowed(body, settings) || !settings.adultMode && edit && role.composition.projectRestricted(presets, edit)) return view();
     }
     edgePose = pose || '';
     publish({ kind: 'state', payload: scene() });
@@ -205,13 +236,13 @@
     const ir = core.compilePresentationIR({ width: Math.max(1, Math.round(width * unit)),
       height: Math.max(1, Math.round(height * unit)), contentTop, pose: selected.pose,
       outfit: selected.settings.outfit, substate: role.composition.activeSubstate(presets, settings),
-      assetRevision: 1, allowRestricted: false, anchors: {} }, {
+      assetRevision: 1, allowRestricted: settings.adultMode === true, anchors: {} }, {
       idle: shown, blink: speaking && !!eyeMaps.blink, gaze: speaking && !manual && !preset && state.energy >= 18 && !!(eyeMaps['look-left'] || eyeMaps['look-right']),
       emotions, select: emotion => {
         const resting = { ...(core.expression.profiles[emotion] || shown), dialogue: true };
         return { resting, speaking: animation === 'eat' ? { ...resting, mouth: 'eat' } : resting };
       },
-      allowed: id => !!assets[id] && !assets[id].restricted && !presets.assetPrivacy?.[id],
+      allowed: id => assetAllowed(id, settings),
       layers: sample => {
         const eye = sample.eyes.replace(/^eyes-/, '');
         const custom = manual && !sample.dialogue;
@@ -246,12 +277,13 @@
     });
     if (preview) return ir;
     const valid = value => ({ happy: 'amused', sad: 'concern' })[value] || (Object.hasOwn(core.expression.profiles, value) ? value : 'neutral');
-    const enter = speech && valid(speech.face?.reaction || speech.emotion || speech.expression || core.expression.infer(speech.text));
-    const settle = speech && valid(speech.face?.settle || speech.emotion || speech.expression || enter);
+    const segments = speech && (speech.presentation || core.expression.segments(speech.text));
+    const enter = speech && valid(speech.face?.reaction || speech.emotion || speech.expression || speech.presentation?.[0]?.emotion || core.expression.infer(speech.text));
+    const settle = speech && valid(speech.face?.settle || speech.emotion || speech.expression || speech.presentation?.at(-1)?.emotion || enter);
     const expression = speech && speaking ? { id: speech.id, version: 1, seq: 0, elapsed: 0, offset: 0, speaking: true,
       ended: false, phase: 'play', active: true, dialogue: true, silent: false, policy: false, minimumMs: 0,
-      priority: '', enter, settle, segments: core.expression.segments(speech.text)
-        .map(({start, end, emotion, sweat}) => ({start, end, emotion: speech.face || speech.emotion || speech.expression ? settle : emotion, sweat})) } : undefined;
+      priority: '', enter, settle, segments: segments.map(({start, end, emotion, sweat}) =>
+        ({start, end, emotion: speech.face || speech.emotion || speech.expression ? settle : valid(emotion), sweat})) } : undefined;
     return { ...ir, mirror: false, nativeAnimation: { sleeping, energy: state.energy, speechAnimation: animation || '',
       ...(expression ? { expression } : {}) }, tracks: [] };
   }
@@ -290,6 +322,10 @@
     model = modelSettings ?? { baseUrl: '', model: '', enabled: false, hasKey: false };
     const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
     const boundaries = text => new Set([0, ...Array.from(segmenter.segment(text), part => part.index + part.segment.length)]);
+    decodeDialogue = core.createDialogueDecoder({ boundaries, maxText: 2000, diagnostic: () => ({}),
+      validateDialogue(value) {
+        if (!Array.isArray(value?.segments)) throw Error('模型返回的台词格式无效。');
+      } });
     const { characterId, packageVersion } = manifest;
     const identity = { characterId, packageVersion };
     let nextId = 0;
@@ -335,7 +371,7 @@
           const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
             assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })),
             composition: role.composition, fileExists: file => Object.values(appearance.composition.assets).some(asset => asset.file === file) });
-          const character = core.createCharacterState({ state: roles, composition: role.composition, substates, presets, nextId: platform.newId,
+          character = core.createCharacterState({ state: roles, composition: role.composition, substates, presets, nextId: platform.newId,
             pack: { manifest, read: key => documents[key], catalog: () => ({ assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })) }),
               file(file) { if (!Object.values(appearance.composition.assets).some(asset => asset.file === file)) throw Error('素材缺失'); } } });
           appearanceSession = new character.CharacterSession(state.settings, 'home', state.settings.pose, 'pocket');
@@ -367,9 +403,59 @@
     return view();
   }
 
+  function chatAppearance(input) {
+    if (tryingOn || wardrobe.view().draft || roles.sleeping(state)) return null;
+    appearanceSession.sync(state.settings, presets);
+    const context = appearanceSession.context(presets);
+    if (!context.automatic || core.otherTarget(input.text, context)) return null;
+    const choices = wardrobeCatalog.build('outfit', state.settings, state.settings, context.pose, presets);
+    const enabled = new Set(choices.filter(card => card.enabled).map(card => card.id));
+    context.candidates = Object.fromEntries(Object.entries(context.candidates).filter(([id, poses]) =>
+      enabled.has('outfit:' + id) && Object.keys(poses).length));
+    context.wardrobeOutfits = Object.fromEntries(Object.keys(context.candidates).map(id => [id, context.outfitNames[id]]));
+    context.substateCandidates = context.substateCandidates.filter(row => row.automatic && enabled.has('substate:' + row.id));
+    const selection = core.wardrobeRequest({ text: input.text, currentInput: input, appearanceContext: context });
+    if (selection && selection.kind !== 'outfit') return null;
+    const requested = selection ? core.wardrobeAction(selection.outfit) : core.request(input.text, context)?.action;
+    if (!requested && !/换|穿|脱|披|坐|站|起身|转身|转过|回头|姿势|姿态|背对|面向|拉链|搭配|衣服|衣装/.test(input.text)) return null;
+    const options = Object.entries(context.candidates).map(([id, poses]) => ({ id, name: context.outfitNames[id], poses: Object.keys(poses) }));
+    const instruction = '本轮仅按用户对当前角色的明确请求改变外观。接受时 HEAD 设 intent="accept"，appearance 填目标对象，例如 {"outfit":"服装ID","pose":"姿态ID"}，只填写变化字段，或单独填 {"substate":"当前搭配细节ID"}。拒绝、假设、引用、回忆或目标不可用时填 null，保持画面，台词与实际变化一致。以下是可用搭配资料：' +
+      JSON.stringify({ options, poses: context.poseNames, details: context.substateCandidates.map(({ id, name }) => ({ id, name })),
+        requested: requested && { outfit: requested.outfit, pose: requested.pose, substate: requested.substate } });
+    return { context, requested, instruction };
+  }
+
+  function prepareAppearance(head, choice, input) {
+    if (!choice || head?.intent !== 'accept') return null;
+    const { context, requested } = choice;
+    const target = head.appearance ?? requested;
+    if (!target || typeof target !== 'object' || Array.isArray(target) || target.basis === 'noncurrent' || target.steps ||
+        target.meaning && (target.meaning.actor !== 'character' || !['action', 'request'].includes(target.meaning.mode))) return null;
+    const { outfit, pose, substate } = target;
+    if (![outfit, pose, substate].some(Boolean) || [outfit, pose, substate].some(value => value !== undefined && typeof value !== 'string')) return null;
+    if (requested?.outfit && requested.outfit !== outfit || requested?.pose && requested.pose !== pose ||
+        requested?.substate && requested.substate !== substate) return null;
+    if (substate) {
+      if (outfit || pose || !context.substateCandidates.some(row => row.id === substate)) return null;
+    } else {
+      if (!Object.hasOwn(context.candidates, outfit ?? context.outfit)) return null;
+      const poses = context.candidates[outfit ?? context.outfit];
+      if (!poses || !Object.hasOwn(poses, pose ?? context.pose)) return null;
+    }
+    const action = { signal: 'neutral', basis: 'instruction', outfit, pose, substate,
+      meaning: { actor: 'character', mode: 'request', operation: 'change' } };
+    if (!core.request(input.text, context, { appearance: action })) return null;
+    const plan = appearanceSession.prepareTurn(scope.platform.newId(), action, appearanceSession.versions,
+      presets, appearanceSession.epoch, '', input.text);
+    if (plan?.events.length !== 1 || !appearanceSession.validatePlan(plan.events, presets)) return null;
+    return plan.events[0];
+  }
+
   function chat(text, signal) {
     const request = core.admitDialogue(text, { name: manifest.name });
     if (request.error) return { ...view(), notice: request.error };
+    let presentation;
+    let notice;
     return core.runDialogue(request.input, { channel: 'pocket' }, {
       now: scope.platform.now, newId: scope.platform.newId, signal,
       current: runtime.accepting, sessions: () => ({
@@ -382,27 +468,61 @@
           dirty = true;
         },
       }),
-      history: () => state.history, pending() {}, config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
+      history: () => state.history, pending(value) { draftReply = value?.draft || ''; },
+      config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
       async generate(request) {
         roles.advance(state);
         if (model.enabled) {
-          const text = await core.generateDialogue({ config: { ...request.config, ...state.character,
+          const choice = chatAppearance(request.input);
+          const streaming = model.streaming !== false;
+          const filter = new core.StreamDialogueFilter();
+          const reply = await core.generateDialogue({ config: { ...request.config, ...state.character,
+            inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
             prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
             memories: session.memoryPolicy === 'isolated' ? [] : recall(request.prepared.text) },
-            history: request.history, text: request.prepared.text, stats: state, onResult: request.onResult }, {
+            history: request.history, text: request.prepared.text, stats: state, structured: true,
+            onDelta(delta) {
+              const visible = filter.push(delta);
+              if (visible) request.onDelta(visible);
+            }, onResult: request.onResult }, {
             now: scope.platform.now, adapter: manifest.runtime.adapter, persona: persona ?? {
               roleInstruction: '', evidenceInstruction: '', responseInstruction: '',
             }, canon: role.canon, mood: role.mood, touchDialogue: role.touchDialogue,
-            request: body => transport(body, signal), note() {},
+            async request(body, onDelta) {
+              if (choice) body.messages.push({ role: 'system', content: choice.instruction });
+              if (streaming) body.stream = true;
+              const response = await transport(body, signal, streaming ? onDelta : null);
+              if (response?.choices?.[0]?.finish_reason === 'length') throw Error('回复已达输出上限，请重新发送。');
+              return response;
+            },
+            decode(content, onFullText) {
+              if (content.includes('<<<DESKET:') && (!content.startsWith(core.HEAD_START) || !content.endsWith(core.END_MARKER))) {
+                throw Error('模型回复中断，请重新发送。');
+              }
+              const decoded = decodeDialogue(content, { mood: role.mood, onFullText });
+              if (!decoded.text.trim() || decoded.text.includes('<<<DESKET:') || content.startsWith(core.HEAD_START) && !decoded.head) {
+                throw Error('模型回复格式无效，请重新发送。');
+              }
+              return decoded;
+            }, note() {},
             text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '回复达到显示上限。' },
           });
-          return { text, presentation: core.expression.segments(text) };
+          if (typeof reply === 'string') return { text: reply };
+          const appearanceEvent = prepareAppearance(reply.head, choice, request.input);
+          if (reply.head?.intent === 'accept' && reply.head.appearance && !appearanceEvent) notice = '当前搭配无法应用，已保留原来的外观。';
+          return { text: reply.text, presentation: reply.presentation, appearanceEvent };
         }
         const line = roles.interact(state, 'hello');
         return { text: line.text, presentation: core.expression.segments(line.text) };
       },
       validatePresentation() {}, localPresentation: core.expression.segments,
-      publish(_, assistant, history) {
+      publish(_, assistant, history, event) {
+        const change = event.appearance;
+        if (change && appearanceSession.commit(change.id, change.revision)) {
+          state.settings = appearanceSession.settings;
+          edgePose = '';
+        }
+        presentation = assistant.presentation;
         state.history = history ?? state.history;
         status = assistant.spokenText;
         storeSession();
@@ -413,17 +533,18 @@
           core.memoryRuntime.recordChat(companion, user, recall(user.text).map(item => item.id), true, scope.platform.now);
         }
       },
-    }).then(result => result.error ? { ...view(), notice: result.error } : update({ animation: 'talk', text: result.spokenText }));
+    }).then(result => result.error ? { ...view(), notice: result.error } :
+      { ...update({ animation: 'talk', text: result.spokenText, presentation }), notice });
   }
 
   function recall(query) {
     return core.memoryRecall.legacyRetrieve({ memories: companion.memories }, query, core.memoryRecall.tokens);
   }
 
-  function transport(body, signal) {
+  function transport(body, signal, onDelta) {
     if (signal.aborted || pendingTransport) throw Error('模型请求已取消或正在进行');
     return new Promise((resolve, reject) => {
-      pendingTransport = { body, resolve, reject };
+      pendingTransport = { body, resolve, reject, onDelta };
       wakeTransport?.();
     });
   }
@@ -663,6 +784,9 @@
         case 'role.refresh':
           roles.advance(state);
           return update();
+        case 'character.privacy':
+          if (params.characterId !== manifest.characterId) throw Error('当前角色已切换，请重新打开角色设置。');
+          return changePrivacy(params.enabled);
         case 'overlay.edge': return overlayEdge(params.pose);
         case 'role.action':
           if (!actions.has(params.action)) throw Error('pocket-invalid-action');
@@ -714,6 +838,13 @@
       const outcome = await Promise.race([inFlight.then(() => terminal()), waiting]);
       wakeTransport = null;
       return outcome;
+    },
+    transportDelta(delta, wall) {
+      if (!pendingTransport?.onDelta || !inFlight) throw Error('流式请求已结束');
+      clock.wall = wall;
+      pendingTransport.onDelta(delta);
+      const visible = draftReply.trimStart();
+      return /^[{\[`]/.test(visible) || visible.includes('<') ? '' : visible.slice(0, 2000);
     },
     async transportResult(reply) {
       if (!pendingTransport || !inFlight) throw Error('模型请求已结束');

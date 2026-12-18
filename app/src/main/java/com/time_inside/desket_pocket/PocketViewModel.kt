@@ -110,6 +110,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         set(value) { if (value == ChatDraft()) drafts.remove(chatKey) else drafts[chatKey] = value }
     var pendingChat by mutableStateOf<ChatDraft?>(null)
         private set
+    var pendingReply by mutableStateOf("")
+        private set
     var libraryEntries by mutableStateOf(emptyList<CharacterEntry>())
         private set
     var collections by mutableStateOf(emptyList<CollectionEntry>())
@@ -230,6 +232,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         val key = command.params.getString("draftKey")
                         if (sent != null && drafts[key]?.empty != false) drafts[key] = sent
                         pendingChat = null
+                        pendingReply = ""
                     }
                     opening = null
                     if (command.interactive) busy = false
@@ -348,7 +351,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private fun failed(method: String, message: String) {
         error = message
         if (method.startsWith("sync.")) return
-        if (method.startsWith("package.") || method.startsWith("model.") || method.startsWith("character.") ||
+        if (method.startsWith("package.") || method.startsWith("model.") || method.startsWith("character.") && method != "character.privacy" ||
             method == "archive.read" || method == "runtime.start") {
             if (engine == null) sandbox.close()
             return
@@ -451,15 +454,17 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     inspection = candidate
                 }
             }
-            "character.preferences" -> {
+            "character.preferences", "character.privacy" -> {
                 val candidate = inspection
                 if (candidate == null || candidate.entry.id == currentCharacter?.id) {
-                    accept(checkNotNull(bridge).call(command.method, command.params))
+                    val current = checkNotNull(bridge)
+                    applyResult(current, current.call(command.method, command.params))
                     if (candidate != null) {
                         val data = checkNotNull(inspected)
                         val details = JSONObject(data.details.toString())
-                        val current = checkNotNull(state).details.getJSONObject("character")
-                        details.getJSONObject("character").put("preferences", current.getJSONObject("preferences"))
+                        val activeDetails = checkNotNull(state).details
+                        details.getJSONObject("character").put("preferences", activeDetails.getJSONObject("character").getJSONObject("preferences"))
+                        details.put("adultMode", activeDetails.getBoolean("adultMode"))
                         inspected = data.copy(details = details)
                     }
                 } else {
@@ -490,7 +495,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "model.save" -> {
                 val params = command.params
                 val saved = withContext(Dispatchers.IO) { connection.save(params.getString("baseUrl"), params.getString("model"),
-                    params.getString("memoryModel"), params.getBoolean("enabled"), params.getString("apiKey"), params.getBoolean("clear")) }
+                    params.getString("memoryModel"), params.getBoolean("enabled"), params.getString("apiKey"), params.getBoolean("clear"),
+                    params.opt("streaming") as? Boolean) }
                 modelSettings = saved
                 availableModels = emptyList()
                 bridge?.call("model.settings", saved)?.let(::accept)
@@ -512,20 +518,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             }
             else -> {
                 val previousMessage = state?.messages?.lastOrNull()?.id
-                val result = bridge?.call(command.method, command.params) ?: return
-                loadTextures(result)
-                if (!accept(result)) {
-                    val restored = bridge.call("presentation.resync")
-                    loadTextures(restored)
-                    check(accept(restored)) { "Player 场景恢复失败。" }
-                }
-                if (result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
-                    val frame = player.sample(SystemClock.elapsedRealtime())
-                    val bitmaps = textures
-                    if (frame != null && bitmaps.isNotEmpty()) {
-                        overlayVisibleBounds = withContext(Dispatchers.IO) { computeVisibleBounds(frame, bitmaps) }
-                    }
-                }
+                val result = bridge?.call(command.method, command.params) { pendingReply = it } ?: return
+                applyResult(bridge, result)
                 if (command.method == "session.delete") drafts.remove("${currentCharacter?.id}:${command.params.optString("id")}")
                 if (command.method == "chat.send" && state?.messages?.lastOrNull()?.id != previousMessage) {
                     pendingChat = null
@@ -534,6 +528,22 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
                 if (!active) player.activity(false, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    private suspend fun applyResult(bridge: CoreBridge, result: CoreBridge.Result) {
+        loadTextures(result)
+        if (!accept(result)) {
+            val restored = bridge.call("presentation.resync")
+            loadTextures(restored)
+            check(accept(restored)) { "Player 场景恢复失败。" }
+        }
+        if (result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
+            val frame = player.sample(SystemClock.elapsedRealtime())
+            val bitmaps = textures
+            if (frame != null && bitmaps.isNotEmpty()) {
+                overlayVisibleBounds = withContext(Dispatchers.IO) { computeVisibleBounds(frame, bitmaps) }
             }
         }
     }

@@ -37,6 +37,25 @@ class PocketDiscoveryTest {
         assertEquals(emptyList<String>(), routeCandidates(listOf("100.89.1.4:443:39761", "100.99.3.4:80"), vpn = true))
     }
 
+    @Test fun routesSupportIpv6AndPrioritizeTailnetWhenOffLan() {
+        val lan = "192.168.33.42:39761"
+        val vpn = "100.88.1.5:39761"
+        val vpnV6 = "[fd7a:115c:a1e0::5]:39761"
+        val globalV6 = "[240e:3b0::12]:39761"
+        val cached = cachedRoutes(lan, listOf(lan, globalV6, vpnV6, "100.100.100.100:39761", "8.8.8.8:39761"), listOf(vpn))
+        assertEquals(setOf(lan, vpn, vpnV6, globalV6), cached)
+        assertEquals(setOf(lan, globalV6), routeCandidates(cached.toList(), vpn = false).toSet())
+        assertEquals(cached, routeCandidates(cached.toList(), vpn = true).toSet())
+        assertEquals(
+            listOf(vpn, vpnV6, lan, globalV6),
+            orderPairingEndpoints(listOf(lan, globalV6, vpn, vpnV6), vpn = true) { false },
+        )
+        assertEquals(
+            listOf(lan, vpn, vpnV6, globalV6),
+            orderPairingEndpoints(listOf(lan, globalV6, vpn, vpnV6), vpn = true) { it == lan },
+        )
+    }
+
     @Test fun directLanSkipsVpnAndFailedLanFallsBackToFastestRoute() = runBlocking {
         val lan = "192.168.3.4:39761"
         val vpn = "100.80.2.1:39761"

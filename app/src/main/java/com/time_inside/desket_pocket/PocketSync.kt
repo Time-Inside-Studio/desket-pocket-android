@@ -239,12 +239,24 @@ internal class PocketSync(private val context: Context) {
     var message by mutableStateOf("")
         private set
 
-    private suspend fun exchange(endpoint: String, request: (PocketPeer) -> JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val peer = store.load().at(endpoint, activeTailnet(context))
-        val result = request(peer)
-        if (endpoint != store.address) store.save(peer)
-        result
-    }.also { address = endpoint }
+    private suspend fun exchange(endpoint: String, request: (PocketPeer) -> JSONObject): JSONObject {
+        val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
+        val stored = withContext(Dispatchers.IO) { store.load() }
+        val primary = withContext(Dispatchers.IO) { stored.at(endpoint, tailnet) }
+        return try {
+            val result = withContext(Dispatchers.IO) { request(primary) }
+            if (endpoint != store.address) withContext(Dispatchers.IO) { store.save(primary) }
+            address = endpoint
+            result
+        } catch (first: java.io.IOException) {
+            if (first is SSLException) throw first
+            val fallback = bestPeer(stored, store.endpoints, tailnet)
+            val result = withContext(Dispatchers.IO) { request(fallback) }
+            withContext(Dispatchers.IO) { store.save(fallback) }
+            address = fallback.address
+            result
+        }
+    }
 
     suspend fun run(method: String, params: JSONObject, entry: CharacterEntry?,
                     read: suspend (JSONObject) -> JSONObject, write: suspend (JSONObject, JSONObject) -> Unit) {
@@ -256,12 +268,16 @@ internal class PocketSync(private val context: Context) {
                     val invite = if (params.has("pin")) PocketPeer.discovered(params.getString("address"), params.getString("fingerprint"), params.getString("pin"))
                         else PocketPeer.parse(params.getString("invite"))
                     val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
-                    val paired = withContext(Dispatchers.IO) { invite.pair(tailnet).also(store::save) }
+                    val local = withContext(Dispatchers.IO) { localAddresses(tailnet) }
+                    val paired = withContext(Dispatchers.IO) {
+                        invite.pair(tailnet, local).also { peer ->
+                            store.save(peer)
+                            store.route(peer, invite.endpoints + peer.advertised, local)
+                        }
+                    }
                     address = store.address
                     message = "已连接电脑"
-                    if (!automatic) {
-                        try { handshake(paired, tailnet) } catch (_: java.io.IOException) { message = "已配对，稍后可同步更新电脑地址" }
-                    }
+                    try { handshake(paired, tailnet) } catch (_: java.io.IOException) { message = "已配对，稍后可同步更新电脑地址" }
                 }
                 "sync.endpoint" -> {
                     val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }

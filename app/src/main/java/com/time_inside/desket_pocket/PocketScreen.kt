@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -112,6 +113,7 @@ internal enum class ChatSize(val fraction: Float, val nextLabel: String) {
 private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: ChatSize, resize: (ChatSize) -> Unit, onSessions: () -> Unit) {
     val sessionId = pocket.details.getJSONObject("session").getString("id")
     val pending = model.pendingChat
+    val partial = if (pending != null) model.pendingReply else ""
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
     var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
     val history = rememberLazyListState()
@@ -186,6 +188,14 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
             if (hasNewer) history.scrollToItem(target) else history.animateScrollToItem(target)
         }
     }
+    LaunchedEffect(partial) {
+        if (partial.isNotEmpty() && drawer != ChatSize.Compact && !history.isScrollInProgress) {
+            val layout = history.layoutInfo
+            val bubble = layout.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
+            val overflow = bubble.offset + bubble.size + layout.afterContentPadding - layout.viewportEndOffset
+            if (bubble.key == "typing" && overflow > 0) history.scrollBy(overflow.toFloat())
+        }
+    }
 
     val sheetAlpha = model.drawerOpacity / 100f
     Column(Modifier.fillMaxSize().imePadding().padding(top = 68.dp)) {
@@ -201,7 +211,8 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
             val sheetHeight = handleHeight + expandableHeight * sheetFraction
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = sheetFraction < .72f && showTouchReply && pocket.status.isNotBlank(),
+                visible = drawer == ChatSize.Compact && partial.isNotEmpty() ||
+                    sheetFraction < .72f && showTouchReply && pending == null && pocket.status.isNotBlank(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
@@ -222,7 +233,7 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                     modifier = Modifier.widthIn(max = 400.dp),
                 ) {
                     Text(
-                        text = pocket.status,
+                        text = partial.ifEmpty { pocket.status },
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier
                             .heightIn(max = 120.dp)
@@ -421,14 +432,15 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                                         item(key = "typing") {
                                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                                                 Surface(
+                                                    modifier = Modifier.widthIn(max = bubbleWidth),
                                                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
                                                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 ) {
                                                     Text(
-                                                        text = "${pocket.name} 正在回应…",
+                                                        text = partial.ifEmpty { "${pocket.name} 正在回应…" },
                                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                                        style = MaterialTheme.typography.bodySmall,
+                                                        style = if (partial.isEmpty()) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
                                                     )
                                                 }
                                             }

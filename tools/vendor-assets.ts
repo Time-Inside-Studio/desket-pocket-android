@@ -19,6 +19,10 @@ const desktopCommit = git(desktop, 'rev-parse', 'HEAD').toString().trim();
 const snapshot = JSON.parse(git(desktop, 'show', `${desktopCommit}:src/shared/core/snapshot.json`).toString());
 const coreCommit: string = snapshot.commit;
 if (!/^[a-f0-9]{40}$/.test(coreCommit)) throw Error('Desktop must provide a committed Core snapshot');
+const coreVersion: string = snapshot.version;
+if (!coreVersion || coreVersion !== JSON.parse(git(core, 'show', `${coreCommit}:package.json`).toString()).version) {
+  throw Error('Core version does not match the pinned commit');
+}
 
 const buildRoot = await mkdtemp(join(tmpdir(), 'desket-pocket-core-'));
 try {
@@ -34,7 +38,7 @@ try {
   if (build.exitCode !== 0) throw Error('Core bundle build failed');
   const bytes = await readFile(artifact);
   await writeFile(join(assetRoot, 'desket-core.js'), bytes);
-  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreCommit, desktopCommit, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
+  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
 } finally {
   await rm(buildRoot, { recursive: true });
 }

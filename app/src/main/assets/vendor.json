@@ -1,4 +1,5 @@
 {
+  "coreVersion": "0.1.0-dev",
   "coreCommit": "00e172e50ca081b03a48bf1d1639cbe7602c87cf",
   "desktopCommit": "e8426c66b5b94255b77741ae1c209c75f6e40043",
   "coreSha256": "dfe3273cd0faee9836257fd31a9494a69ab7387075c4ca92726c68bdd06b26f3"

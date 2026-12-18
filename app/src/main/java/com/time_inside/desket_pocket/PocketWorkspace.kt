@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -117,6 +118,7 @@ private enum class Page(val title: String) {
     Relations("人物关系网"),
     Resources("资源包"),
     Settings("设置"),
+    About("关于 Desket Pocket"),
     Sync("设备同步"),
     Archive("角色档案"),
     Sessions("会话管理"),
@@ -391,6 +393,47 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 open(Page.Sync)
                             }
                         }
+                        SectionLabel("应用")
+                        GroupedSurface {
+                            DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} · 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
+                                open(Page.About)
+                            }
+                        }
+                    }
+                    Page.About -> PageBody {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.desket_icon),
+                                contentDescription = null,
+                                modifier = Modifier.size(64.dp).clip(MaterialTheme.shapes.large),
+                            )
+                            Column {
+                                Text("Desket Pocket", style = MaterialTheme.typography.headlineSmall)
+                                Text("Time Inside Studio", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        GroupedSurface {
+                            listOf(
+                                "应用版本" to BuildConfig.VERSION_NAME,
+                                "构建号" to BuildConfig.VERSION_CODE.toString(),
+                                "Desket Core" to BuildConfig.DESKET_CORE,
+                            ).forEachIndexed { index, (label, value) ->
+                                if (index > 0) GroupedDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(value, modifier = Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                     }
                     Page.Extras -> PageBody {
                         Text(
@@ -531,7 +574,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Sync, Page.Resources)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.About, Page.Sync, Page.Resources)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }

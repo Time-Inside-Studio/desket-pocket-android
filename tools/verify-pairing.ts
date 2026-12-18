@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 const runtime = createRequire(join(process.argv[2], 'dist/runtime/platform/pocket-sync.cjs'));
+const { boundCodeBytes } = runtime(join(process.argv[2], 'src/renderer/main/platform/bound-code.ts'));
 const { createPocketSync } = runtime('./pocket-sync.cjs');
 const { SettingsRepository } = runtime('./settings-repository.cjs');
 const { ProfileDatabase } = runtime('./profile-database.cjs');
@@ -32,7 +33,7 @@ const store = new SessionStore(repo.database, { ...repo.profiles.ensurePrimary(c
 store.append('default', ['user', 'assistant'].map((role, index) => ({ id: `pc${index}`, role, text: `电脑${index}`, time: index, channel: 'desktop' })));
 await sync.command('pocket-options', { scopes: ['model', 'messages'], automatic: true });
 const started = await sync.command('pocket-start', { address: '127.0.0.1' });
-console.log(started.invite);
+console.log(JSON.stringify(Array.from(boundCodeBytes(started.invite))));
 for await (const line of console) {
   if (line === 'quit') break;
   if (line === 'clear') {
