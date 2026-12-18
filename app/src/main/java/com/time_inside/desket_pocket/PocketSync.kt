@@ -32,22 +32,21 @@ internal fun portableModel(settings: JSONObject): JSONObject {
 }
 
 internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONObject): String {
-    val target = "${scope.optString("characterId")} · ${scope.optString("version")}"
     fun change(label: String, key: String) = "$label：${current.getString(key).ifBlank { "未设置" }} → ${incoming.getString(key).ifBlank { "未设置" }}"
     return when (scope.getString("kind")) {
         "model" -> {
             require(incoming.length() == 4) { "模型配置包含额外字段" }
             portableModel(incoming)
-            listOf(change("接口", "baseUrl"), change("聊天模型", "model"), change("记忆模型", "memoryModel"),
-                "接收后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"} · 使用手机本机密钥").joinToString("\n")
+            listOf(change("服务地址", "baseUrl"), change("聊天模型", "model"), change("记忆模型", "memoryModel"),
+                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"} · 使用手机已有密钥").joinToString("\n")
         }
-        "preferences" -> listOf(target, change("称呼", "address"), change("关系", "relationship"),
+        "preferences" -> listOf(change("称呼", "address"), change("关系", "relationship"),
             change("口头禅", "catchphrase"), change("备注", "notes")).joinToString("\n")
         "worldbook" -> {
             require(incoming.getString("characterId") == scope.getString("characterId")) { "世界书属于其他角色" }
             val rows = incoming.getJSONArray("entries")
             val titles = List(minOf(5, rows.length())) { rows.getJSONObject(it).getString("title").take(60) }
-            "$target\n整本替换：${current.getJSONArray("entries").length()} 条 → ${rows.length()} 条\n${titles.joinToString("、")}"
+            "整本替换：${current.getJSONArray("entries").length()} 条 → ${rows.length()} 条\n${titles.joinToString("、")}"
         }
         else -> error("未知同步类别")
     }
@@ -92,6 +91,24 @@ internal class PocketSync(private val context: Context) {
         private set
     var last by mutableStateOf(store.last)
         private set
+    var conflicts by mutableStateOf(emptySet<String>())
+        private set
+    private var characterKey: String? = null
+    fun characterChanged(entry: CharacterEntry?) {
+        characterKey = entry?.key
+        conflicts = conflicts.intersect(setOf("model"))
+        if (preview?.scope?.optString("kind")?.let { it != "model" } == true) {
+            preview = null
+            message = "已切换角色，请重新选择要同步的资料"
+        }
+    }
+    val automaticReady get() = automatic && address.isNotEmpty() && !pending && preview == null
+    private var monitor: Pair<PocketPeer, String>? = null
+    val supportsChanges get() = monitor != null
+    suspend fun awaitChange() {
+        val (peer, cursor) = monitor ?: return
+        while (!peer.waitForChange(cursor)) currentCoroutineContext().ensureActive()
+    }
     private var watching = false
     private var searching = false
 
@@ -108,16 +125,21 @@ internal class PocketSync(private val context: Context) {
         store.report(last)
     }
 
+    private suspend fun handshake(peer: PocketPeer, tailnet: TailnetRoute?): JSONObject {
+        val local = withContext(Dispatchers.IO) { localAddresses(tailnet) }
+        val result = withContext(Dispatchers.IO) { peer.request("hello", json("addresses" to JSONArray(local))) }
+        store.route(peer, result.getJSONArray("addresses").strings(), local)
+        address = peer.address
+        return result
+    }
+
     private suspend fun connect(): Pair<PocketPeer, JSONObject> {
         val previous = withContext(Dispatchers.IO) { store.load() }
         fun nearby() = json("rows" to discovery.devices()).rows("rows").filter { it.optString("fingerprint") == previous.fingerprint }.map { it.getString("address") }
         suspend fun locate(): Pair<PocketPeer, JSONObject> {
-            val peer = bestPeer(previous, store.endpoints + nearby())
-            val local = withContext(Dispatchers.IO) { localAddresses() }
-            val result = withContext(Dispatchers.IO) { peer.request("hello", json("addresses" to JSONArray(local))) }
-            store.route(peer, result.getJSONArray("addresses").strings(), local)
-            address = peer.address
-            return peer to result
+            val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
+            val peer = bestPeer(previous, store.endpoints + nearby(), tailnet)
+            return peer to handshake(peer, tailnet)
         }
         return try { locate() } catch (_: java.io.IOException) {
             searching = true
@@ -135,13 +157,18 @@ internal class PocketSync(private val context: Context) {
     suspend fun reconcile(entry: CharacterEntry?, manual: Boolean, read: suspend (JSONObject) -> JSONObject,
                           apply: suspend (JSONObject, JSONObject, String) -> Unit, refresh: suspend () -> Unit) {
         if (address.isEmpty() || pending || preview != null || !manual && !automatic) return
+        message = ""
+        monitor = null
         val (peer, remote) = connect()
+        remote.optString("cursor").takeIf { it.isNotBlank() }?.let { monitor = peer to it }
         val enabled = scopes.intersect(remote.getJSONArray("scopes").strings().toSet())
+        conflicts = emptySet()
         if (!manual && !remote.getBoolean("automatic")) return report("电脑已暂停自动同步")
         val notes = mutableListOf<String>()
         val labels = mapOf("model" to "模型", "preferences" to "相处偏好", "worldbook" to "世界书")
         suspend fun attempt(label: String, action: suspend () -> Unit) {
             try { action() } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: java.io.IOException) { throw failure }
             catch (failure: Exception) { notes.add("$label：" + (failure.message?.takeIf { it.firstOrNull()?.code in 0x4e00..0x9fff }?.take(80) ?: "等待重试")) }
         }
         for ((kind, label) in labels) {
@@ -151,39 +178,60 @@ internal class PocketSync(private val context: Context) {
                 if (kind != "model") scope.put("characterId", entry!!.id).put("version", entry.version)
                 val key = syncHash(scope)
                 val request = json("scope" to scope)
-                val result = withContext(Dispatchers.IO) { peer.request("read", request) }
-                val value = result.getJSONObject("value")
                 val local = read(scope)
+                val localHash = syncHash(local)
+                if (!manual) store.revision(key, localHash)?.let { request.put("knownRevision", it) }
+                val result = withContext(Dispatchers.IO) { peer.request("read", request) }
+                if (result.optBoolean("unchanged")) return@attempt
+                val revision = result.getString("revision")
+                val value = result.getJSONObject("value")
                 syncSummary(scope, local, value)
                 val direction = syncDirection(kind, local, value, store.baseline(key))
                 when (direction) {
-                    SyncDirection.SAME -> store.remember(key, syncHash(local))
-                    SyncDirection.CONFLICT -> notes.add("$label：两端内容不同，请手动选择方向")
+                    SyncDirection.SAME -> store.remember(key, localHash, revision)
+                    SyncDirection.CONFLICT -> if (kind == "model" || entry?.key == characterKey) {
+                        conflicts = conflicts + kind
+                        notes.add("$label：手机和电脑都改过，请选择保留哪一份")
+                    }
                     SyncDirection.PULL -> {
-                        apply(scope, value, syncHash(local))
-                        store.remember(key, syncHash(value))
+                        apply(scope, value, localHash)
+                        store.remember(key, syncHash(value), revision)
                     }
                     SyncDirection.PUSH -> {
+                        check(syncHash(read(scope)) == localHash) { "手机内容刚刚更新，稍后再同步" }
                         withContext(Dispatchers.IO) {
-                            peer.request("apply", request.put("value", local).put("revision", result.getString("revision")))
+                            peer.request("apply", request.put("value", local).put("revision", revision))
                         }
-                        store.remember(key, syncHash(local))
+                        store.remember(key, localHash)
                     }
                 }
             }
         }
+        if (entry != null && "messages" in enabled) attempt("对话记录") {
+            val scope = json("kind" to "messages", "characterId" to entry.id, "version" to entry.version)
+            syncMessages(peer, scope, read, apply, store::baseline) { key, value -> store.remember(key, value) }
+        }
         val resources = enabled.intersect(setOf("characters", "collections"))
         if (resources.isNotEmpty()) attempt("资源包") {
             try {
-                val count = syncResources(context, peer, resources)
-                if (count > 0) notes.add("新增 $count 个资源包")
-            } finally { currentCoroutineContext().ensureActive(); refresh() }
+                val count = syncResources(context, peer, resources, store, manual)
+                if (count > 0) { refresh(); notes.add("新增 $count 个资源包") }
+            } catch (failure: Exception) { currentCoroutineContext().ensureActive(); refresh(); throw failure }
         }
-        report(notes.joinToString("\n").ifBlank { if (enabled.none { it != "credentials" }) "请选择双方共用的同步范围" else "同步完成" })
+        report(notes.joinToString("\n").ifBlank {
+            when {
+                enabled.none { it != "credentials" } -> "请在两台设备上选中相同的同步内容"
+                entry == null && enabled.any { it == "preferences" || it == "worldbook" || it == "messages" } -> "已检查，启动角色后会同步它的资料"
+                else -> "同步完成"
+            }
+        })
     }
-    private data class Preview(val scope: JSONObject, val value: JSONObject, val localRevision: String, val summary: String)
+    private data class Preview(val scope: JSONObject, val value: JSONObject, val localRevision: String,
+                               val remoteRevision: String, val summary: String)
     private var preview by mutableStateOf<Preview?>(null)
     private var pendingId by mutableStateOf<String?>(null)
+    private data class SentCopy(val scope: JSONObject, val hash: String)
+    private var sentCopy: SentCopy? = null
     val summary get() = preview?.summary.orEmpty()
     val pending get() = pendingId != null
     var address by mutableStateOf(store.address)
@@ -192,7 +240,7 @@ internal class PocketSync(private val context: Context) {
         private set
 
     private suspend fun exchange(endpoint: String, request: (PocketPeer) -> JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val peer = store.load().at(endpoint)
+        val peer = store.load().at(endpoint, activeTailnet(context))
         val result = request(peer)
         if (endpoint != store.address) store.save(peer)
         result
@@ -207,12 +255,23 @@ internal class PocketSync(private val context: Context) {
                     check(address.isEmpty()) { "请先解除本机配对" }
                     val invite = if (params.has("pin")) PocketPeer.discovered(params.getString("address"), params.getString("fingerprint"), params.getString("pin"))
                         else PocketPeer.parse(params.getString("invite"))
-                    withContext(Dispatchers.IO) { store.save(invite.pair()) }
+                    val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
+                    val paired = withContext(Dispatchers.IO) { invite.pair(tailnet).also(store::save) }
                     address = store.address
-                    message = "已配对 $address"
+                    message = "已连接电脑"
+                    if (!automatic) {
+                        try { handshake(paired, tailnet) } catch (_: java.io.IOException) { message = "已配对，稍后可同步更新电脑地址" }
+                    }
+                }
+                "sync.endpoint" -> {
+                    val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
+                    val peer = withContext(Dispatchers.IO) { store.load().at(params.getString("address"), tailnet) }
+                    handshake(peer, tailnet)
+                    message = "已验证配对电脑，连接地址已更新"
                 }
                 "sync.options" -> {
                     scopes = params.getJSONArray("scopes").strings().toSet()
+                    conflicts = conflicts.intersect(scopes)
                     automatic = params.getBoolean("automatic")
                     store.options(scopes, automatic)
                     preview = null
@@ -232,11 +291,14 @@ internal class PocketSync(private val context: Context) {
                 "sync.forget" -> {
                     withContext(Dispatchers.IO) { store.forget() }
                     address = ""
+                    conflicts = emptySet()
+                    monitor = null
                     last = ""
                     scopes = store.scopes
                     automatic = store.automatic
                     preview = null
                     pendingId = null
+                    sentCopy = null
                     message = "已清除本机配对，请在电脑上解除配对以撤销授权和待处理的写入"
                 }
                 "sync.cancel", "sync.status" -> {
@@ -249,22 +311,32 @@ internal class PocketSync(private val context: Context) {
                     val route = if (method == "sync.cancel") "cancel" else "status"
                     val result = exchange(params.optString("address", address)) { it.request(route, json("id" to id)) }
                     val state = result.getString("state")
-                    if (state != "pending") pendingId = null
+                    if (state == "applied") sentCopy?.let { copy ->
+                        store.remember(syncHash(copy.scope), copy.hash)
+                        conflicts = conflicts - copy.scope.getString("kind")
+                    }
+                    if (state != "pending") {
+                        pendingId = null
+                        sentCopy = null
+                    }
                     message = when (state) {
-                        "pending" -> "等待电脑确认，请在电脑端刷新状态"
+                        "pending" -> "请在电脑上确认接收"
                         "applied" -> "电脑已接收"
                         "rejected" -> "本次发送已取消或被拒绝"
                         else -> "电脑端同步会话已结束，请核对电脑上的数据"
                     }
                 }
                 "sync.apply" -> {
-                    val selected = checkNotNull(preview) { "请先拉取预览" }
+                    val selected = checkNotNull(preview) { "请先查看电脑上的内容" }
                     val local = read(selected.scope)
-                    if (local.toString().toByteArray().sha256() != selected.localRevision) {
+                    val remote = exchange(address) { it.request("revision", json("scope" to selected.scope)) }
+                    if (syncHash(local) != selected.localRevision || remote.getString("revision") != selected.remoteRevision) {
                         preview = null
-                        error("本机数据已变化，请重新获取预览")
+                        error("预览后内容又有变化，请重新查看再确认")
                     }
                     write(selected.scope, selected.value)
+                    store.remember(syncHash(selected.scope), syncHash(selected.value), selected.remoteRevision)
+                    conflicts = conflicts - selected.scope.getString("kind")
                     preview = null
                     message = "已接收电脑上的设置"
                 }
@@ -281,15 +353,19 @@ internal class PocketSync(private val context: Context) {
                     val local = read(scope)
                     val request = json("scope" to scope)
                     if (method == "sync.pull") {
-                        val incoming = exchange(endpoint) { it.request("read", request) }.getJSONObject("value")
-                        preview = Preview(scope, incoming, local.toString().toByteArray().sha256(), syncSummary(scope, local, incoming))
+                        val result = exchange(endpoint) { it.request("read", request) }
+                        val incoming = result.getJSONObject("value")
+                        val title = if (kind == "model") "模型设置" else "${entry?.name} · ${if (kind == "worldbook") "个人世界书" else "相处偏好"}"
+                        preview = Preview(scope, incoming, syncHash(local), result.getString("revision"),
+                            "$title\n${syncSummary(scope, local, incoming)}")
                     } else {
                         val result = exchange(endpoint) { peer ->
                             val revision = peer.request("revision", request).getString("revision")
                             peer.request("push", request.put("revision", revision).put("value", local))
                         }
                         pendingId = result.getString("id")
-                        message = "已发送，请在电脑端刷新并确认接收"
+                        sentCopy = SentCopy(scope, syncHash(local))
+                        message = "已发送，请在电脑上确认接收"
                     }
                 }
                 else -> error("未知同步操作")
@@ -299,7 +375,7 @@ internal class PocketSync(private val context: Context) {
         } catch (_: SocketTimeoutException) {
             error("连接超时，请检查电脑同步状态与防火墙")
         } catch (_: java.io.IOException) {
-            error("设备通信中断，请确认两端处于同一局域网，并在电脑上开启同步")
+            error("设备通信中断，请检查局域网或 Tailscale 连接，并在电脑上开启同步")
         }
     }
 }

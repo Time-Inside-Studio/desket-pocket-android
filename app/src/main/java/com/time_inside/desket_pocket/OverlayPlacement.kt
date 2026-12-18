@@ -7,7 +7,19 @@ internal data class OverlayPlacement(
     val vertical: Float = .18f,
     val scale: Float = 1f,
     val locked: Boolean = false,
+    val edge: OverlayEdge? = null,
 )
+
+internal enum class OverlayEdge {
+    LEFT, RIGHT;
+
+    fun unrotate(horizontal: Float, vertical: Float, width: Int, height: Int): Pair<Float, Float> =
+        if (this == LEFT) vertical to width - horizontal else height - vertical to horizontal
+
+    fun rotated(bounds: OverlayVisibleBounds): OverlayVisibleBounds = if (this == LEFT)
+        OverlayVisibleBounds(1f - bounds.bottom, bounds.left, 1f - bounds.top, bounds.right)
+    else OverlayVisibleBounds(bounds.top, 1f - bounds.right, bounds.bottom, 1f - bounds.left)
+}
 
 internal data class OverlayVisibleBounds(
     val left: Float = 0f,
@@ -17,6 +29,52 @@ internal data class OverlayVisibleBounds(
 )
 
 internal data class OverlayFrame(val x: Int, val y: Int, val width: Int, val height: Int)
+
+internal class EdgeGesture(private val density: Float) {
+    private var horizontal = 0
+    private var vertical = 0
+
+    fun reset() {
+        horizontal = 0
+        vertical = 0
+    }
+
+    fun drag(area: OverlayArea, position: OverlayPlacement, dx: Int, dy: Int, bounds: OverlayVisibleBounds): OverlayPlacement {
+        if (position.locked) return position
+        val edge = position.edge
+        if (edge != null) {
+            vertical = 0
+            val inward = if (edge == OverlayEdge.LEFT) dx else -dx
+            horizontal = (horizontal + inward).coerceAtLeast(0)
+            if (horizontal < 12 * density) return area.drag(position, 0, dy, bounds)
+            reset()
+            return area.drag(position, dx, dy, bounds)
+        }
+        val next = area.drag(position, dx, dy, bounds)
+        val before = area.frame(position, bounds)
+        val after = area.frame(next, bounds)
+        horizontal = when (next.horizontal) {
+            0f -> horizontal.coerceAtMost(0) + dx - (after.x - before.x)
+            1f -> horizontal.coerceAtLeast(0) + dx - (after.x - before.x)
+            else -> 0
+        }
+        vertical = when {
+            next.vertical == 1f -> vertical.coerceAtLeast(0) + dy - (after.y - before.y)
+            dy <= 0 -> vertical.coerceAtMost(0) + dy
+            else -> 0
+        }
+        if (kotlin.math.abs(horizontal) < 48 * density) return next
+        val peek = if (horizontal < 0) OverlayEdge.LEFT else OverlayEdge.RIGHT
+        reset()
+        return next.copy(edge = peek)
+    }
+
+    fun pose(sitting: Boolean): String? = when {
+        !sitting && vertical >= 18 * density -> "sitting"
+        sitting && vertical <= -28 * density -> "standing"
+        else -> null
+    }
+}
 
 internal class OverlayArea(val width: Int, val height: Int, density: Float) {
     private val baseWidth = 184 * density
@@ -42,7 +100,13 @@ internal class OverlayArea(val width: Int, val height: Int, density: Float) {
         else ((l.minX + l.maxX) / 2f).roundToInt()
         val y = if (l.maxY >= l.minY) (l.minY + (l.maxY - l.minY) * position.vertical).roundToInt()
         else ((l.minY + l.maxY) / 2f).roundToInt()
-        return OverlayFrame(x, y, l.wide, l.tall)
+        val edge = position.edge ?: return OverlayFrame(x, y, l.wide, l.tall)
+        val rotated = edge.rotated(bounds)
+        val head = (rotated.right - rotated.left) * .25f
+        val edgeX = if (edge == OverlayEdge.LEFT) -l.tall * (rotated.right - head)
+            else width - l.tall * (rotated.left + head)
+        val edgeY = -rotated.top * l.wide + (height - (rotated.bottom - rotated.top) * l.wide) * position.vertical
+        return OverlayFrame(edgeX.roundToInt(), edgeY.roundToInt(), l.tall, l.wide)
     }
 
     private fun place(position: OverlayPlacement, left: Float, top: Float, bounds: OverlayVisibleBounds): OverlayPlacement {
@@ -57,7 +121,14 @@ internal class OverlayArea(val width: Int, val height: Int, density: Float) {
 
     fun drag(position: OverlayPlacement, dx: Int, dy: Int, bounds: OverlayVisibleBounds = OverlayVisibleBounds()): OverlayPlacement {
         if (position.locked) return position
-        val frame = frame(position, bounds)
+        if (position.edge != null) {
+            val inward = if (position.edge == OverlayEdge.LEFT) dx > 0 else dx < 0
+            val restored = position.copy(edge = null, horizontal = if (position.edge == OverlayEdge.LEFT) 0f else 1f)
+            if (inward) return drag(restored, dx, dy, bounds)
+            val span = (height - frame(position, bounds).height * (bounds.right - bounds.left)).coerceAtLeast(1f)
+            return position.copy(vertical = (position.vertical + dy / span).coerceIn(0f, 1f))
+        }
+        val frame = frame(position.copy(edge = null), bounds)
         return place(position, (frame.x + dx).toFloat(), (frame.y + dy).toFloat(), bounds)
     }
 
@@ -71,6 +142,7 @@ internal class OverlayArea(val width: Int, val height: Int, density: Float) {
         if (position.locked || !factor.isFinite() || factor <= 0f) return position
         val current = position.scale.coerceAtMost(maxScale)
         val scale = (current * factor).coerceIn(minOf(.6f, maxScale), maxScale)
+        if (position.edge != null) return position.copy(scale = scale)
         val frame = frame(position, bounds)
         val offset = 1f - scale / current
         return place(position.copy(scale = scale), frame.x + focusX * offset, frame.y + focusY * offset, bounds)

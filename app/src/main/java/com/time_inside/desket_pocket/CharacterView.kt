@@ -32,13 +32,17 @@ internal class SpritePlacement {
     var top = 0f
         private set
 
-    fun place(next: MotionFrame, width: Int, height: Int) {
+    fun place(next: MotionFrame, width: Int, height: Int, maxUnit: Float = Float.MAX_VALUE) {
         frame = next
-        val unit = min(width.toFloat() / next.scene.width, height.toFloat() / next.scene.height) * .96f
+        val unit = (min(width.toFloat() / next.scene.width, height.toFloat() / next.scene.height) * .96f).coerceAtMost(maxUnit)
         scaleX = unit * next.scaleX * if (next.mirror) -1f else 1f
         scaleY = unit * next.scaleY
         left = (width - next.scene.width * scaleX) / 2 + next.x * unit
         top = (height + next.scene.height * unit) / 2 - next.scene.height * scaleY + next.y * unit
+        if (unit == maxUnit && next.x == 0f && next.y == 0f) {
+            left = left.roundToInt().toFloat()
+            if (next.scaleY == 1f) top = top.roundToInt().toFloat()
+        }
     }
 
     fun hit(screenX: Float, screenY: Float, alpha: (String, Float, Float) -> Int): Pair<Float, Float>? {
@@ -74,6 +78,7 @@ internal class CharacterView(context: Context) : View(context) {
     private var images = emptyMap<String, ImageBitmap>()
     private var model: PocketViewModel? = null
     private var still: MotionFrame? = null
+    private var originalSize = false
     private var downX = 0f
     private var downY = 0f
     private enum class Gesture { Idle, Pressed, Dragging, Consumed }
@@ -82,6 +87,7 @@ internal class CharacterView(context: Context) : View(context) {
     var moveWindow: ((Int, Int) -> Unit)? = null
     var zoomWindow: ((Float, Float, Float) -> Unit)? = null
     var finishGesture: (() -> Unit)? = null
+    var peek: OverlayEdge? = null
     private val longPress = Runnable {
         if (gesture == Gesture.Pressed && isShown && performLongClick()) {
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -100,8 +106,9 @@ internal class CharacterView(context: Context) : View(context) {
         }
     }
 
-    fun bind(value: PocketViewModel, interactive: Boolean) {
+    fun bind(value: PocketViewModel, interactive: Boolean, limitScale: Boolean = false) {
         model = value
+        originalSize = limitScale
         still = null
         isClickable = interactive
         contentDescription = value.state?.name
@@ -123,8 +130,25 @@ internal class CharacterView(context: Context) : View(context) {
             if (isShown && (live.foreground || live.floating)) postInvalidateDelayed(32L)
         }
         val frame = still ?: live?.player?.sample(SystemClock.elapsedRealtime()) ?: return
-        sprite.place(frame, width, height)
         canvas.save()
+        val edge = peek
+        if (edge == null) {
+            val base = if (originalSize) frame.scene.layers.maxByOrNull { it.width * it.height } else null
+            val image = base?.let { images[it.asset] }
+            val maxUnit = if (base != null && image != null && base.width > 0 && base.height > 0) {
+                min(image.width / base.width, image.height / base.height)
+            } else Float.MAX_VALUE
+            sprite.place(frame, width, height, maxUnit)
+        } else {
+            sprite.place(frame, height, width)
+            if (edge == OverlayEdge.LEFT) {
+                canvas.translate(width.toFloat(), 0f)
+                canvas.rotate(90f)
+            } else {
+                canvas.translate(0f, height.toFloat())
+                canvas.rotate(-90f)
+            }
+        }
         canvas.translate(sprite.left, sprite.top)
         canvas.scale(sprite.scaleX, sprite.scaleY)
         canvas.clipRect(0f, 0f, frame.scene.width.toFloat(), frame.scene.height.toFloat())
@@ -141,10 +165,13 @@ internal class CharacterView(context: Context) : View(context) {
         canvas.restore()
     }
 
-    private fun hit(event: MotionEvent) = sprite.hit(event.x, event.y) { id, horizontal, vertical ->
-        val bitmap = images[id]?.asAndroidBitmap()
-        if (bitmap == null) 0 else bitmap.getPixel((horizontal * bitmap.width).toInt().coerceAtMost(bitmap.width - 1),
-            (vertical * bitmap.height).toInt().coerceAtMost(bitmap.height - 1)) ushr 24
+    private fun hit(event: MotionEvent): Pair<Float, Float>? {
+        val point = peek?.unrotate(event.x, event.y, width, height) ?: (event.x to event.y)
+        return sprite.hit(point.first, point.second) { id, horizontal, vertical ->
+            val bitmap = images[id]?.asAndroidBitmap()
+            if (bitmap == null) 0 else bitmap.getPixel((horizontal * bitmap.width).toInt().coerceAtMost(bitmap.width - 1),
+                (vertical * bitmap.height).toInt().coerceAtMost(bitmap.height - 1)) ushr 24
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

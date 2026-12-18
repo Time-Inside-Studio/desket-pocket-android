@@ -2,14 +2,13 @@ package com.time_inside.desket_pocket
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -17,12 +16,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -31,35 +31,26 @@ import org.json.JSONArray
 private val syncScopeLabels = linkedMapOf(
     "preferences" to "角色相处偏好",
     "worldbook" to "个人世界书",
-    "model" to "模型连接设置",
+    "messages" to "对话记录",
+    "model" to "模型设置",
     "characters" to "角色包",
     "collections" to "角色集合包",
-    "credentials" to "模型密钥（默认关闭）",
+    "credentials" to "模型密钥",
 )
+
+private val manualKinds = listOf("preferences", "worldbook", "model")
 
 @Composable
 internal fun PocketSyncPage(model: PocketViewModel) {
-    var invite by remember { mutableStateOf("") }
-    var manual by remember { mutableStateOf(false) }
-    var address by remember(model.syncPeer) { mutableStateOf(model.syncPeer) }
-    var kind by remember { mutableStateOf("model") }
-    var confirmPush by remember { mutableStateOf(false) }
-    var confirmForget by remember { mutableStateOf(false) }
-    var apiKey by remember { mutableStateOf("") }
-    var confirmCredentials by remember { mutableStateOf(false) }
-    val pins = remember { mutableStateMapOf<String, String>() }
-    val enabled = model.foreground && !model.busy
     val paired = model.syncPeer.isNotBlank()
-    val ready = enabled && paired && address.isNotBlank() && model.syncPreview.isBlank() && !model.syncPending
-    val kindLabel = when (kind) {
-        "preferences" -> "角色设置"
-        "worldbook" -> "个人世界书"
-        else -> "模型设置"
-    }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
-        result.contents?.let { scanned ->
-            if (model.command("sync.pair", json("invite" to scanned.trim()))) invite = ""
-        }
+    val enabled = model.foreground && !model.busy
+    val ready = enabled && !model.syncRunning && !model.syncPending && model.syncPreview.isEmpty()
+    var advanced by rememberSaveable(paired) { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var confirmForget by remember { mutableStateOf(false) }
+    val selected = syncScopeLabels.filterKeys { it in model.syncScopes }.values.joinToString("、")
+    fun options(scopes: Set<String>, automatic: Boolean) {
+        model.command("sync.options", json("scopes" to JSONArray(scopes.toList()), "automatic" to automatic))
     }
 
     DisposableEffect(model, model.foreground, paired) {
@@ -68,204 +59,186 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     }
 
     PageBody {
-        Section("连接电脑", "自动同步会接收单端变更，两端同时修改时可手动选择方向。") {
-            if (!paired) {
-                if (model.syncDiscovered.length() == 0) {
-                    Text("正在发现局域网内的 Desket 电脑…")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (index in 0 until model.syncDiscovered.length()) {
-                            val peer = model.syncDiscovered.optJSONObject(index) ?: continue
-                            val peerAddress = peer.optString("address")
-                            val fingerprint = peer.optString("fingerprint")
-                            if (peerAddress.isBlank() || fingerprint.isBlank()) continue
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(peerAddress, style = MaterialTheme.typography.titleSmall)
-                                Text("设备指纹：${fingerprint.take(10)} · 请与电脑端核对前 10 位", style = MaterialTheme.typography.bodySmall)
-                                EditorField("电脑临时码", pins[peerAddress].orEmpty(), { pins[peerAddress] = it.filter(Char::isDigit).take(8) }, 8,
-                                    secret = true, placeholder = "输入电脑显示的 8 位临时码")
-                                Button(
-                                    onClick = {
-                                        model.command("sync.pair", json("address" to peerAddress, "fingerprint" to fingerprint,
-                                            "pin" to pins[peerAddress].orEmpty()))
-                                    },
-                                    enabled = enabled && pins[peerAddress]?.length == 8,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.medium,
-                                ) { Text("核对指纹并配对") }
-                            }
-                        }
-                    }
+        if (paired) {
+            Section("已配对电脑", if (model.syncRunning) "正在同步…" else model.syncLast.ifEmpty { "等待第一次同步" }) {
+                Button(onClick = { model.command("sync.now") }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                    Text("立即同步")
                 }
+            }
+        } else PairComputer(model, enabled)
+
+        if (model.syncMessage.isNotEmpty()) Text(model.syncMessage, style = MaterialTheme.typography.bodyMedium)
+        if (model.syncPreview.isNotEmpty()) {
+            Section("使用电脑上的内容？", "确认后会替换手机上的这份内容。") {
+                Text(model.syncPreview)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("扫描电脑端配对二维码").setBeepEnabled(false)) },
-                        enabled = enabled,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("扫描配对二维码") }
-                    OutlinedButton(onClick = { model.discoverPeers(true) }, enabled = enabled, modifier = Modifier.weight(1f)) {
-                        Text("重新发现")
-                    }
-                }
-                TextButton(onClick = { manual = !manual }) { Text(if (manual) "收起手动配对" else "手动配对（备用）") }
-                if (manual) {
-                    EditorField("一次性邀请", invite, { invite = it }, 256, secret = true, placeholder = "粘贴电脑显示的完整邀请")
-                    Button(onClick = { if (model.command("sync.pair", json("invite" to invite.trim()))) invite = "" },
-                        enabled = enabled && invite.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("使用邀请配对") }
-                }
-            } else {
-                EditorField("电脑地址", address, { address = it }, 500, placeholder = "192.168.1.2:39761")
-                Text("局域网 IP 变化时可在这里修改地址。", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { confirmForget = true }, enabled = enabled) { Text("解除本机配对") }
-            }
-        }
-
-        Section("同步范围", "双方启用范围的交集会参与同步。") {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                syncScopeLabels.forEach { (scope, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = scope in model.syncScopes,
-                            enabled = enabled,
-                            onCheckedChange = { checked ->
-                                val scopes = model.syncScopes.toMutableSet().apply {
-                                    if (checked) add(scope) else remove(scope)
-                                }
-                                model.command("sync.options", json("scopes" to JSONArray(scopes.toList()), "automatic" to model.syncAutomatic))
-                            },
-                        )
-                        Text(label)
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = model.syncAutomatic,
-                        enabled = enabled,
-                        onCheckedChange = { automatic ->
-                            model.command("sync.options", json("scopes" to JSONArray(model.syncScopes.toList()), "automatic" to automatic))
-                        },
-                    )
-                    Text("后台自动同步")
-                }
-            }
-        }
-
-        if (model.syncMessage.isNotBlank()) {
-            Section("同步状态") { Text(model.syncMessage) }
-        }
-
-        if (paired && "credentials" in model.syncScopes) {
-            Section("模型密钥") {
-                val credentialsReady = model.modelSettings.optString("baseUrl").startsWith("https://")
-                if (credentialsReady) {
-                    Text("密钥连接地址：${model.modelSettings.optString("baseUrl")}。需与电脑端设置为相同 HTTPS 地址。", style = MaterialTheme.typography.bodySmall)
-                    EditorField("本次输入的新模型密钥", apiKey, { apiKey = it }, 2000, secret = true,
-                        placeholder = "仅提交本次输入的密钥")
-                    Button(onClick = { confirmCredentials = true }, enabled = ready && apiKey.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                        Text("保存到两端")
-                    }
-                } else Text("先在「链接与模型」配置两端共用的 HTTPS 地址。")
-            }
-        }
-
-        if (model.syncLast.isNotBlank()) {
-            Section("上次同步") { Text(model.syncLast) }
-        }
-
-        if (model.syncPreview.isNotBlank()) {
-            Section("接收预览", "确认后将替换手机上所选类别的数据。") {
-                Text(model.syncPreview, style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { model.command("sync.apply") }, enabled = enabled) { Text("确认接收") }
+                    Button(onClick = { model.command("sync.apply") }, enabled = enabled) { Text("确认替换") }
                     OutlinedButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("取消") }
                 }
             }
-        }
-
-        if (model.syncPending) {
-            Section("等待电脑确认", "请在电脑端确认接收，然后查询同步状态。") {
+        } else if (model.syncPending) {
+            Section("等待电脑确认", "请在电脑的「设备同步」中确认，再回来查看结果。") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { model.command("sync.status", json("address" to address.trim())) }, enabled = enabled) { Text("查询状态") }
-                    OutlinedButton(onClick = { model.command("sync.cancel", json("address" to address.trim())) }, enabled = enabled) { Text("撤回发送") }
+                    Button(onClick = { model.command("sync.status") }, enabled = enabled) { Text("查看结果") }
+                    OutlinedButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("撤回") }
+                }
+            }
+        } else if (paired && model.syncConflicts.isNotEmpty()) {
+            for (kind in model.syncConflicts) key(kind) {
+                Section("${syncScopeLabels[kind]} · 保留哪一份？", "两边都改过，已保留各自的内容。") {
+                    ChooseCopy(model, kind, ready)
                 }
             }
         }
 
-        if (paired) {
-            Section("选择同步内容", "接收会替换所选类别；个人世界书按整本替换。") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("model" to "模型设置", "preferences" to "角色设置", "worldbook" to "个人世界书").forEach { (value, label) ->
-                        if (kind == value) {
-                            FilledTonalButton(onClick = { kind = value }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(label) }
-                        } else {
-                            OutlinedButton(onClick = { kind = value }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(label) }
+        Section("同步设置") {
+            SwitchRow("自动同步", "两台设备都开启后，修改会自动同步到另一台。",
+                checked = model.syncAutomatic, enabled = enabled && !model.syncPending && model.syncPreview.isEmpty()) {
+                options(model.syncScopes, it)
+            }
+            Text(selected.ifBlank { "还没有选择同步内容" }, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { choosing = !choosing }) { Text(if (choosing) "收起同步内容" else "选择同步内容") }
+            if (choosing) {
+                Text("只同步手机和电脑都选中的内容。角色资料跟随手机当前陪伴的角色。", style = MaterialTheme.typography.bodySmall)
+                for ((kind, label) in syncScopeLabels) {
+                    val detail = when (kind) {
+                        "preferences" -> "称呼、关系、口头禅和备注"
+                        "messages" -> "合并当前角色的单人文字对话。手机每个会话保留最近 500 条，删除只影响本机。"
+                        "model" -> "用于聊天和整理记忆的服务与模型"
+                        "characters", "collections" -> "自动补齐缺少的包，可能消耗较多流量"
+                        "credentials" -> "在高级设置中输入新密钥，再到电脑确认。已有密钥只保存在原设备。"
+                        else -> "关键词和条目会一起同步"
+                    }
+                    SwitchRow(label, detail, checked = kind in model.syncScopes, enabled = ready) { checked ->
+                        val next = if (checked) model.syncScopes + kind else model.syncScopes - kind
+                        options(next, model.syncAutomatic)
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (advanced) "收起高级设置" else "高级设置")
+        }
+        if (advanced) {
+            if (paired) {
+                ConnectionSettings(model, ready)
+                if ("credentials" in model.syncScopes) ShareKey(model, ready)
+                if (model.syncConflicts.isEmpty() && model.syncPreview.isEmpty() && !model.syncPending) {
+                    val choices = manualKinds.filter { it in model.syncScopes }
+                    if (choices.isNotEmpty()) {
+                        var kind by remember(choices) { mutableStateOf(choices.first()) }
+                        Section("手动替换", "仅在需要指定保留哪一份时使用。") {
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (item in choices) {
+                                    FilterChip(selected = kind == item, onClick = { kind = item }, label = { Text(syncScopeLabels.getValue(item)) })
+                                }
+                            }
+                            ChooseCopy(model, kind, ready)
                         }
                     }
                 }
-                if (kind != "model") Text(model.currentCharacter?.let { "当前角色：${it.name} · ${it.version}" } ?: "请先在手机上启动目标角色")
-                Text(
-                    "同步同一 HTTPS Chat Completions 服务的地址、聊天模型、记忆模型和开关。密钥保留在各设备本机。角色设置和个人世界书要求两端安装相同 ID 与版本的角色，并在手机上启动。电脑接收前需先停止桌宠。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Button(
-                    onClick = { model.command("sync.pull", json("address" to address.trim(), "kind" to kind)) },
-                    enabled = ready && (kind == "model" || model.currentCharacter != null),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("从电脑拉取预览") }
-                OutlinedButton(
-                    onClick = { confirmPush = true },
-                    enabled = ready && (kind == "model" || model.currentCharacter != null),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("发送到电脑") }
-                OutlinedButton(
-                    onClick = { model.command("sync.now") },
-                    enabled = enabled && paired,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("立即同步所有资源与类别") }
+                TextButton(onClick = { confirmForget = true }, enabled = enabled) {
+                    Text("解除配对", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                var invite by remember { mutableStateOf("") }
+                Section("其他配对方式", "跨网络时，先在两台设备上连接 Tailscale，再从电脑的高级设置选择 Tailscale 地址并扫码。也可以粘贴电脑提供的邀请。") {
+                    EditorField("配对邀请", invite, { invite = it }, 256, secret = true)
+                    Button(onClick = { if (model.command("sync.pair", json("invite" to invite.trim()))) invite = "" },
+                        enabled = enabled && invite.isNotBlank()) { Text("使用邀请配对") }
+                }
             }
         }
     }
+    if (confirmForget) AlertDialog(
+        onDismissRequest = { confirmForget = false },
+        title = { Text("解除配对？") },
+        text = { Text("手机将停止同步并清除配对信息。请同时在电脑上解除配对，以后可以重新扫码连接。") },
+        confirmButton = { TextButton(onClick = { model.command("sync.forget"); confirmForget = false }, enabled = enabled) { Text("解除配对") } },
+        dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } },
+    )
+}
 
-    if (confirmCredentials) {
-        AlertDialog(
-            onDismissRequest = { confirmCredentials = false },
-            title = { Text("保存模型密钥到两端") },
-            text = { Text("电脑收到请求后，手机立即换用新密钥。电脑确认后再替换相同 HTTPS 地址的连接密钥。撤回请求只影响电脑。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (model.command("sync.credentials", json("apiKey" to apiKey))) apiKey = ""
-                    confirmCredentials = false
-                }, enabled = enabled && apiKey.isNotBlank()) { Text("确认保存") }
-            },
-            dismissButton = { TextButton(onClick = { confirmCredentials = false }) { Text("取消") } },
-        )
+@Composable
+private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { model.command("sync.pair", json("invite" to it.trim())) }
     }
-    if (confirmPush) {
-        AlertDialog(
-            onDismissRequest = { confirmPush = false },
-            title = { Text("发送$kindLabel") },
-            text = { Text("电脑确认接收后，将替换电脑上的$kindLabel。个人世界书按整本替换。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    model.command("sync.push", json("address" to address.trim(), "kind" to kind))
-                    confirmPush = false
-                }, enabled = ready) { Text("确认发送") }
-            },
-            dismissButton = { TextButton(onClick = { confirmPush = false }) { Text("取消") } },
-        )
+    Section("连接电脑", "让两台设备连上同一个 Wi-Fi。在电脑的「设置 → 设备同步」中开启同步，再扫描二维码。") {
+        Button(onClick = {
+            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("扫描电脑上的配对二维码").setBeepEnabled(false))
+        }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("扫码连接电脑") }
+        val peers = json("rows" to model.syncDiscovered).rows("rows").distinctBy { it.optString("fingerprint") }
+        if (peers.isEmpty()) Text("正在查找附近的电脑…", style = MaterialTheme.typography.bodySmall)
+        for (peer in peers) {
+            val fingerprint = peer.getString("fingerprint")
+            key(fingerprint) {
+                var pin by remember { mutableStateOf("") }
+                var expanded by remember { mutableStateOf(false) }
+                TextButton(onClick = { expanded = !expanded }) { Text("附近的电脑 · ${fingerprint.take(10)}") }
+                if (expanded) {
+                    Text("请先核对电脑上的识别码，再输入配对码。")
+                    EditorField("8 位配对码", pin, { pin = it.filter(Char::isDigit) }, 8, secret = true, keyboardType = KeyboardType.NumberPassword)
+                    Button(enabled = enabled && pin.length == 8, onClick = {
+                        model.command("sync.pair", json("address" to peer.getString("address"), "fingerprint" to fingerprint, "pin" to pin))
+                        pin = ""
+                    }) { Text("配对") }
+                }
+            }
+        }
     }
-    if (confirmForget) {
-        AlertDialog(
-            onDismissRequest = { confirmForget = false },
-            title = { Text("解除本机配对") },
-            text = { Text("解除手机上的配对信息。电脑端的配对需要单独解除。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    model.command("sync.forget")
-                    confirmForget = false
-                }, enabled = enabled) { Text("解除配对") }
-            },
-            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } },
-        )
+}
+
+@Composable
+private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
+    var address by remember(model.syncPeer) { mutableStateOf(model.syncPeer) }
+    val link = if (syncNetwork(model.syncPeer.substringBefore(':')) == SyncNetwork.TAILSCALE) "Tailscale" else "局域网"
+    Section("连接方式", "上次连接：$link。通常会自动选择可用地址，换网络后也可填写电脑显示的地址。") {
+        EditorField("电脑地址", address, { address = it }, 64, placeholder = "192.168.1.2:39761")
+        OutlinedButton(onClick = { model.command("sync.endpoint", json("address" to address.trim())) },
+            enabled = ready && address.isNotBlank()) { Text("验证并保存地址") }
     }
+}
+
+@Composable
+private fun ChooseCopy(model: PocketViewModel, kind: String, ready: Boolean) {
+    var confirm by remember(kind, model.currentCharacter) { mutableStateOf(false) }
+    val label = syncScopeLabels.getValue(kind)
+    val enabled = ready && (kind == "model" || model.currentCharacter != null)
+    if (kind != "model") Text(model.currentCharacter?.let { "当前角色：${it.name} · ${it.version}" } ?: "请先在手机上启动角色")
+    if (kind == "worldbook") Text("确认后会替换整本个人世界书。", style = MaterialTheme.typography.bodySmall)
+    fun execute(method: String) = model.command(method, json("address" to model.syncPeer, "kind" to kind))
+    Button(onClick = { execute("sync.pull") }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("先看看电脑上的内容") }
+    OutlinedButton(onClick = { confirm = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("保留手机上的内容") }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("使用手机上的$label？") },
+        text = { Text("电脑确认后，将用手机上的内容替换电脑上的$label。请先在电脑上保存并停止角色。") },
+        confirmButton = { TextButton(onClick = { execute("sync.push"); confirm = false }, enabled = enabled) { Text("发送到电脑") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun ShareKey(model: PocketViewModel, ready: Boolean) {
+    var apiKey by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf(false) }
+    val endpoint = model.modelSettings.optString("baseUrl")
+    Section("共享新模型密钥", "两台设备需使用同一个聊天服务。") {
+        if (endpoint.startsWith("https://")) {
+            Text(endpoint, style = MaterialTheme.typography.bodySmall)
+            EditorField("新密钥", apiKey, { apiKey = it }, 2000, secret = true)
+            Button(onClick = { confirm = true }, enabled = ready && apiKey.isNotBlank()) { Text("保存到两台设备") }
+        } else Text("请先在「链接与模型」设置聊天服务。")
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("使用新密钥？") },
+        text = { Text("手机发送后立即使用新密钥，电脑确认后才会替换。撤回只影响电脑。") },
+        confirmButton = { TextButton(onClick = {
+            if (model.command("sync.credentials", json("apiKey" to apiKey))) apiKey = ""
+            confirm = false
+        }, enabled = ready && apiKey.isNotBlank()) { Text("确认保存") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+    )
 }

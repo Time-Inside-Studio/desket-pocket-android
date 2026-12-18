@@ -177,7 +177,9 @@ private fun DeleteDialog(label: String, selected: String?, dismiss: () -> Unit, 
 internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelected: () -> Unit) {
     val enabled = model.foreground && !model.busy
     val active = pocket.details.optJSONObject("session")?.optString("id")
-    val rows = pocket.details.rows("sessions")
+    val rows = pocket.details.rows("sessions").sortedBy { it.optBoolean("archived") }
+    val zone = ZoneId.systemDefault()
+    val today = java.time.LocalDate.now(zone)
     var newTitle by rememberSaveable { mutableStateOf("") }
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
     var delete by rememberSaveable { mutableStateOf<String?>(null) }
@@ -221,9 +223,20 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
             }
         }
 
-        SectionLabel("全部会话（${rows.size}）")
+        var previousGroup = ""
         for (session in rows) {
             val id = session.getString("id")
+            val updated = Instant.ofEpochMilli(session.optLong("updatedAt", session.optLong("createdAt"))).atZone(zone)
+            val date = updated.toLocalDate()
+            val group = when {
+                session.optBoolean("archived") -> "已归档"
+                session.optBoolean("pinned") -> "置顶"
+                date == today -> "今天"
+                date == today.minusDays(1) -> "昨天"
+                else -> "更早"
+            }
+            if (previousGroup != group) SectionLabel(group)
+            previousGroup = group
             val isCurrent = id == active
             val isPinned = session.optBoolean("pinned")
             val isArchived = session.optBoolean("archived")
@@ -251,7 +264,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             StatusPill(
-                                text = "${session.optInt("messageCount")} 条消息",
+                                text = "${session.optInt("messageCount")} 条消息 · ${updated.format(DateTimeFormatter.ofPattern(if (date == today) "HH:mm" else "MM-dd"))}",
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

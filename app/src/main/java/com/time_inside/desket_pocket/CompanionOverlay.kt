@@ -55,8 +55,11 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     private lateinit var placement: OverlayPlacement
     private var root: CharacterView? = null
     private var panel: OverlayPanel? = null
+    private var showingReply = false
     private var hidePanel: Job? = null
     private var lockedHintShown = false
+    private lateinit var edgeGesture: EdgeGesture
+    private var poseRequested = false
     private val density get() = displayContext.resources.displayMetrics.density
     private fun dp(size: Int) = (size * density).roundToInt()
 
@@ -70,7 +73,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "close" || !Settings.canDrawOverlays(this) || model.state == null) {
+        if (intent?.action == "close" || !Settings.canDrawOverlays(this)) model.enableOverlay(false)
+        if (!model.overlayEnabled || model.state == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -85,6 +89,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             startForeground(1001, notification(false))
             attach()
         } catch (failure: RuntimeException) {
+            model.enableOverlay(false)
             model.overlayError("悬浮窗启动失败：${failure.localizedMessage}")
             stopSelf()
         }
@@ -145,6 +150,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
 
     private fun attach() {
         area = availableArea()
+        edgeGesture = EdgeGesture(density)
         val defaults = OverlayPlacement()
         placement = OverlayPlacement(preferences.getFloat("horizontal", defaults.horizontal),
             preferences.getFloat("vertical", defaults.vertical), preferences.getFloat("scale", defaults.scale),
@@ -153,7 +159,13 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         val window = CharacterView(displayContext).apply {
             bind(model, true)
             moveWindow = { dx, dy ->
-                if (!placement.locked) position(area.drag(placement, dx, dy, model.overlayVisibleBounds))
+                if (!placement.locked) {
+                    position(edgeGesture.drag(area, placement, dx, dy, model.overlayVisibleBounds))
+                    if (placement.edge == null && !poseRequested && model.state?.sleeping == false) {
+                        val sitting = model.state?.details?.optString("edgePose") == "sitting"
+                        edgeGesture.pose(sitting)?.let { poseRequested = model.edgePose(it) }
+                    }
+                }
                 else if (!lockedHintShown) {
                     lockedHintShown = true
                     bubble("已锁定位置和大小，长按打开菜单可解锁")
@@ -168,6 +180,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             }
             finishGesture = {
                 lockedHintShown = false
+                edgeGesture.reset()
+                poseRequested = false
                 savePlacement()
             }
             setOnLongClickListener { showMenu(); true }
@@ -222,6 +236,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         params.x = frame.x
         params.y = frame.y
         val window = root ?: return
+        window.peek = placement.edge
+        window.invalidate()
         try { windows.updateViewLayout(window, params) } catch (_: RuntimeException) { stopSelf() }
     }
 
@@ -235,6 +251,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     }
 
     private fun dismissPanel() {
+        showingReply = false
         hidePanel?.cancel()
         hidePanel = null
         val previous = panel ?: return
@@ -242,7 +259,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         if (previous.isAttachedToWindow) windows.removeViewImmediate(previous)
     }
 
-    private fun showPanel(width: Int, input: Boolean = false, content: @Composable () -> Unit) {
+    private fun showPanel(width: Int, input: Boolean = false, bubble: Boolean = false, content: @Composable () -> Unit) {
         dismissPanel()
         if (root?.isShown != true || model.foreground || model.overlayHidden) return
         val margin = dp(12)
@@ -252,6 +269,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         val flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
             if (input) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         var anchorAbove = input
+        var maxPanelHeight = (safeH - margin * 2).coerceAtLeast(1)
         val options = layout(flags, edgeToEdge = false).apply {
             this.width = minOf(dp(width), maxWidth)
             if (input) {
@@ -261,25 +279,30 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                 else softInputMode = softInputMode or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 y = dp(12)
             } else {
-                val bounds = model.overlayVisibleBounds
+                val bounds = placement.edge?.rotated(model.overlayVisibleBounds) ?: model.overlayVisibleBounds
                 val visCenterX = params.x + (params.width * (bounds.left + bounds.right) / 2f).roundToInt() - safeLeft
                 val visTop = (params.y + (params.height * bounds.top).roundToInt() - safeTop).coerceIn(0, safeH)
                 val visBottom = (params.y + (params.height * bounds.bottom).roundToInt() - safeTop).coerceIn(0, safeH)
-                val maxX = (safeW - this.width - margin).coerceAtLeast(margin)
-                x = (visCenterX - this.width / 2).coerceIn(margin, maxX)
+                val horizontalMargin = margin.coerceAtMost((safeW - this.width) / 2)
+                val maxX = safeW - this.width - horizontalMargin
+                x = (visCenterX - this.width / 2).coerceIn(horizontalMargin, maxX)
                 val spaceBelow = safeH - visBottom
                 val above = visTop >= spaceBelow
                 anchorAbove = above
+                if (bubble) maxPanelHeight = ((if (above) visTop else spaceBelow) - dp(16)).coerceAtLeast(dp(144)).coerceAtMost(minOf(maxPanelHeight, dp(268)))
                 gravity = Gravity.START or if (above) Gravity.BOTTOM else Gravity.TOP
                 val offset = if (above) safeH - visTop + dp(8) else visBottom + dp(8)
-                y = offset.coerceIn(dp(8), (safeH - dp(200)).coerceAtLeast(dp(8)))
+                val reserve = if (bubble) maxPanelHeight else dp(200)
+                y = offset.coerceIn(dp(8), (safeH - reserve - dp(8)).coerceAtLeast(dp(8)))
             }
         }
         val view = OverlayPanel(displayContext)
-        view.bind(this, { if (panel === view) dismissPanel() }, anchorAbove = anchorAbove, content = content)
+        view.bind(this, { if (panel === view) dismissPanel() }, anchorAbove = anchorAbove,
+            maxHeightDp = if (bubble) (maxPanelHeight / density).toInt().coerceAtLeast(1) else null, content = content)
         try {
             windows.addView(view, options)
             panel = view
+            showingReply = bubble
         } catch (failure: RuntimeException) {
             model.overlayError("悬浮菜单打开失败：${failure.localizedMessage}")
             stopSelf()
@@ -287,9 +310,9 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     }
 
     private fun bubble(message: String) {
-        if (panel != null && hidePanel == null) return
+        if (panel != null && !showingReply) return
         val name = model.state?.name.orEmpty()
-        showPanel(276) {
+        showPanel(if (message.length > 32) 316 else 252, bubble = true) {
             OverlayReply(
                 name = name,
                 message = message,
@@ -297,6 +320,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                 onDismiss = ::dismissPanel,
             )
         }
+        if (message.length > 100) return
         hidePanel = scope.launch {
             delay((2000L + message.length * 220L).coerceIn(4200L, 15000L))
             dismissPanel()
@@ -327,10 +351,14 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                 bubble(if (placement.locked) "位置和大小已锁定，长按可解锁" else "已解锁，可拖动或双指缩放")
             }
             Shortcut.Reset -> {
+                model.edgePose(null)
                 position(OverlayPlacement())
                 savePlacement()
             }
-            Shortcut.Close -> stopSelf()
+            Shortcut.Close -> {
+                model.enableOverlay(false)
+                stopSelf()
+            }
         }
     }
 
@@ -339,11 +367,13 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         if (root != null) {
             dismissPanel()
             area = availableArea()
+            edgeGesture = EdgeGesture(density)
             position(placement)
         }
     }
 
     override fun onDestroy() {
+        model.edgePose(null)
         scope.cancel()
         dismissPanel()
         root?.let { if (it.isAttachedToWindow) windows.removeViewImmediate(it) }

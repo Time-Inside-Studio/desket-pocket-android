@@ -26,10 +26,12 @@ private const val maxPackage = 512L * 1024 * 1024
 private const val maxFile = 64L * 1024 * 1024
 
 internal data class CharacterEntry(val key: String, val id: String, val name: String, val version: String)
+internal data class CollectionEntry(val name: String, val version: String, val members: List<String>)
 internal data class PackagePreview(val entry: CharacterEntry, val stage: File, val publisher: String, val files: Int, val signed: Boolean)
 internal data class ArchiveDocument(val id: String, val title: String, val relative: String, val path: String)
 internal data class CharacterAssets(
     val entry: CharacterEntry, val revision: String, val pack: JSONObject, val documents: List<ArchiveDocument>,
+    val voice: File?,
     val readDocument: (ArchiveDocument) -> String, val texture: (String, Long) -> ImageBitmap?,
 )
 
@@ -51,6 +53,8 @@ internal class CharacterLibrary(private val context: Context) {
 }
 
 internal class CharacterPackages(private val root: File) {
+    private companion object { val installLock = Any() }
+
     init { root.mkdirs() }
 
     fun entries(): List<CharacterEntry> = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) }
@@ -61,6 +65,16 @@ internal class CharacterPackages(private val root: File) {
             entry(folder.name, outer).copy(id = data.getString("characterId"), name = data.getString("name"), version = data.getString("packageVersion"))
         }.getOrNull() }
         .sortedWith(compareBy(CharacterEntry::name, CharacterEntry::version))
+
+    fun collections(): List<CollectionEntry> = root.listFiles().orEmpty().mapNotNull { folder ->
+        if (!folder.isDirectory || !folder.name.matches(Regex("[a-f0-9]{64}"))) return@mapNotNull null
+        runCatching {
+            val outer = descriptor(folder)
+            if (outer.optString("packageType") != "collection") return@mapNotNull null
+            val data = JSONObject(File(folder, relativePath(outer.getString("contentManifest"))).readText(Charsets.UTF_8))
+            CollectionEntry(data.getString("name"), outer.getString("version"), data.rows("members").map { it.getString("characterId") })
+        }.getOrNull()
+    }.sortedBy { it.name }
 
     fun load(key: String): CharacterAssets {
         require(key.matches(Regex("[a-f0-9]{64}")))
@@ -163,8 +177,7 @@ internal class CharacterPackages(private val root: File) {
                 for (name in entrypoints.keys()) {
                     check(name in setOf("relations", "worldbook", "timeline", "theme", "ui", "scenes", "archive"))
                     val filename = relativePath(entrypoints.getString(name))
-                    val base = target.substringBeforeLast('/', "")
-                    check("$base/$filename" in indexed) { "集合资料缺失" }
+                    check(filename in indexed) { "集合资料缺失" }
                 }
                 return PackagePreview(character, stage, manifest.getString("publisherId"), files.length(), "signature.json" in paths)
             }
@@ -187,16 +200,21 @@ internal class CharacterPackages(private val root: File) {
         }
     }
 
-    fun install(preview: PackagePreview): CharacterEntry {
+    fun install(preview: PackagePreview): CharacterEntry = synchronized(installLock) {
         val incoming = descriptor(preview.stage)
-        val same = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) }.any { folder ->
-            runCatching { val existing = descriptor(folder); existing.getString("packageType") == incoming.getString("packageType") &&
-                existing.getString("packageId") == incoming.getString("packageId") && existing.getString("version") == incoming.getString("version") }.getOrDefault(false)
+        for (folder in root.listFiles().orEmpty()) {
+            if (!folder.isDirectory || !folder.name.matches(Regex("[a-f0-9]{64}"))) continue
+            val existing = runCatching { descriptor(folder) }.getOrNull() ?: continue
+            if (existing.optString("packageType") != incoming.getString("packageType") ||
+                existing.optString("packageId") != incoming.getString("packageId") ||
+                existing.optString("version") != incoming.getString("version")) continue
+            check(folder.name == preview.entry.key) { "同版本已安装且内容有差异，请核对资源版本" }
+            discard(preview)
+            return@synchronized preview.entry
         }
         val target = File(root, preview.entry.key)
-        if (same || target.isDirectory) discard(preview)
-        else check(preview.stage.renameTo(target)) { "角色包安装失败" }
-        return preview.entry
+        check(preview.stage.renameTo(target)) { "角色包安装失败" }
+        preview.entry
     }
 
     fun discard(preview: PackagePreview) { preview.stage.deleteRecursively() }
@@ -241,7 +259,10 @@ internal class CharacterPackages(private val root: File) {
         }
         check(archive.size <= 500 && archive.map { it.id }.distinct().size == archive.size) { "档案文档索引超限或 ID 重复" }
         documents.remove("archive")
-        return CharacterAssets(entry.copy(id = id, name = manifest.getString("name"), version = version), revision, documents, archive,
+        val voice = manifest.optJSONObject("presentation")?.optString("voice")?.takeIf { it.isNotBlank() }?.let {
+            File(root, "$revision/payload/${scoped(it)}")
+        }
+        return CharacterAssets(entry.copy(id = id, name = manifest.getString("name"), version = version), revision, documents, archive, voice,
             { item -> file(item.path).also { check(it.size <= 1024 * 1024) { "档案文档超过 1 MiB" } }.toString(Charsets.UTF_8) }) { id, pixels ->
             assets.optJSONObject(id)?.let { bitmap(scoped(it.getString("file")), pixels) }
         }

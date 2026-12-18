@@ -11,24 +11,29 @@ import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
 import org.json.JSONObject
 
 internal class PocketPeer private constructor(val address: String, val fingerprint: String, private val bearer: String,
-                                              private val loopback: Boolean = false, private val shortCode: Boolean = false) {
+                                              private val loopback: Boolean = false, private val shortCode: Boolean = false,
+                                              private val tailnet: TailnetRoute? = null) {
     private val host = address.substringBefore(':')
+    private val network = syncNetwork(host)
     private val pin: ByteArray
 
     init {
-        val octets = host.split('.').map { part -> part.toIntOrNull()?.takeIf { it in 0..255 && it.toString() == part } }
         require(loopback && host == "127.0.0.1" && address.matches(Regex("127\\.0\\.0\\.1:[0-9]{1,5}")) ||
-            address == "$host:39761" && octets.size == 4 && null !in octets && (octets[0] == 10 ||
-            octets[0] == 192 && octets[1] == 168 || octets[0] == 172 && octets[1]!! in 16..31)) { "请填写电脑端显示的局域网 IPv4 地址和端口" }
+            address == "$host:$servicePort" && network != null) { "请填写电脑端显示的局域网或 Tailscale IPv4 地址和端口" }
+        require(!shortCode || network == SyncNetwork.LAN) { "Tailscale 配对请使用二维码或完整邀请" }
         val encoded = Regex("[A-Za-z0-9_-]{43}")
         require(encoded.matches(fingerprint) && (if (shortCode) Regex("[0-9]{8}").matches(bearer) else encoded.matches(bearer))) { "配对邀请格式无效" }
         pin = Base64.getUrlDecoder().decode(fingerprint)
     }
 
-    fun at(endpoint: String) = PocketPeer(endpoint, fingerprint, bearer)
+    fun at(endpoint: String, route: TailnetRoute?) = PocketPeer(endpoint, fingerprint, bearer, tailnet = route)
     fun credentials() = "$fingerprint.$bearer"
 
     private fun matches(certificate: X509Certificate): Boolean = MessageDigest.isEqual(pin,
@@ -49,15 +54,34 @@ internal class PocketPeer private constructor(val address: String, val fingerpri
         SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
     }
 
-    fun pair(): PocketPeer {
-        val response = request(if (shortCode) "pin" else "pair", JSONObject())
-        return PocketPeer(address, fingerprint, response.getString("token"), loopback)
+    fun pair(route: TailnetRoute? = null): PocketPeer {
+        val invitation = if (network == SyncNetwork.TAILSCALE) at(address, route) else this
+        val response = invitation.request(if (shortCode) "pin" else "pair", JSONObject())
+        return PocketPeer(address, fingerprint, response.getString("token"), loopback, tailnet = route)
     }
 
-    fun request(route: String, body: JSONObject): JSONObject {
+    suspend fun waitForChange(cursor: String): Boolean = withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { continuation ->
+            continuation.resumeWith(runCatching {
+                val response = request("changes", json("cursor" to cursor)) { connection ->
+                    continuation.invokeOnCancellation {
+                        Dispatchers.IO.dispatch(EmptyCoroutineContext) { connection.disconnect() }
+                    }
+                    check(continuation.isActive)
+                }
+                response.getString("cursor") != cursor
+            })
+        }
+    }
+
+    fun request(route: String, body: JSONObject, onOpen: ((HttpsURLConnection) -> Unit)? = null): JSONObject {
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= maxBytes) { "同步数据超过大小限制" }
-        val connection = URI("https://$address/desket/v1/$route").toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
+        val url = URI("https://$address/desket/v1/$route").toURL()
+        val connection = (if (network == SyncNetwork.TAILSCALE) {
+            val vpn = checkNotNull(tailnet) { "请先连接 Tailscale，并允许 Desket Pocket 使用该 VPN" }
+            vpn.network.openConnection(url, Proxy.NO_PROXY)
+        } else url.openConnection(Proxy.NO_PROXY)) as HttpsURLConnection
         try {
             connection.sslSocketFactory = tls
             connection.setHostnameVerifier { name, session ->
@@ -65,13 +89,15 @@ internal class PocketPeer private constructor(val address: String, val fingerpri
             }
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            connection.connectTimeout = if (route == "hello") 2000 else 5000
-            connection.readTimeout = when (route) { "resources" -> 120000; "hello" -> 2000; else -> 8000 }
+            val helloTimeout = if (network == SyncNetwork.TAILSCALE) 5000 else 2000
+            connection.connectTimeout = if (route == "hello") helloTimeout else 5000
+            connection.readTimeout = when (route) { "resources" -> 120000; "changes" -> 105000; "hello" -> helloTimeout; else -> 8000 }
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("Authorization", "Bearer $bearer")
+            onOpen?.invoke(connection)
             connection.outputStream.use { it.write(bytes) }
             val code = connection.responseCode
             if (code == 403) error("邀请已失效或设备已解除配对，请核对电脑上的同步状态")
@@ -122,12 +148,16 @@ internal class PeerStore(context: Context) {
     }
 
     fun route(peer: PocketPeer, endpoints: List<String>, local: List<String>) {
-        settings.edit().putString("address", peer.address).putStringSet("endpoints", endpoints.take(16).toSet())
+        val candidates = cachedRoutes(peer.address, endpoints, this.endpoints)
+        settings.edit().putString("address", peer.address).putStringSet("endpoints", candidates)
             .putStringSet("local", local.toSet()).apply()
     }
 
     fun baseline(key: String): String? = settings.getString("base.$key", null)
-    fun remember(key: String, hash: String) = settings.edit().putString("base.$key", hash).apply()
+    fun revision(key: String, localHash: String): String? =
+        if (baseline(key) == localHash) settings.getString("revision.$key", null) else null
+    fun remember(key: String, hash: String, revision: String? = null) = settings.edit()
+        .putString("base.$key", hash).putString("revision.$key", revision).apply()
     fun report(text: String) = settings.edit().putString("last", text).apply()
 
     fun load(): PocketPeer {

@@ -4,7 +4,10 @@ import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.edit
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -24,6 +27,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal data class ChatLine(val id: String, val fromUser: Boolean, val text: String)
+
+internal data class ChatDraft(val dialogue: String = "", val action: String = "") {
+    val empty get() = dialogue.isBlank() && action.isBlank()
+    val preview get() = if (action.isBlank()) dialogue.trim() else listOfNotNull("【实际行动】\n${action.trim()}",
+        dialogue.trim().takeIf { it.isNotEmpty() }?.let { "【对话】\n$it" }).joinToString("\n\n")
+}
 
 internal data class PocketState(
     val name: String = "",
@@ -58,11 +67,52 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     var wardrobeRequested by mutableStateOf(false)
     private val active get() = foreground || (floating && !overlayHidden)
     private val appearance = application.getSharedPreferences("pocket-display", Application.MODE_PRIVATE)
+    var overlayEnabled by mutableStateOf(appearance.getBoolean("overlayEnabled", false))
+        private set
+    var drawerOpacity by mutableIntStateOf(appearance.getInt("drawerOpacity", 72))
+        private set
+    var limitArtworkScale by mutableStateOf(appearance.getBoolean("limitArtworkScale", false))
+        private set
+
+    fun enableOverlay(enabled: Boolean) {
+        overlayEnabled = enabled
+        appearance.edit { putBoolean("overlayEnabled", enabled) }
+    }
+
+    fun setChatOpacity(percent: Int) {
+        drawerOpacity = percent.coerceIn(0, 100)
+        appearance.edit { putInt("drawerOpacity", drawerOpacity) }
+    }
+
+    fun useOriginalSize(enabled: Boolean) {
+        limitArtworkScale = enabled
+        appearance.edit { putBoolean("limitArtworkScale", enabled) }
+    }
+    private val voice = PocketVoice(viewModelScope)
+    var voiceEnabled by mutableStateOf(appearance.getBoolean("voiceSound", true))
+        private set
+    var voiceVolume by mutableStateOf(appearance.getInt("voiceVolume", 45))
+        private set
+    fun voiceSettings(enabled: Boolean, volume: Int) {
+        voiceEnabled = enabled
+        voiceVolume = volume.coerceIn(0, 100)
+        appearance.edit().putBoolean("voiceSound", enabled).putInt("voiceVolume", voiceVolume).apply()
+        if (enabled && active && voiceVolume > 0) voice.prepare(character?.voice) else voice.release()
+    }
     var showMeters by mutableStateOf(appearance.getBoolean("showMeters", false))
         private set
     var busy by mutableStateOf(false)
         private set
+    private val drafts = mutableStateMapOf<String, ChatDraft>()
+    private val chatKey get() = "${currentCharacter?.id}:${state?.details?.optJSONObject("session")?.optString("id")}"
+    var draft: ChatDraft
+        get() = drafts[chatKey] ?: ChatDraft()
+        set(value) { if (value == ChatDraft()) drafts.remove(chatKey) else drafts[chatKey] = value }
+    var pendingChat by mutableStateOf<ChatDraft?>(null)
+        private set
     var libraryEntries by mutableStateOf(emptyList<CharacterEntry>())
+        private set
+    var collections by mutableStateOf(emptyList<CollectionEntry>())
         private set
     var currentCharacter by mutableStateOf<CharacterEntry?>(null)
         private set
@@ -96,9 +146,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val syncScopes get() = sync.scopes
     val syncAutomatic get() = sync.automatic
     val syncLast get() = sync.last
+    val syncConflicts get() = sync.conflicts
+    var syncRunning by mutableStateOf(false)
+        private set
     val syncDiscovered get() = sync.discovered
     private var discovery: Job? = null
     private var syncing: Job? = null
+    private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }) { backgroundSync() }
 
     fun discoverPeers(enabled: Boolean) {
         discovery?.cancel()
@@ -116,15 +170,21 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     fun backgroundSync(manual: Boolean = false): Job {
         syncing?.takeIf { it.isActive }?.let { return it }
+        syncSchedule.pause()
         return viewModelScope.launch {
+            syncRunning = true
             try {
                 queued("sync.ready")
                 sync.reconcile(currentCharacter, manual,
                     read = { queued("sync.snapshot", json("scope" to it)) },
                     apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
                     refresh = { queued("sync.library") })
+                syncSchedule.completed(true)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { sync.report("暂时无法连接电脑，将在下一轮重试") }
+            catch (_: Exception) {
+                sync.report(if (sync.automatic) "暂时联系不上电脑，稍后会自动重试" else "暂时联系不上电脑，请检查电脑是否开启同步")
+                syncSchedule.completed(false)
+            } finally { syncRunning = false }
         }.also { syncing = it }
     }
     var modelSettings by mutableStateOf(connection.view())
@@ -148,10 +208,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                     val timeout = when (command.method) {
                         "runtime.start", "character.select", "character.inspect", "package.preview" -> 120_000L
-                        "chat.send", "model.list", "model.test", "memory.extract" -> 60_000L
+                        "chat.send", "model.list", "model.test", "memory.extract", "memory.remember" -> 60_000L
                         else -> 30_000L
                     }
                     withTimeout(timeout) { execute(command) }
+                    if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active)
+                    else if (command.interactive && (command.method != "chat.send" || "messages" in sync.scopes)) {
+                        syncDelay(command.method)?.let(syncSchedule::schedule)
+                    }
                 } catch (rejected: CommandRejected) {
                     error = rejected.message.orEmpty()
                 } catch (timeout: TimeoutCancellationException) {
@@ -161,6 +225,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 } catch (failure: Exception) {
                     failed(command.method, failure.localizedMessage ?: "操作暂时无法完成。")
                 } finally {
+                    if (command.method == "chat.send") {
+                        val sent = pendingChat
+                        val key = command.params.getString("draftKey")
+                        if (sent != null && drafts[key]?.empty != false) drafts[key] = sent
+                        pendingChat = null
+                    }
                     opening = null
                     if (command.interactive) busy = false
                 }
@@ -197,9 +267,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (foreground == visible) return
         foreground = visible
         if (!floating || overlayHidden) syncActivity()
+        else if (visible) syncSchedule.schedule(0L)
     }
 
     private fun syncActivity() {
+        syncSchedule.activity(active)
+        if (active && voiceEnabled) voice.prepare(character?.voice) else voice.stop()
         player.activity(active && engine != null, SystemClock.elapsedRealtime())
         queue.trySend(Command("runtime.activity", json("active" to active)))
         refresh?.cancel()
@@ -207,7 +280,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             while (true) {
                 delay(60_000)
                 if (engine != null && !busy) queue.trySend(Command("role.refresh", JSONObject()))
-                if (sync.address.isNotEmpty() && sync.automatic && !busy) backgroundSync()
             }
         }
     }
@@ -216,7 +288,19 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     fun touch(x: Float, y: Float) = interactive("role.touch", json("x" to x.toDouble(), "y" to y.toDouble()))
 
-    fun send(text: String) = interactive("chat.send", json("text" to text.trim()))
+    fun edgePose(pose: String?): Boolean = engine != null && queue.trySend(Command("overlay.edge", json("pose" to pose))).isSuccess
+
+    fun send(outgoing: ChatDraft = draft, fromOverlay: Boolean = false): Boolean {
+        if (outgoing.empty || busy || pendingChat != null) return false
+        if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）。"; return false }
+        val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to chatKey)
+        pendingChat = outgoing
+        if (!fromOverlay) draft = ChatDraft()
+        if (interactive("chat.send", params)) return true
+        pendingChat = null
+        if (!fromOverlay) draft = outgoing
+        return false
+    }
     fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params, requireForeground = method != "sync.pair")
 
     fun selectCharacter(key: String) = command("character.select", json("key" to key))
@@ -273,12 +357,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun releaseCharacter() {
+        voice.release()
         engine?.close()
         engine = null
         sandbox.close()
         state = null
         character = null
         currentCharacter = null
+        sync.characterChanged(null)
         textures = emptyMap()
         textureBudgets = emptyMap()
         overlayVisibleBounds = OverlayVisibleBounds()
@@ -309,36 +395,44 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "sync.snapshot" -> return readSync(command.params.getJSONObject("scope"))
             "sync.receive" -> {
                 val scope = command.params.getJSONObject("scope")
-                check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
+                if (scope.getString("kind") != "messages") {
+                    check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
+                }
                 writeSync(scope, command.params.getJSONObject("value"))
             }
-            "sync.library" -> {
-                libraryEntries = withContext(Dispatchers.IO) { packages.entries() }
-                refreshAvatars(libraryEntries)
-            }
+            "sync.library" -> refreshLibrary()
         }
         return JSONObject()
+    }
+
+    private suspend fun refreshLibrary() {
+        val (entries, groups) = withContext(Dispatchers.IO) { packages.entries() to packages.collections() }
+        libraryEntries = entries
+        collections = groups
+        refreshAvatars(entries)
     }
 
     private suspend fun execute(command: Command) {
         val bridge = engine
         if (command.method.startsWith("sync.")) {
             if (command.method == "sync.now") { backgroundSync(manual = true); return }
+            syncSchedule.pause()
             syncing?.cancelAndJoin()
-            sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
-            if (command.method in setOf("sync.pair", "sync.options", "sync.forget")) {
-                val enabled = sync.automatic && sync.address.isNotEmpty()
-                PocketSyncWorker.schedule(getApplication(), enabled)
-                if (enabled) backgroundSync()
+            try {
+                sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
+                if (command.method in setOf("sync.pair", "sync.options", "sync.forget")) {
+                    PocketSyncWorker.schedule(getApplication(), sync.automatic && sync.address.isNotEmpty())
+                }
+            } finally {
+                syncSchedule.activity(active)
             }
             return
         }
         when (command.method) {
             "runtime.start" -> {
-                val (entries, key) = withContext(Dispatchers.IO) { packages.entries() to library.selected() }
-                libraryEntries = entries
-                refreshAvatars(entries)
-                if (entries.any { it.key == key }) changeCharacter(checkNotNull(key))
+                refreshLibrary()
+                val key = withContext(Dispatchers.IO) { library.selected() }
+                if (libraryEntries.any { it.key == key }) changeCharacter(checkNotNull(key))
                 else CompanionWidget.clear(getApplication())
             }
             "character.select" -> changeCharacter(command.params.getString("key"))
@@ -389,8 +483,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "package.install" -> {
                 val preview = packagePreview ?: return
                 val entry = withContext(Dispatchers.IO) { packages.install(preview) }
-                libraryEntries = withContext(Dispatchers.IO) { packages.entries() }
-                refreshAvatars(libraryEntries)
+                refreshLibrary()
                 packagePreview = null
                 installed = entry
             }
@@ -418,6 +511,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 archiveDocument = document.title to withContext(Dispatchers.IO) { current.readDocument(document) }
             }
             else -> {
+                val previousMessage = state?.messages?.lastOrNull()?.id
                 val result = bridge?.call(command.method, command.params) ?: return
                 loadTextures(result)
                 if (!accept(result)) {
@@ -432,8 +526,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         overlayVisibleBounds = withContext(Dispatchers.IO) { computeVisibleBounds(frame, bitmaps) }
                     }
                 }
-                if (command.method == "chat.send" && active && state?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
-                    queue.trySend(Command("memory.extract", JSONObject()))
+                if (command.method == "session.delete") drafts.remove("${currentCharacter?.id}:${command.params.optString("id")}")
+                if (command.method == "chat.send" && state?.messages?.lastOrNull()?.id != previousMessage) {
+                    pendingChat = null
+                    if (active && state?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
+                        queue.trySend(Command("memory.extract", JSONObject()))
+                    }
                 }
                 if (!active) player.activity(false, SystemClock.elapsedRealtime())
             }
@@ -470,7 +568,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             overlayVisibleBounds = nextBounds
             state = nextState
             character = next
+            voice.prepare(next.voice.takeIf { active && voiceEnabled })
             currentCharacter = next.entry
+            sync.characterChanged(next.entry)
             clearInspection()
             engine = bridge
         } catch (failure: Exception) {
@@ -608,6 +708,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         result.view?.let { view ->
             if (view.optString("notice").isNotBlank()) notice = view.optString("notice")
             val next = decodeState(view)
+            val reply = view.optString("replyId")
+            if (reply.isNotBlank() && reply != state?.details?.optString("replyId") && voiceEnabled && active) {
+                val animation = result.presentation.lastOrNull()?.optJSONObject("payload")?.optJSONObject("nativeAnimation")
+                voice.play(next.status, animation?.optJSONObject("expression"), voiceVolume)
+            }
             state = next
             publishSystemState(next)
         }
@@ -639,6 +744,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     override fun onCleared() {
+        syncSchedule.activity(false)
+        voice.release()
         sync.watch(false)
         queue.close()
         engine?.close()

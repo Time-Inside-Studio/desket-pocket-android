@@ -47,6 +47,45 @@ test('embedded core matches the pinned bundle digest', () => {
   expect(sha('desket-core.js')).toBe(vendor.coreSha256);
 });
 
+test('overlay pose is temporary, survives refresh and respects available artwork', async () => {
+  const variant = structuredClone(pack);
+  variant.appearanceRules.poseNames.sitting = '坐下';
+  variant.appearance.composition.poses.sitting = structuredClone(variant.appearance.composition.poses.standing);
+  const call = boot();
+  await call('runtime.start', { pack: variant, instanceId: 'edge', assetRevision: 'edge-pack' });
+  const seated = await call('overlay.edge', { pose: 'sitting' });
+  expect(seated.view.edgePose).toBe('sitting');
+  expect(seated.events[0].payload.pose).toBe('sitting');
+  const refreshed = await call('role.refresh');
+  expect(refreshed.view.edgePose).toBe('sitting');
+  expect(refreshed.save.state.settings.pose).toBe('standing');
+  expect((await call('overlay.edge', { pose: null })).events[0].payload.pose).toBe('standing');
+  const original = boot();
+  await original('runtime.start', { pack, instanceId: 'edge-static', assetRevision: 'edge-pack' });
+  expect((await original('overlay.edge', { pose: 'sitting' })).events).toBeEmpty();
+});
+
+test('action input, paged history and explicit memory extraction use the current session', async () => {
+  const call = boot();
+  await call('runtime.start', { pack, instanceId: 'chat', assetRevision: 'chat-pack' });
+  const first = await call('chat.send', { text: '你好', action: '递上一杯茶' });
+  const [user, assistant] = first.view.messages;
+  expect(user).toMatchObject({ text: '【实际行动】\n递上一杯茶\n\n【对话】\n你好', role: 'user' });
+  for (let index = 0; index < 12; index++) await call('chat.send', { text: String(index) });
+  expect((await call('session.history', { offset: 24 })).view.historyPage).toHaveLength(2);
+  expect((await call('role.refresh')).view.historyOffset).toBe(24);
+  const sessionId = first.view.session.id;
+  await call('model.settings', { enabled: false, memoryModel: 'summary' });
+  await expect(call('memory.remember', { sessionId, sourceId: assistant.id })).rejects.toThrow('自己的消息');
+  const remembered = await call('memory.remember', { sessionId, sourceId: user.id }, body => {
+    expect(body.model).toBe('summary');
+    const content = JSON.stringify({ memories: [{ sourceId: user.id, quote: '递上一杯茶', text: '用户递了一杯茶', importance: 3 }] });
+    return { choices: [{ message: { content }, finish_reason: 'stop' }] };
+  });
+  expect(remembered.view.memories[0]).toMatchObject({ text: '用户递了一杯茶', pinned: true });
+  expect((await call('chat.send', { text: '谢谢' })).view.historyOffset).toBe(0);
+});
+
 test('desktop sections use Core drafts, session rules, memory, events and worldbook validation', async () => {
   const call = boot();
   await call('runtime.start', { pack, instanceId: 'android-sections', assetRevision: 'public-package-sha256' });
@@ -123,6 +162,33 @@ test('Android host restores care and whole turns and drives an ordered native sc
   expect(restored.view.messages).toEqual(chat.view.messages);
   expect(restored.view.hunger).toBeCloseTo(close.save.state.hunger, 3);
   expect(restored.events[0]).toMatchObject({ seq: 1, generation: 'android-restored', kind: 'describe' });
+});
+
+test('message sync merges offline turns without re-playing them or switching sessions', async () => {
+  const call = boot();
+  const params = { pack, instanceId: 'offline', assetRevision: 'peer' };
+  await call('runtime.start', params);
+  const local = await call('chat.send', { text: '手机消息' });
+  const scope = { kind: 'messages', characterId: pack.manifest.characterId, version: pack.manifest.packageVersion, sessionId: 'default' };
+  const snapshot = (await call('sync.read', { scope })).view.value;
+  expect(Object.keys(snapshot.rows[0]).sort()).toEqual(['id', 'role', 'text', 'time']);
+  const rows = [{ id: 'first', role: 'user', text: '电脑消息', time: 1 }, { id: 'second', role: 'assistant', text: '收到', time: 2 }];
+  const value = { expected: snapshot.revision, info: snapshot.info, ids: ['first', 'second', ...snapshot.rows.map(row => row.id)], rows };
+  const merged = await call('sync.apply', { scope, value });
+  expect(merged.events).toBeEmpty();
+  expect(merged.view.messages.slice(2)).toEqual(local.view.messages);
+  expect(merged.view.session.messageCount).toBe(4);
+  expect(merged.save.state.history.map(row => row.content)).toEqual(merged.view.messages.map(row => row.text));
+  await expect(call('sync.apply', { scope, value })).rejects.toThrow('刚刚更新');
+  const other = { ...scope, sessionId: 'other' };
+  const imported = await call('sync.apply', { scope: other, value: { expected: '', info: { ...snapshot.info, id: 'other', title: '独立会话' }, ids: ['first', 'second'], rows } });
+  expect(imported.view.session.id).toBe('default');
+  const reopened = boot();
+  await reopened('runtime.start', { ...params, saved: imported.save });
+  const selected = await reopened('session.select', { id: 'other' });
+  expect(selected.view.session.title).toBe('独立会话');
+  expect(selected.view.messages.map(row => row.text)).toEqual(['电脑消息', '收到']);
+  await expect(reopened('sync.read', { scope: { ...scope, characterId: 'wrong.role' } })).rejects.toThrow();
 });
 
 test('sync exchanges full personal data only for the selected role and retains conversations', async () => {

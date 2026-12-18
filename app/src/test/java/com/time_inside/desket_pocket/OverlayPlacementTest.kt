@@ -8,6 +8,33 @@ class OverlayPlacementTest {
     private val area = OverlayArea(640, 960, 1f)
     private val center = OverlayPlacement(.5f, .5f)
 
+    @Test fun sideDragCountsOnlyOvershootAndFiltersInwardJitter() {
+        val gesture = EdgeGesture(1f)
+        val bounds = OverlayVisibleBounds()
+        val atLeft = gesture.drag(area, center, -area.frame(center).x, 0, bounds)
+        assertEquals(null, atLeft.edge)
+        val peek = gesture.drag(area, atLeft, -48, 0, bounds)
+        assertEquals(OverlayEdge.LEFT, peek.edge)
+        val moved = gesture.drag(area, peek, 3, 30, bounds)
+        assertEquals(OverlayEdge.LEFT, moved.edge)
+        assertTrue(moved.vertical > peek.vertical)
+        assertEquals(null, gesture.drag(area, moved, 9, 0, bounds).edge)
+    }
+
+    @Test fun bottomPoseRequiresExtraPushAndDeliberatePull() {
+        val gesture = EdgeGesture(1f)
+        val bounds = OverlayVisibleBounds()
+        val bottom = gesture.drag(area, center, 0, area.frame(center).y, bounds)
+        assertEquals(null, gesture.pose(false))
+        gesture.drag(area, bottom, 0, 18, bounds)
+        assertEquals("sitting", gesture.pose(false))
+        gesture.reset()
+        val raised = gesture.drag(area, bottom, 0, -27, bounds)
+        assertEquals(null, gesture.pose(true))
+        gesture.drag(area, raised, 0, -1, bounds)
+        assertEquals("standing", gesture.pose(true))
+    }
+
     @Test fun pinchKeepsFocusOnTheSameCharacterPoint() {
         val before = area.frame(center)
         val after = area.frame(area.zoom(center, 1.5f, 60f, 100f))
@@ -46,5 +73,35 @@ class OverlayPlacementTest {
         val bottomRight = area.frame(area.drag(center, 2000, 2000, bounds), bounds)
         assertEquals(area.width, kotlin.math.round(bottomRight.x + bottomRight.width * bounds.right).toInt())
         assertEquals(area.height, kotlin.math.round(bottomRight.y + bottomRight.height * bounds.bottom).toInt())
+    }
+
+    @Test fun sidePeekKeepsPartOfVisibleSpriteReachableAndPullingInRestoresIt() {
+        val bounds = OverlayVisibleBounds(left = .2f, top = .1f, right = .8f, bottom = .9f)
+        for (edge in OverlayEdge.entries) {
+            val peek = center.copy(edge = edge)
+            val frame = area.frame(peek, bounds)
+            val left = frame.x + frame.width * bounds.left
+            val right = frame.x + frame.width * bounds.right
+            if (edge == OverlayEdge.LEFT) assertTrue(left < 0 && right > 0)
+            else assertTrue(left < area.width && right > area.width)
+            val inward = if (edge == OverlayEdge.LEFT) 20 else -20
+            assertEquals(edge, area.drag(peek, -inward, 0, bounds).edge)
+            assertEquals(null, area.drag(peek, inward, 0, bounds).edge)
+            assertEquals(peek.copy(locked = true), area.drag(peek.copy(locked = true), inward, 0, bounds))
+            val rotated = OverlayArea(880, 300, 2f).frame(peek, bounds)
+            if (edge == OverlayEdge.LEFT) assertTrue(rotated.x + rotated.width * bounds.right > 0)
+            else assertTrue(rotated.x + rotated.width * bounds.left < 880)
+        }
+    }
+
+    @Test fun peekRotationAndHitTestingUseTheSameHeadAnchor() {
+        val left = area.frame(center.copy(edge = OverlayEdge.LEFT))
+        val right = area.frame(center.copy(edge = OverlayEdge.RIGHT))
+        assertEquals(220, left.width)
+        assertEquals(184, left.height)
+        assertEquals(55, left.x + left.width)
+        assertEquals(55, area.width - right.x)
+        assertEquals(70f to 20f, OverlayEdge.LEFT.unrotate(200f, 70f, 220, 184))
+        assertEquals(70f to 20f, OverlayEdge.RIGHT.unrotate(20f, 114f, 220, 184))
     }
 }

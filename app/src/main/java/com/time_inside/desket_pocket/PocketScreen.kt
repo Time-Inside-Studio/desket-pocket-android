@@ -16,7 +16,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,7 +36,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,20 +45,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -90,6 +91,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,85 +104,108 @@ internal fun PocketScreen(model: PocketViewModel) {
     PocketTheme { PocketWorkspace(model) }
 }
 
+internal enum class ChatSize(val fraction: Float, val nextLabel: String) {
+    Compact(0f, "展开对话"), Half(.5f, "全屏"), Full(1f, "收起")
+}
+
 @Composable
-internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: () -> Unit) {
-    var draft by rememberSaveable { mutableStateOf("") }
+private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: ChatSize, resize: (ChatSize) -> Unit, onSessions: () -> Unit) {
+    val sessionId = pocket.details.getJSONObject("session").getString("id")
+    val pending = model.pendingChat
+    var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
     val history = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val enabled = model.foreground && !model.busy
-    val send = { if (draft.isNotBlank() && model.send(draft)) draft = "" }
     val older = pocket.details.optJSONArray("historyPage")
-    val rows = if (older == null) pocket.messages else List(older.length()) { index ->
+    val page = if (older == null || pending != null) pocket.messages else List(older.length()) { index ->
         val row = older.getJSONObject(index)
         ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"))
     }
-    var offset by rememberSaveable(pocket.details.optJSONObject("session")?.optString("id")) { mutableStateOf(0) }
+    val rows = if (pending == null) page else page + ChatLine("sending", true, pending.preview)
+    val offset = pocket.details.optInt("historyOffset")
     val total = pocket.details.optInt("historyTotal", pocket.details.optJSONObject("session")?.optInt("messageCount") ?: 0)
-    val hasEarlier = rows.size + (if (older == null) 0 else offset) < total
-    val hasNewer = older != null && offset > 0
+    val hasEarlier = pending == null && page.size + offset < total
+    val hasNewer = pending == null && offset > 0
 
-    // Interactive chat sheet height fraction: 0f = full character interaction, 0.50f = split companion chat, 0.88f = reading mode
-    var targetFraction by rememberSaveable { mutableFloatStateOf(0.50f) }
+    val focus = LocalFocusManager.current
+    LaunchedEffect(drawer) {
+        if (drawer == ChatSize.Compact) focus.clearFocus()
+    }
+    val send: () -> Unit = {
+        if (enabled && model.send()) {
+            actionVisible = false
+            if (drawer == ChatSize.Compact) resize(ChatSize.Half)
+        }
+    }
+    rememberLine?.let { line ->
+        AlertDialog(
+            onDismissRequest = { rememberLine = null },
+            title = { Text("记住这条消息？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(line.text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    Text("将这条消息交给记忆模型整理，会产生一次请求。", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(enabled = enabled, onClick = {
+                if (model.command("memory.remember", json("sessionId" to sessionId, "sourceId" to line.id))) rememberLine = null
+            }) { Text("整理记忆") } },
+            dismissButton = { TextButton(onClick = { rememberLine = null }) { Text("取消") } },
+        )
+    }
     var dragFraction by remember { mutableFloatStateOf(0.50f) }
     var isDragging by remember { mutableStateOf(false) }
     val animatedFraction by animateFloatAsState(
-        targetValue = targetFraction,
-        animationSpec = tween(durationMillis = PocketMotion.Medium1, easing = PocketMotion.Emphasized),
+        targetValue = if (isDragging) dragFraction else drawer.fraction,
+        animationSpec = tween(durationMillis = if (isDragging) 0 else PocketMotion.Medium1, easing = PocketMotion.Emphasized),
         label = "chat-sheet-fraction",
     )
     val sheetFraction = if (isDragging) dragFraction else animatedFraction
 
-    // Live reaction bubble when touching the character while chat drawer is collapsed
     var showTouchReply by remember { mutableStateOf(false) }
     val reply = pocket.details.optString("replyId")
-    LaunchedEffect(reply) {
-        showTouchReply = reply.isNotEmpty() && pocket.status.isNotBlank()
+    val lastMessage = pocket.messages.lastOrNull()?.id
+    var previousReply by remember { mutableStateOf(reply) }
+    var previousMessage by remember { mutableStateOf(lastMessage) }
+    LaunchedEffect(reply, lastMessage) {
+        showTouchReply = reply != previousReply && reply.isNotEmpty() && pocket.status.isNotBlank() &&
+            (drawer == ChatSize.Compact || previousMessage == lastMessage)
+        previousReply = reply
+        previousMessage = lastMessage
         if (showTouchReply) {
             delay((2000L + pocket.status.length * 220L).coerceIn(4200L, 12000L))
             showTouchReply = false
         }
     }
 
-    LaunchedEffect(rows.lastOrNull()?.id, model.busy, targetFraction > 0.15f) {
-        if (rows.isNotEmpty() && targetFraction > 0.15f) {
-            val target = (rows.size - 1 + if (model.busy) 1 else 0).coerceAtLeast(0)
-            history.animateScrollToItem(target)
+    LaunchedEffect(sessionId, rows.lastOrNull()?.id, pending, drawer) {
+        if (rows.isNotEmpty() && drawer != ChatSize.Compact) {
+            val target = rows.lastIndex + if (pending != null) 1 else 0
+            if (hasNewer) history.scrollToItem(target) else history.animateScrollToItem(target)
         }
     }
 
-    val stageGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-    val stageBg = MaterialTheme.colorScheme.surface
-
-    Column(Modifier.fillMaxSize()) {
+    val sheetAlpha = model.drawerOpacity / 100f
+    Column(Modifier.fillMaxSize().imePadding().padding(top = 68.dp)) {
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .background(Brush.radialGradient(colors = listOf(stageGlow, stageBg), radius = 860f)),
+                .fillMaxWidth(),
         ) {
-            val handleHeight = 48.dp
+            val handleHeight = 56.dp
+            val bubbleWidth = (maxWidth * 0.78f).coerceAtMost(560.dp)
             val expandableHeight = (maxHeight - handleHeight).coerceAtLeast(1.dp)
             val expandablePx = with(density) { expandableHeight.toPx() }.coerceAtLeast(1f)
-            val sheetHeight = handleHeight + expandableHeight * sheetFraction.coerceIn(0f, 0.92f)
-            val collapsed = sheetFraction < 0.12f
+            val sheetHeight = handleHeight + expandableHeight * sheetFraction
 
-            // Background Live Interactive Character Stage
-            LiveCharacter(
-                model = model,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 8.dp, bottom = handleHeight + 6.dp),
-                interactive = true,
-            )
-
-            // Floating speech bubble when user interacts with the character in collapsed mode
             androidx.compose.animation.AnimatedVisibility(
-                visible = collapsed && showTouchReply && pocket.status.isNotBlank(),
+                visible = sheetFraction < .72f && showTouchReply && pocket.status.isNotBlank(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = handleHeight + 12.dp),
+                    .padding(bottom = sheetHeight + 12.dp),
                 enter = fadeIn(tween(PocketMotion.Medium1, easing = PocketMotion.EmphasizedDecelerate)) +
                     slideInVertically(tween(PocketMotion.Medium1, easing = PocketMotion.EmphasizedDecelerate)) { it / 3 } +
                     scaleIn(initialScale = 0.94f, animationSpec = tween(PocketMotion.Medium1, easing = PocketMotion.EmphasizedDecelerate)),
@@ -207,8 +232,6 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                 }
             }
 
-            // Draggable & Toggleable Translucent Chat Sheet
-            val sheetAlpha = (0.82f + sheetFraction * 0.14f).coerceIn(0.82f, 0.96f)
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -216,14 +239,13 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                     .height(sheetHeight),
                 shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = sheetAlpha),
-                tonalElevation = 3.dp,
-                shadowElevation = 6.dp,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     // Drag Handle + Interactive Mode Buttons Bar
                     val draggableState = rememberDraggableState { delta ->
-                        dragFraction = (dragFraction - delta / expandablePx).coerceIn(0f, 0.90f)
+                        dragFraction = (dragFraction - delta / expandablePx).coerceIn(0f, 1f)
                     }
                     Box(
                         modifier = Modifier
@@ -239,16 +261,16 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                                 onDragStopped = { velocity ->
                                     isDragging = false
                                     val next = when {
-                                        velocity < -900f -> if (dragFraction < 0.45f) 0.50f else 0.88f
-                                        velocity > 900f -> if (dragFraction > 0.55f) 0.50f else 0f
-                                        dragFraction < 0.22f -> 0f
-                                        dragFraction < 0.70f -> 0.50f
-                                        else -> 0.88f
+                                        velocity < -900f -> if (dragFraction < .45f) ChatSize.Half else ChatSize.Full
+                                        velocity > 900f -> if (dragFraction > .55f) ChatSize.Half else ChatSize.Compact
+                                        dragFraction < .25f -> ChatSize.Compact
+                                        dragFraction < .75f -> ChatSize.Half
+                                        else -> ChatSize.Full
                                     }
-                                    if (next != targetFraction) {
+                                    if (next != drawer) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
-                                    targetFraction = next
+                                    resize(next)
                                 },
                             )
                             .padding(horizontal = 14.dp),
@@ -270,55 +292,22 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            IconButton(onClick = onSessions) {
+                                Icon(PocketIcons.Sessions, contentDescription = "管理会话")
+                            }
                             Text(
-                                text = when {
-                                    collapsed -> "轻触上方立绘互动"
-                                    sheetFraction > 0.72f -> "阅读模式 · 下拉互动"
-                                    else -> "轻触上方互动"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f),
+                                text = pocket.details.getJSONObject("session").getString("title"),
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (!collapsed) {
-                                    Surface(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            targetFraction = if (targetFraction > 0.72f) 0.50f else 0.88f
-                                        },
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    ) {
-                                        Text(
-                                            text = if (targetFraction > 0.72f) "半屏" else "全屏",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        targetFraction = if (collapsed) 0.50f else 0f
-                                    },
-                                    shape = CircleShape,
-                                    color = if (collapsed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = if (collapsed) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                                ) {
-                                    Text(
-                                        text = if (collapsed) "展开对话" else "互动模式",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                    )
-                                }
-                            }
+                            FilledTonalButton(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                resize(ChatSize.entries[(drawer.ordinal + 1) % ChatSize.entries.size])
+                            }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text(drawer.nextLabel) }
                         }
                     }
 
@@ -342,9 +331,7 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                                         FilledTonalButton(
                                             enabled = enabled,
                                             onClick = {
-                                                if (older == null) offset = 0
-                                                offset += rows.size
-                                                model.command("session.history", json("offset" to offset))
+                                                model.command("session.history", json("offset" to offset + rows.size))
                                             },
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             modifier = Modifier.heightIn(min = 34.dp),
@@ -356,8 +343,7 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                                         FilledTonalButton(
                                             enabled = enabled,
                                             onClick = {
-                                                offset = (offset - 24).coerceAtLeast(0)
-                                                model.command("session.history", json("offset" to offset))
+                                                model.command("session.history", json("offset" to (offset - 24).coerceAtLeast(0)))
                                             },
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                             modifier = Modifier.heightIn(min = 34.dp),
@@ -377,6 +363,7 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Column(
+                                        modifier = Modifier.verticalScroll(rememberScrollState()),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -385,15 +372,10 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = "可以直接轻触上方立绘互动，或在下方输入消息。",
+                                            text = "拖动上沿调整高度，点 + 添加实际行动。",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
-                                        FilledTonalButton(onClick = onSessions) {
-                                            Icon(PocketIcons.Sessions, null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("管理会话")
-                                        }
                                     }
                                 }
                             } else {
@@ -411,25 +393,31 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
                                         } else {
                                             RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
                                         }
-                                        Box(
+                                        Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            contentAlignment = if (line.fromUser) Alignment.CenterEnd else Alignment.CenterStart,
+                                            horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start,
+                                            verticalAlignment = Alignment.Bottom,
                                         ) {
+                                            if (line.fromUser && line.id != "sending" && model.modelSettings.optString("memoryModel").isNotBlank()) {
+                                                IconButton(onClick = { rememberLine = line }, enabled = enabled) {
+                                                    Icon(PocketIcons.Memory, contentDescription = "记住这条消息", modifier = Modifier.size(20.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
                                             Surface(
-                                                modifier = Modifier.widthIn(max = 312.dp),
+                                                modifier = Modifier.widthIn(max = bubbleWidth),
                                                 shape = bubbleShape,
                                                 color = if (line.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                                                 contentColor = if (line.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                             ) {
-                                                Text(
-                                                    text = line.text,
-                                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
+                                                SelectionContainer {
+                                                    Text(text = line.text, modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                                                        style = MaterialTheme.typography.bodyLarge)
+                                                }
                                             }
                                         }
                                     }
-                                    if (model.busy) {
+                                    if (pending != null) {
                                         item(key = "typing") {
                                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                                                 Surface(
@@ -457,40 +445,73 @@ internal fun ChatPage(model: PocketViewModel, pocket: PocketState, onSessions: (
         // Material You Composer Bar
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = sheetAlpha),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { if (it.length <= 1000) draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("和 ${pocket.name} 说句话…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { send() }),
-                )
-                FilledIconButton(
-                    onClick = send,
-                    enabled = enabled && draft.isNotBlank(),
-                    modifier = Modifier.size(50.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送", modifier = Modifier.size(20.dp))
-                }
+            Column {
+                ChatComposer(model, pocket.name, enabled, actionVisible,
+                    showAction = { actionVisible = it }, expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) }, send = send)
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatComposer(
+    model: PocketViewModel,
+    name: String,
+    enabled: Boolean,
+    actionVisible: Boolean,
+    showAction: (Boolean) -> Unit,
+    expand: () -> Unit,
+    send: () -> Unit,
+) {
+    val draft = model.draft
+    if (actionVisible || draft.action.isNotEmpty()) {
+        OutlinedTextField(
+            value = draft.action,
+            onValueChange = { if (it.length <= 2000) model.draft = model.draft.copy(action = it) },
+            label = { Text("实际行动") },
+            placeholder = { Text("例如：递给对方一杯热茶") },
+            trailingIcon = {
+                IconButton(onClick = { model.draft = model.draft.copy(action = ""); showAction(false) }) {
+                    Icon(Icons.Default.Close, contentDescription = "清除并收起实际行动")
+                }
+            },
+            maxLines = 3,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp).onFocusChanged { if (it.isFocused) expand() },
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (!actionVisible && draft.action.isEmpty()) {
+            IconButton(onClick = { showAction(true); expand() }) {
+                Icon(Icons.Default.Add, contentDescription = "添加实际行动")
+            }
+        }
+        OutlinedTextField(
+            value = draft.dialogue,
+            onValueChange = { if (it.length <= 2000) model.draft = model.draft.copy(dialogue = it) },
+            modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) expand() },
+            placeholder = { Text("和 $name 说句话…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            maxLines = 4,
+            shape = RoundedCornerShape(24.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                unfocusedBorderColor = Color.Transparent,
+                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { send() }),
+        )
+        FilledIconButton(onClick = send, enabled = enabled && !draft.empty, modifier = Modifier.size(50.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送", modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -501,38 +522,14 @@ internal fun CompanionScene(
     model: PocketViewModel,
     pocket: PocketState,
     back: () -> Unit,
-    chat: () -> Unit,
-    wardrobe: () -> Unit,
+    drawer: ChatSize,
+    resize: (ChatSize) -> Unit,
+    sessions: () -> Unit,
     menuDestinations: @Composable (dismiss: () -> Unit) -> Unit,
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val enabled = model.foreground && !model.busy
     var menu by rememberSaveable { mutableStateOf(false) }
-    var request by rememberSaveable { mutableStateOf(false) }
-    var showReply by remember { mutableStateOf(false) }
-    val reply = pocket.details.optString("replyId")
-
-    LaunchedEffect(reply) {
-        showReply = reply.isNotEmpty() && pocket.status.isNotBlank()
-        if (showReply) {
-            delay((2000L + pocket.status.length * 220L).coerceIn(4200L, 15000L))
-            showReply = false
-        }
-    }
-
-    fun startOverlay() {
-        try {
-            context.startForegroundService(Intent(context, CompanionOverlay::class.java))
-        } catch (failure: RuntimeException) {
-            model.overlayError("悬浮窗启动失败：${failure.localizedMessage}")
-        }
-    }
-
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (Settings.canDrawOverlays(context)) startOverlay()
-        else model.overlayError("开启悬浮窗需要允许在其他应用上层显示。")
-    }
 
     val topPadding by animateDpAsState(
         targetValue = if (model.showMeters) 136.dp else 68.dp,
@@ -560,8 +557,9 @@ internal fun CompanionScene(
             model = model,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = topPadding, bottom = 88.dp),
+                .padding(top = topPadding, bottom = 128.dp),
             interactive = true,
+            limitScale = model.limitArtworkScale,
         )
 
         // Floating Top Bar
@@ -630,139 +628,7 @@ internal fun CompanionScene(
             }
         }
 
-        // Bottom Speech Bubble + Thumb-Zone Floating Action Dock
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AnimatedVisibility(
-                visible = showReply,
-                enter = fadeIn(tween(PocketMotion.Medium1, easing = PocketMotion.EmphasizedDecelerate)) +
-                    slideInVertically(tween(PocketMotion.Medium1, easing = PocketMotion.EmphasizedDecelerate)) { it / 3 } +
-                    scaleIn(initialScale = 0.94f, animationSpec = tween(PocketMotion.Medium1, easing = PocketMotion.EmphasizedDecelerate)),
-                exit = fadeOut(tween(PocketMotion.Short3, easing = PocketMotion.EmphasizedAccelerate)) +
-                    slideOutVertically(tween(PocketMotion.Short3, easing = PocketMotion.EmphasizedAccelerate)) { it / 4 } +
-                    scaleOut(targetScale = 0.95f, animationSpec = tween(PocketMotion.Short3, easing = PocketMotion.EmphasizedAccelerate)),
-            ) {
-                Surface(
-                    onClick = { showReply = false },
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.widthIn(max = 420.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = pocket.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = "轻触收起",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.65f),
-                            )
-                        }
-                        Text(
-                            text = pocket.status,
-                            modifier = Modifier
-                                .heightIn(max = 132.dp)
-                                .verticalScroll(rememberScrollState()),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                }
-            }
-
-            if (model.overlayHidden) {
-                Surface(
-                    onClick = { model.setHidden(false) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    tonalElevation = 2.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(PocketIcons.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("恢复悬浮角色", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-
-            // Floating Pill Action Dock
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = 4.dp,
-                shadowElevation = 4.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = chat,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
-                        Icon(PocketIcons.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("对话")
-                    }
-                    FilledTonalButton(
-                        onClick = wardrobe,
-                        enabled = enabled,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
-                        Icon(PocketIcons.Wardrobe, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("衣柜")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            if (model.floating) context.stopService(Intent(context, CompanionOverlay::class.java))
-                            else if (Settings.canDrawOverlays(context)) startOverlay()
-                            else request = true
-                        },
-                        enabled = enabled,
-                        shape = CircleShape,
-                        colors = if (model.floating) ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ) else ButtonDefaults.filledTonalButtonColors(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
-                        Icon(PocketIcons.Floating, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (model.floating) "关闭悬浮" else "悬浮窗")
-                    }
-                }
-            }
-        }
+        ChatDrawer(model, pocket, drawer, resize, sessions)
     }
 
     // Companion Menu Bottom Sheet
@@ -845,13 +711,52 @@ internal fun CompanionScene(
         }
     }
 
+}
+
+@Composable
+internal fun OverlayLifecycle(model: PocketViewModel) {
+    val context = LocalContext.current
+    LaunchedEffect(model.foreground, model.overlayEnabled, model.currentCharacter?.key) {
+        val service = Intent(context, CompanionOverlay::class.java)
+        if (!model.overlayEnabled) {
+            if (model.floating) context.stopService(service)
+        } else if (model.foreground) {
+            if (!Settings.canDrawOverlays(context)) {
+                model.enableOverlay(false)
+            } else if (model.currentCharacter != null && !model.floating) {
+                try {
+                    context.startForegroundService(service)
+                } catch (failure: RuntimeException) {
+                    model.enableOverlay(false)
+                    model.overlayError("悬浮窗启动失败：${failure.localizedMessage}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OverlaySwitch(model: PocketViewModel) {
+    val context = LocalContext.current
+    var request by rememberSaveable { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Settings.canDrawOverlays(context)) model.enableOverlay(true)
+        else model.overlayError("开启悬浮窗需要允许在其他应用上层显示。")
+    }
+    SwitchRow("悬浮窗陪伴", "启动任意角色后，切到其他应用时继续陪伴", model.overlayEnabled,
+        icon = PocketIcons.Floating) { enabled ->
+        if (enabled && !Settings.canDrawOverlays(context)) request = true else model.enableOverlay(enabled)
+    }
+    if (model.overlayHidden) {
+        TextButton(onClick = { model.setHidden(false) }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("恢复悬浮角色") }
+    }
     if (request) {
         AlertDialog(
             onDismissRequest = { request = false },
             icon = { Icon(PocketIcons.Floating, contentDescription = null) },
             title = { Text("开启悬浮陪伴？") },
             text = {
-                Text("允许在其他应用上层显示后，切到桌面或其他应用时：\n• 轻触角色互动，单指拖动，双指缩放\n• 长按角色打开快捷菜单，可对话、换装、锁定或隐藏")
+                Text("允许在其他应用上层显示后，切到桌面或其他应用时：\n• 轻触互动，单指拖动，双指缩放\n• 推向侧边探头，拖到底部继续下推可坐下\n• 长按打开快捷菜单，可对话、换装、锁定或隐藏")
             },
             confirmButton = {
                 Button(onClick = {
@@ -909,9 +814,9 @@ private fun CareActionCard(
 }
 
 @Composable
-internal fun LiveCharacter(model: PocketViewModel, modifier: Modifier, interactive: Boolean = false) {
+internal fun LiveCharacter(model: PocketViewModel, modifier: Modifier, interactive: Boolean = false, limitScale: Boolean = false) {
     val visible = model.foreground
-    AndroidView(factory = { CharacterView(it) }, modifier = modifier, update = { it.bind(model, interactive && visible) })
+    AndroidView(factory = { CharacterView(it) }, modifier = modifier, update = { it.bind(model, interactive && visible, limitScale) })
 }
 
 @Composable

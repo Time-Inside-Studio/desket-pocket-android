@@ -111,17 +111,23 @@ private suspend fun archiveResource(resource: LocalResource, target: File) {
     check(target.length() in 1..resourceLimit)
 }
 
-internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: Set<String>): Int = withContext(Dispatchers.IO) {
+internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: Set<String>, store: PeerStore, manual: Boolean): Int = withContext(Dispatchers.IO) {
     require(enabled.isNotEmpty() && enabled.all { it in setOf("characters", "collections") })
     val root = File(context.filesDir, "character-library").apply { mkdirs() }
     fun request(body: JSONObject) = peer.request("resources", body.put("categories", JSONArray(enabled.toList())))
     val packages = CharacterPackages(root)
-    request(json("op" to "abort"))
-    val advertised = request(json("op" to "list", "offset" to 0)).getJSONArray("categories")
+    val inventory = localResources(root, enabled)
+    val key = "packages." + enabled.sorted().joinToString(".")
+    val localHash = inventory.map { it.folder.name }.sorted().joinToString().toByteArray().sha256()
+    val first = json("op" to "list", "offset" to 0)
+    if (!manual) store.revision(key, localHash)?.let { first.put("knownRevision", it) }
+    val listing = request(first)
+    val advertised = listing.getJSONArray("categories")
     val shared = (0 until advertised.length()).map { advertised.getString(it) }.toSet()
     check(shared.all { it in enabled })
-    if (shared.isEmpty()) return@withContext 0
-    val local = localResources(root, shared)
+    if (shared.isEmpty() || listing.optBoolean("unchanged")) return@withContext 0
+    request(json("op" to "abort"))
+    val local = inventory.filter { category(it.type) in shared }
     val localKeys = local.map { resourceKey(it.type, it.id, it.version) }.toMutableSet()
     val remoteKeys = mutableSetOf<String>()
     val previews = mutableListOf<PackagePreview>()
@@ -131,7 +137,7 @@ internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: 
         var offset = 0
         while (true) {
             currentCoroutineContext().ensureActive()
-            val result = request(json("op" to "list", "offset" to offset))
+            val result = if (offset == 0) listing else request(json("op" to "list", "offset" to offset))
             val item = result.optJSONObject("item") ?: break
             check(result.getInt("next") == offset + 1 && offset < 2048)
             offset++
@@ -191,6 +197,7 @@ internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: 
         }
         for (preview in previews) { currentCoroutineContext().ensureActive(); packages.install(preview); added++ }
         previews.clear()
+        if (added == 0 && shared == enabled && listing.has("revision")) store.remember(key, localHash, listing.getString("revision"))
         added
     } finally {
         previews.forEach(packages::discard)

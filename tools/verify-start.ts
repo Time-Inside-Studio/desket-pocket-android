@@ -21,6 +21,9 @@ async function call(method: string, params = {}) {
 const { name } = await call('runtime.start', { pack, instanceId: 'android-import', assetRevision: 'a'.repeat(64) });
 await call('runtime.save');
 await call('role.touch', { x: .5, y: .5 });
+const seated = await call('overlay.edge', { pose: 'sitting' });
+if (seated.edgePose && events.at(-1)?.payload?.pose !== 'sitting') throw Error('Invalid edge pose');
+await call('overlay.edge', { pose: null });
 const opened = await call('wardrobe.open');
 const alternative = opened.wardrobe.cards.find((card: {id: string; enabled: boolean; selected: boolean}) =>
   card.enabled && !card.selected && card.id.startsWith('outfit:'));

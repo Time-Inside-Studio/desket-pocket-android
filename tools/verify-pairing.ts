@@ -5,9 +5,12 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 const runtime = createRequire(join(process.argv[2], 'dist/runtime/platform/pocket-sync.cjs'));
 const { createPocketSync } = runtime('./pocket-sync.cjs');
 const { SettingsRepository } = runtime('./settings-repository.cjs');
+const { ProfileDatabase } = runtime('./profile-database.cjs');
+const { SessionStore } = runtime('../session-store.cjs');
+const characterId = 'test.role';
 const key = randomBytes(32);
 const repo = new SettingsRepository(process.argv[3], {
-  library: { view: () => ({ items: [] }) },
+  library: { view: () => ({ items: [{ characterId, version: '1.0.0' }] }), resolve: () => ({ manifest: { name: '角色' } }) },
   safeStorage: {
     isEncryptionAvailable: () => true,
     encryptString(value: string) {
@@ -24,11 +27,21 @@ const repo = new SettingsRepository(process.argv[3], {
   },
 });
 const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], local: (ip: string) => ip === '127.0.0.1', port: 0 });
+repo.database = new ProfileDatabase(join(process.argv[3], 'messages.db'));
+const store = new SessionStore(repo.database, { ...repo.profiles.ensurePrimary(characterId).profile, name: '角色' });
+store.append('default', ['user', 'assistant'].map((role, index) => ({ id: `pc${index}`, role, text: `电脑${index}`, time: index, channel: 'desktop' })));
+await sync.command('pocket-options', { scopes: ['model', 'messages'], automatic: true });
 const started = await sync.command('pocket-start', { address: '127.0.0.1' });
 console.log(started.invite);
 for await (const line of console) {
   if (line === 'quit') break;
+  if (line === 'clear') {
+    store.clearAllMessages();
+    console.log('cleared');
+    continue;
+  }
   const result = await sync.command('pocket-approve', { id: line });
   console.log(result.message);
 }
 sync.stop();
+repo.database.close();

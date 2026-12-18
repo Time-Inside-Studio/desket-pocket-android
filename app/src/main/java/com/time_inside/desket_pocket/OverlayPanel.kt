@@ -79,6 +79,7 @@ internal class OverlayPanel(context: Context) : FrameLayout(context) {
         owner: SavedStateRegistryOwner,
         onDismiss: () -> Unit,
         anchorAbove: Boolean = false,
+        maxHeightDp: Int? = null,
         content: @Composable () -> Unit,
     ) {
         dismiss = onDismiss
@@ -106,8 +107,14 @@ internal class OverlayPanel(context: Context) : FrameLayout(context) {
                             ),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = if (maxHeightDp != null) Modifier.heightIn(max = maxHeightDp.dp) else Modifier,
+                                shape = when {
+                                    maxHeightDp == null -> RoundedCornerShape(24.dp)
+                                    anchorAbove -> RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp)
+                                    else -> RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)
+                                },
+                                color = if (maxHeightDp == null) MaterialTheme.colorScheme.surfaceContainerHigh
+                                    else MaterialTheme.colorScheme.surfaceContainerLow,
                                 tonalElevation = 6.dp,
                                 shadowElevation = 8.dp,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
@@ -419,7 +426,7 @@ internal fun OverlayComposer(model: PocketViewModel, dismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val name = model.state?.name.orEmpty().ifBlank { "伙伴" }
-    val send = { if (draft.isNotBlank() && model.send(draft)) dismiss() }
+    val send = { if (model.send(ChatDraft(draft), fromOverlay = true)) dismiss() }
 
     Column(
         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -499,7 +506,7 @@ internal fun OverlayReply(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -509,7 +516,8 @@ internal fun OverlayReply(
         ) {
             Text(
                 text = name.ifBlank { "伙伴" },
-                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -521,12 +529,12 @@ internal fun OverlayReply(
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(PocketIcons.Chat, contentDescription = "回复", modifier = Modifier.size(12.dp))
-                    Text("回复", style = MaterialTheme.typography.labelSmall)
+                    Icon(PocketIcons.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("回复", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -536,7 +544,7 @@ internal fun OverlayReply(
                 .fillMaxWidth()
                 .heightIn(max = 144.dp)
                 .verticalScroll(rememberScrollState()),
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * 1.15f),
             color = MaterialTheme.colorScheme.onSurface,
         )
     }

@@ -2,7 +2,12 @@ package com.time_inside.desket_pocket
 
 import java.io.File
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -13,6 +18,15 @@ import org.junit.rules.TemporaryFolder
 
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
+
+    @Test fun syncTimingOnlyDebouncesChangesToSharedData() {
+        assertEquals(0L, syncDelay("package.install"))
+        for (method in listOf("model.save", "character.preferences", "book.save", "book.settings", "book.delete", "chat.send")) {
+            assertEquals(3000L, syncDelay(method))
+        }
+        for (method in listOf("role.touch", "session.select", "book.entry", "sync.apply", "role.refresh")) assertEquals(null, syncDelay(method))
+        assertEquals(listOf(5L, 15L, 30L, 60L, 300L, 300L), (1..6).map { retryDelay(it) / 1000 })
+    }
 
     @Test fun backgroundReconcilePreservesConflictsAcrossRestartsAndJsonOrdering() {
         fun model(name: String) = json("baseUrl" to if (name.isBlank()) "" else "https://example.test", "enabled" to false,
@@ -26,15 +40,26 @@ class PocketSyncTest {
         assertEquals(SyncDirection.CONFLICT, syncDirection("model", model("new"), model("different"), syncHash(base)))
     }
 
-    @Test fun invitationAcceptsOnlyPrivateIpv4AndTheSyncPort() {
+    @Test fun invitationAcceptsOnlyLanOrTailnetIpv4AndTheSyncPort() {
         val suffix = "#${"a".repeat(43)}.${"b".repeat(43)}"
-        for (address in listOf("192.168.0.9", "172.31.23.2", "10.42.0.1")) {
+        for (address in listOf("192.168.0.9", "172.31.23.2", "10.42.0.1", "100.64.0.1", "100.127.255.254")) {
             assertEquals("$address:39761", PocketPeer.parse("$address:39761$suffix").address)
         }
         for (address in listOf("127.0.0.1:39761", "1.2.3.4:39761", "10.2.3.4:443", "10.2.3.4@evil.com:39761",
+                "100.63.3.1:39761", "100.128.2.1:39761", "100.100.100.100:39761", "100.100.0.7:39761",
+                "100.115.92.12:39761", "100.115.93.253:39761", "100.064.1.4:39761", "100.71.2.4:80",
                 "172.32.0.1:39761", "10.1.2.999:39761", "10.1.2.003:39761", "localhost:39761")) {
             assertThrows(IllegalArgumentException::class.java) { PocketPeer.parse(address + suffix) }
         }
+    }
+
+    @Test fun tailnetRequiresFullInvitationAndAnActiveVpn() {
+        val address = "100.85.14.1:39761"
+        val fingerprint = "a".repeat(43)
+        val peer = PocketPeer.parse("$address#$fingerprint.${"b".repeat(43)}")
+        assertThrows(IllegalArgumentException::class.java) { PocketPeer.discovered(address, fingerprint, "12345678") }
+        assertThrows(IllegalStateException::class.java) { peer.pair() }
+        assertThrows(IllegalStateException::class.java) { peer.request("hello", JSONObject()) }
     }
 
     @Test fun modelMappingIncludesOnlyPortableFields() {
@@ -47,7 +72,7 @@ class PocketSyncTest {
         assertThrows(IllegalArgumentException::class.java) { portableModel(local.put("baseUrl", "https://llm.example/v1?key=local-only")) }
     }
 
-    @Test(timeout = 30000) fun kotlinClientPinsDesktopCertificateAndRoundTripsModels() {
+    @Test(timeout = 30000) fun kotlinClientPinsDesktopCertificateAndRoundTripsModelsAndMessages() {
         val desktop = System.getenv("DESKET_TEST_DESKTOP")
         assumeNotNull(desktop)
         val script = File("../tools/verify-pairing.ts").canonicalFile
@@ -61,18 +86,58 @@ class PocketSyncTest {
             assertThrows(SSLException::class.java) { PocketPeer.parse(wrong, loopback = true).pair() }
             val invitation = PocketPeer.parse(invite, loopback = true)
             val peer = invitation.pair()
+            val cursor = peer.request("hello", JSONObject()).getString("cursor")
             assertThrows(IllegalStateException::class.java) { invitation.pair() }
             val scope = json("scope" to json("kind" to "model"))
             val revision = peer.request("revision", scope).getString("revision")
             val model = json("baseUrl" to "https://llm.example/v1", "model" to "聊天", "memoryModel" to "memory", "enabled" to true)
             val pending = peer.request("push", json("scope" to scope.getJSONObject("scope"), "revision" to revision, "value" to model))
             assertEquals("pending", peer.request("status", pending).getString("state"))
-            input.write(pending.getString("id") + "\n")
-            input.flush()
-            checkNotNull(output.readLine())
+            runBlocking {
+                val changed = async { peer.waitForChange(cursor) }
+                delay(100)
+                input.write(pending.getString("id") + "\n")
+                input.flush()
+                checkNotNull(output.readLine())
+                assertEquals(true, withTimeout(5000L) { changed.await() })
+            }
             assertEquals("applied", peer.request("status", pending).getString("state"))
             val saved = peer.request("read", scope).getJSONObject("value")
+            val current = peer.request("revision", scope).getString("revision")
+            val same = peer.request("read", scope.put("knownRevision", current))
+            assertEquals(true, same.getBoolean("unchanged"))
+            assertFalse(same.has("value"))
             for (key in model.keys()) assertEquals(model.get(key), saved.get(key))
+            val chat = json("kind" to "messages", "characterId" to "test.role", "version" to "1.0.0")
+            val info = json("id" to "default", "title" to "手机", "memoryPolicy" to "timeline", "createdAt" to 1)
+            val messages = List(24) { index -> json("role" to if (index % 2 == 0) "user" else "assistant",
+                "id" to "mobile$index", "time" to index, "text" to "消息 $index") }.toMutableList()
+            val ledger = mutableMapOf<String, String>()
+            var applies = 0
+            fun reconcile() = runBlocking {
+                syncMessages(peer, chat, read = { target ->
+                    val revision = "${messages.size}:${messages.last().getString("id")}"
+                    if (target.has("sessionId")) json("revision" to revision, "info" to info, "rows" to JSONArray(messages))
+                    else json("sessions" to JSONArray(listOf(json("id" to "default", "revision" to revision))))
+                }, apply = { _, value, _ ->
+                    applies++
+                    messages.addAll(0, value.rows("rows"))
+                    assertEquals(messages.map { it.getString("id") }, value.getJSONArray("ids").strings())
+                }, load = ledger::get, save = { key, value -> ledger[key] = value })
+            }
+            reconcile()
+            reconcile()
+            assertEquals(1, applies)
+            assertEquals(26, messages.size)
+            assertEquals("电脑0", messages.first().getString("text"))
+            input.write("clear\n")
+            input.flush()
+            assertEquals("cleared", output.readLine())
+            reconcile()
+            val remote = peer.request("messages", json("scope" to chat, "op" to "index")).rows("sessions").single()
+            val cleared = peer.request("messages", remote.put("scope", chat).put("op", "read").put("known", JSONArray()))
+            assertEquals(0, cleared.getJSONArray("ids").length())
+            assertEquals(26, messages.size)
             input.write("quit\n")
             input.close()
             assertEquals(0, child.waitFor())

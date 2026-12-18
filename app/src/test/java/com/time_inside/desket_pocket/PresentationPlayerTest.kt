@@ -51,6 +51,26 @@ class PresentationPlayerTest {
     }
 
     @Test
+    fun originalArtworkLimitPreservesBunjiTouchCoordinatesAndSmallScreenFit() {
+        val player = PresentationPlayer()
+        assertTrue(player.receive(scene(1), 0))
+        val sample = player.sample(0)!!
+        val body = sample.layers.single().copy(width = 502f / 7.6f, height = 100f)
+        val frame = sample.copy(scene = sample.scene.copy(width = 66, height = 100), layers = listOf(body))
+        val stage = SpritePlacement()
+        stage.place(frame, 1080, 1920)
+        assertTrue(stage.scaleX > 15f)
+        stage.place(frame, 1080, 1920, 7.6f)
+        assertEquals(502f, stage.scaleX * body.width, .001f)
+        assertEquals(760f, stage.scaleY * body.height, .001f)
+        val hit = checkNotNull(stage.hit(stage.left + 33 * stage.scaleX, stage.top + 190f) { _, _, _ -> 255 })
+        assertEquals(.5f, hit.first, .001f)
+        assertEquals(.25f, hit.second, .001f)
+        stage.place(frame, 320, 480, 7.6f)
+        assertTrue(stage.scaleX * body.width <= 320 && stage.scaleY * body.height <= 480)
+    }
+
+    @Test
     fun mirroredHitUsesDrawnPixelsAndDesktopOpacityThreshold() {
         val player = PresentationPlayer()
         assertTrue(player.receive(scene(1), 0))

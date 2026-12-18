@@ -34,6 +34,8 @@
   let publish;
   let replyId = '';
   let status = '';
+  let edgePose = '';
+  let historyOffset = 0;
   let dirty = false;
   const packets = [];
   const timers = new Map();
@@ -77,6 +79,10 @@
       sleeping: roles.sleeping(state),
       status,
       replyId,
+      edgePose,
+      historyOffset,
+      historyTotal: messages.length,
+      ...(historyOffset ? { historyPage: messages.slice(Math.max(0, messages.length - historyOffset - visibleLimit), messages.length - historyOffset) } : {}),
       messages: messages.slice(-visibleLimit),
       session,
       sessions: [...sessions.values()].map(value => value.info).sort((left, right) => Number(right.pinned) - Number(left.pinned) || right.updatedAt - left.updatedAt),
@@ -106,6 +112,7 @@
   }
 
   function setSession(record) {
+    if (session?.id !== record.info.id) historyOffset = 0;
     session = record.info;
     messages = record.messages;
     state.history = record.history;
@@ -154,8 +161,26 @@
   }
 
   function renderPose(settings, preview) {
+    if (!preview && !tryingOn && edgePose && !roles.sleeping(state)) return edgePose;
     if (preview || !roles.sleeping(state)) return settings.pose;
     return appearance.composition.poses.sitting ? 'sitting' : role.composition.defaults.pose;
+  }
+
+  function overlayEdge(pose) {
+    if (pose != null && !['standing', 'sitting'].includes(pose)) throw Error('边缘姿态无效');
+    if (pose) {
+      const art = appearance.composition;
+      const settings = role.composition.poseSettings(presets, state.settings, pose);
+      if (tryingOn || roles.sleeping(state) || !settings || !art.poses[pose]?.bodies[settings.outfit] ||
+          appearanceSession.locks.pose && appearanceSession.settings.pose !== pose) return view();
+      const { body } = role.composition.resolve(appearance, settings, pose);
+      const edit = role.composition.resolveEdit(presets, settings, settings.outfit, pose);
+      if (!art.assets[body] || art.assets[body].restricted || presets.assetPrivacy?.[body] ||
+          edit && role.composition.projectRestricted(presets, edit)) return view();
+    }
+    edgePose = pose || '';
+    publish({ kind: 'state', payload: scene() });
+    return view();
   }
 
   function scene(animation, settings = state.settings, speech, preview = false) {
@@ -324,6 +349,7 @@
               return { error: '当前角色没有可应用的搭配或素材。' };
             }
             state.settings = appearanceSession.settings;
+            edgePose = '';
             return { ok: true };
           } });
           scope.own(() => wardrobe.dispose());
@@ -350,6 +376,7 @@
         active: () => session,
         append(id, rows) {
           if (id !== session.id) throw Error('pocket-invalid-session');
+          historyOffset = 0;
           messages = [...messages, ...rows].slice(-transcriptLimit);
           session = sessionRules.append(session, rows);
           dirty = true;
@@ -403,10 +430,67 @@
 
   function selectedEntry(id) { return book.entries.find(entry => entry.id === id); }
 
+  function messageRevision(record) {
+    return record ? `${record.info.messageCount}:${record.messages.at(-1)?.id ?? ''}` : '';
+  }
+
+  function messageSync(method, target, incoming) {
+    const id = target.sessionId;
+    if (method === 'sync.read' && id === undefined) {
+      return { value: { sessions: [...sessions.values()].map(record => ({ id: record.info.id, revision: messageRevision(record) })) } };
+    }
+    const record = sessions.get(id);
+    const revision = messageRevision(record);
+    if (method === 'sync.read') {
+      if (!record) return { value: { revision, rows: [] } };
+      const { title, createdAt, memoryPolicy } = record.info;
+      const rows = record.messages.map(({ id, role, text, time }) => ({ id, role, text, time }));
+      return { value: { revision, info: { id, title, createdAt, memoryPolicy }, rows } };
+    }
+    if (incoming?.expected !== revision) throw Error('手机对话刚刚更新，请稍后同步');
+    const { info, ids, rows } = incoming;
+    if (info?.id !== id || typeof info.title !== 'string' || !Number.isSafeInteger(info.createdAt) ||
+        !core.isSessionUpdateInput({ id, patch: { title: info.title, memoryPolicy: info.memoryPolicy } }) ||
+        !Array.isArray(ids) || !ids.length || ids.length > transcriptLimit || new Set(ids).size !== ids.length ||
+        !Array.isArray(rows) || rows.length > ids.length) throw Error('电脑会话格式无效');
+    const previous = record?.messages ?? [];
+    const known = new Map(previous.map(row => [row.id, row]));
+    let added = 0;
+    for (const row of rows) {
+      if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.id) || !ids.includes(row.id) ||
+          !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string' || !row.text.trim() ||
+          row.text.length > 12000 || !Number.isSafeInteger(row.time) || row.time < 0) throw Error('电脑消息格式无效');
+      const old = known.get(row.id);
+      if (old) {
+        if (old.text !== row.text || old.role !== row.role || old.time !== row.time) throw Error('同一条消息内容不同，已保留手机记录');
+      } else {
+        known.set(row.id, { id: row.id, role: row.role, text: row.text, time: row.time, channel: 'desktop' });
+        added++;
+      }
+    }
+    const ordered = ids.map(key => known.get(key));
+    if (ordered.some((row, index) => row?.role !== (index % 2 ? 'assistant' : 'user')) || ordered.length % 2) {
+      throw Error('电脑对话缺少完整的问答');
+    }
+    const retained = [...previous.filter(row => !ids.includes(row.id)), ...ordered].slice(-transcriptLimit);
+    const base = record?.info ?? { ...sessionRules.create(sessions.size, { title: info.title, memoryPolicy: info.memoryPolicy }),
+      id, createdAt: info.createdAt };
+    const next = sessionRules.append(base, retained);
+    next.messageCount = base.messageCount + added;
+    next.updatedAt = Math.max(record?.info.updatedAt ?? 0, ...retained.map(row => row.time));
+    const history = retained.slice(-12).map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
+    const merged = { info: next, messages: retained, history };
+    sessions.set(id, merged);
+    if (id === session.id) setSession(merged);
+    dirty = true;
+    return view();
+  }
+
   function manage(method, params, signal) {
     if (method === 'sync.read' || method === 'sync.apply') {
       const target = params.scope;
       if (target?.characterId !== manifest.characterId || target.version !== manifest.packageVersion) throw Error('请先启动同步目标角色及对应版本');
+      if (target.kind === 'messages') return messageSync(method, target, params.value);
       if (!['preferences', 'worldbook'].includes(target.kind)) throw Error('同步范围无效');
       const preferences = target.kind === 'preferences';
       const current = preferences ? state.character : book;
@@ -442,8 +526,9 @@
         break;
       }
       case 'session.history': {
-        const end = Math.max(0, messages.length - (params.offset || 0));
-        return { ...view(), historyPage: messages.slice(Math.max(0, end - visibleLimit), end), historyTotal: messages.length };
+        if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset >= Math.max(1, messages.length)) throw Error('消息位置已改变');
+        historyOffset = params.offset;
+        return view();
       }
       case 'session.delete': {
         if (sessions.size <= 1 || !sessions.has(params.id)) throw Error('请保留至少一个会话');
@@ -471,6 +556,11 @@
         if (!companion.automaticMemory) companion.pending = [];
         break;
       case 'memory.extract': return extractMemories(signal);
+      case 'memory.remember': {
+        const source = messages.find(row => row.id === params.sourceId && row.role === 'user');
+        if (!source || session.id !== params.sessionId) throw Error('请在当前会话选择自己的消息');
+        return extractMemories(signal, source);
+      }
       case 'event.save': {
         const previous = companion.events.find(row => row.id === params.id);
         if (!previous && companion.events.length >= 200) throw Error('事件数量已达上限');
@@ -495,11 +585,11 @@
     return view();
   }
 
-  async function extractMemories(signal) {
+  async function extractMemories(signal, explicit) {
     if (!model.memoryModel) throw Error('请在设置的链接页配置记忆总结模型');
     const config = { model: model.memoryModel };
     await core.memoryRuntime.extractMemory({ enabled: true, busy: false, config,
-      rows: () => core.memoryRuntime.extractionRows(companion, undefined, undefined, scope.platform.newId, scope.platform.now),
+      rows: () => core.memoryRuntime.extractionRows(companion, explicit?.text, explicit?.id, scope.platform.newId, scope.platform.now),
       request: async (route, rows) => {
         const response = await transport(core.modelRoutes.memoryBody(route, rows, core.importantEvents.day(clock.wall)), signal);
         const isValid = (name, value) => name === 'memoryEnvelope' ? Array.isArray(value?.memories) && value.memories.length <= 40 :
@@ -510,12 +600,12 @@
       },
       live: () => !signal.aborted, epoch: () => 0, clearedVersion: () => 0, cancelReason: () => '',
       apply(result, source) {
-        core.memoryRuntime.applyExtraction(companion, result, source, false, memoryPorts(), scope.platform.now,
+        core.memoryRuntime.applyExtraction(companion, result, source, !!explicit, memoryPorts(), scope.platform.now,
           (event, memoryId, sourceId) => core.importantEvents.event({ ...event, memoryId, sourceId }, undefined, false, scope.platform.newId));
         dirty = true;
-      }, pause() { companion.memoryPaused = true; dirty = true; }, sync() {},
-    }).catch(error => { status = error.message; });
-    return { ...view(), ...(companion.memoryPaused ? { notice: status } : {}) };
+      }, pause() { if (!explicit) { companion.memoryPaused = true; dirty = true; } }, sync() {},
+    }).catch(error => { if (explicit) throw error; status = error.message; });
+    return { ...view(), ...(explicit ? { notice: '已整理，可在记忆和重要事件中查看' } : companion.memoryPaused ? { notice: status } : {}) };
   }
 
   async function dress(method, params) {
@@ -573,17 +663,20 @@
         case 'role.refresh':
           roles.advance(state);
           return update();
+        case 'overlay.edge': return overlayEdge(params.pose);
         case 'role.action':
           if (!actions.has(params.action)) throw Error('pocket-invalid-action');
           return update(roles.interact(state, params.action));
         case 'role.touch': {
-          const pose = role.composition.resolve(appearance, state.settings, renderPose(state.settings, false)).pose;
+          const requested = renderPose(state.settings, false);
+          const selected = role.composition.poseSettings(presets, state.settings, requested) || state.settings;
+          const pose = role.composition.resolve(appearance, selected, requested).pose;
           const part = role.interaction.partAt(params.x, params.y, { x: 0, y: 0, width: 1, height: 1 },
             appearance.composition.poses[pose].contentTop || 0, false, pose);
           return part ? update(roles.partInteract(state, part, clock.wall, pose)) : view();
         }
         case 'chat.send':
-          return chat(params.text, signal);
+          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal);
         case 'presentation.resync':
           publish({ kind: 'resync', payload: { active: !runtime.view().suspended, frame: scene() } });
           return view();

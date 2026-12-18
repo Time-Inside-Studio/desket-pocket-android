@@ -1,11 +1,15 @@
 package com.time_inside.desket_pocket
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.InterfaceAddress
 import java.net.NetworkInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -15,18 +19,38 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val discoveryPort = 39762
-private const val servicePort = 39761
+internal const val servicePort = 39761
 private val fingerprintPattern = Regex("[A-Za-z0-9_-]{43}")
 
-private fun privateAddress(address: String): Boolean {
-    val parts = address.split('.').map { it.toIntOrNull() }
-    return parts.size == 4 && parts.all { it != null && it in 0..255 } &&
-        (parts[0] == 10 || parts[0] == 192 && parts[1] == 168 ||
-            parts[0] == 172 && parts[1]!! in 16..31)
+internal enum class SyncNetwork { LAN, TAILSCALE }
+
+internal fun syncNetwork(address: String): SyncNetwork? {
+    val parts = address.split('.')
+    if (parts.size != 4) return null
+    val (first, second, third) = parts.map { part ->
+        part.toIntOrNull()?.takeIf { it in 0..255 && it.toString() == part } ?: return null
+    }
+    return when {
+        first == 10 || first == 192 && second == 168 || first == 172 && second in 16..31 -> SyncNetwork.LAN
+        first == 100 && second in 64..127 && !(second == 100 && (third == 0 || third == 100)) &&
+            !(second == 115 && third in 92..93) -> SyncNetwork.TAILSCALE
+        else -> null
+    }
+}
+
+internal data class TailnetRoute(val network: Network, val addresses: List<String>)
+
+internal fun activeTailnet(context: Context): TailnetRoute? {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val network = manager.activeNetwork ?: return null
+    if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
+    val addresses = manager.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull { it.address.hostAddress }
+        .filter { syncNetwork(it) == SyncNetwork.TAILSCALE }
+    return if (addresses.isEmpty()) null else TailnetRoute(network, addresses)
 }
 
 internal fun discoveryAnnouncement(address: String, payload: String): Pair<String, String>? {
-    if (!privateAddress(address)) return null
+    if (syncNetwork(address) != SyncNetwork.LAN) return null
     return runCatching {
         val message = JSONObject(payload)
         val fingerprint = message.optString("fingerprint")
@@ -37,15 +61,17 @@ internal fun discoveryAnnouncement(address: String, payload: String): Pair<Strin
 
 private fun interfaces() = runCatching {
     NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
-        .flatMap { it.interfaceAddresses }.filter { it.address is Inet4Address && privateAddress(it.address.hostAddress.orEmpty()) }
+        .flatMap { it.interfaceAddresses }.filter { it.address is Inet4Address && syncNetwork(it.address.hostAddress.orEmpty()) == SyncNetwork.LAN }
 }.getOrDefault(emptyList())
 
-internal fun localAddresses(): List<String> = interfaces().mapNotNull { it.address.hostAddress }.distinct()
+internal fun localAddresses(tailnet: TailnetRoute?): List<String> =
+    (tailnet?.addresses.orEmpty() + interfaces().mapNotNull { it.address.hostAddress }).distinct()
 
-private fun sameSubnet(endpoint: String): Boolean {
+private fun sameSubnet(endpoint: String, links: List<InterfaceAddress>): Boolean {
+    if (syncNetwork(endpoint.substringBefore(':')) != SyncNetwork.LAN) return false
     val target = endpoint.substringBefore(':').split('.').mapNotNull { it.toIntOrNull() }
     if (target.size != 4) return false
-    return interfaces().any { entry ->
+    return links.any { entry ->
         val prefix = entry.networkPrefixLength.toInt()
         if (prefix !in 1..32) return@any false
         val local = entry.address.address
@@ -56,22 +82,45 @@ private fun sameSubnet(endpoint: String): Boolean {
     }
 }
 
-internal suspend fun bestPeer(peer: PocketPeer, addresses: List<String>): PocketPeer = coroutineScope {
-    val candidates = (addresses + peer.address).distinct().filter {
-        it.endsWith(":$servicePort") && privateAddress(it.substringBefore(':'))
-    }.take(32)
-    val results = candidates.map { endpoint ->
-        async(Dispatchers.IO) {
-            runCatching {
-                val candidate = peer.at(endpoint)
-                val start = System.nanoTime()
-                candidate.request("hello", JSONObject())
-                Triple(candidate, sameSubnet(endpoint), System.nanoTime() - start)
-            }.getOrNull()
-        }
-    }.awaitAll().filterNotNull()
-    results.sortedWith(compareByDescending<Triple<PocketPeer, Boolean, Long>> { it.second }.thenBy { it.third })
-        .firstOrNull()?.first ?: peer
+internal fun routeCandidates(addresses: List<String>, vpn: Boolean): List<String> = addresses.distinct().filter {
+    val host = it.substringBefore(':')
+    it == "$host:$servicePort" && when (syncNetwork(host)) {
+        SyncNetwork.LAN -> true
+        SyncNetwork.TAILSCALE -> vpn
+        null -> false
+    }
+}.take(32)
+
+internal fun cachedRoutes(current: String, advertised: List<String>, previous: List<String>): Set<String> {
+    val valid = routeCandidates(listOf(current) + advertised, vpn = true)
+    val tailnet = valid.firstOrNull { syncNetwork(it.substringBefore(':')) == SyncNetwork.TAILSCALE }
+        ?: routeCandidates(previous, vpn = true).firstOrNull { syncNetwork(it.substringBefore(':')) == SyncNetwork.TAILSCALE }
+    return (listOfNotNull(tailnet) + valid).distinct().take(16).toSet()
+}
+
+internal suspend fun selectRoute(candidates: List<String>, nearby: (String) -> Boolean, latency: (String) -> Long?): String = coroutineScope {
+    val (direct, remote) = candidates.partition(nearby)
+    for (group in listOf(direct, remote)) {
+        val fastest = group.map { endpoint ->
+            async(Dispatchers.IO) { latency(endpoint)?.let { endpoint to it } }
+        }.awaitAll().filterNotNull().minByOrNull { it.second }
+        if (fastest != null) return@coroutineScope fastest.first
+    }
+    throw java.io.IOException("同步地址暂时不可达")
+}
+
+internal suspend fun bestPeer(peer: PocketPeer, addresses: List<String>, tailnet: TailnetRoute?): PocketPeer {
+    val candidates = routeCandidates(listOf(peer.address) + addresses, tailnet != null)
+    val links = kotlinx.coroutines.withContext(Dispatchers.IO) { interfaces() }
+    val selected = selectRoute(candidates, { sameSubnet(it, links) }) { endpoint ->
+        runCatching {
+            val candidate = peer.at(endpoint, tailnet)
+            val start = System.nanoTime()
+            candidate.request("hello", JSONObject())
+            System.nanoTime() - start
+        }.getOrNull()
+    }
+    return peer.at(selected, tailnet)
 }
 
 internal class PocketDiscovery(context: Context) {
@@ -101,7 +150,7 @@ internal class PocketDiscovery(context: Context) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     listener.receive(packet)
                     val address = packet.address.hostAddress.orEmpty()
-                    if (!privateAddress(address) || packet.length == buffer.size) continue
+                    if (packet.length == buffer.size) continue
                     val announcement = discoveryAnnouncement(address, String(packet.data, packet.offset, packet.length, Charsets.UTF_8)) ?: continue
                     synchronized(this) {
                         if (socket === listener) {

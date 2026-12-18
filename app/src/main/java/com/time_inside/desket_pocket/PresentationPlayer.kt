@@ -69,10 +69,11 @@ private data class Track(
 
 private data class RunningTrack(val track: Track, val startedAt: Double)
 private data class Cue(val end: Int, val emotion: String)
+internal fun speechDuration(length: Int) = (length * 105L).coerceIn(650L, 5000L)
 private data class Speech(val id: String, val version: Long, val start: Long, val offset: Int, val cues: List<Cue>,
     val enter: String, val settle: String, val speaking: Boolean) {
     val length = cues.lastOrNull()?.end ?: 0
-    val duration = (length * 105L).coerceIn(650L, 5000L)
+    val duration = speechDuration(length)
     val hold = (length * 120L).coerceIn(2600L, 6500L)
 }
 private val mouthCycle = listOf(0, 1, 0, 2, 0, 0, 1, 0)
