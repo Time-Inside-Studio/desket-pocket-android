@@ -501,6 +501,42 @@ test('pose regions, repeated touches and authored reactions drive the character'
   expect(torso.view.replyId).not.toBe(head.view.replyId);
 });
 
+test('wardrobe merges package states and frames both expression previews', async () => {
+  const variant = structuredClone(pack);
+  const { assets, poses } = variant.appearance.composition;
+  Object.assign(poses.standing, { width: 400, height: 800, runtimeEyes: { neutral: 'eyes' } });
+  assets.eyes = { ...assets.body, x: 100, y: 70, width: 80, height: 20, order: 20 };
+  poses.sitting = { ...poses.standing, contentTop: .3, runtimeEyes: { neutral: 'seatedEyes' } };
+  assets.seatedEyes = { ...assets.eyes, y: 310 };
+  variant.appearanceRules.poseNames.sitting = '坐姿';
+  const scope = 'standing:base';
+  variant.wardrobe = { substates: { [scope]: [{ id: 'art', name: '原图 · 普通' }, { id: 'wet', name: '重复状态' }] } };
+  variant.clothing = { substates: { [scope]: [{ id: 'wet', name: '湿身', bodyKind: 'wet' }] } };
+  const call = boot();
+  await call('runtime.start', { pack: variant, instanceId: 'wardrobe-test', assetRevision: 'package' });
+  const { cards } = (await call('wardrobe.open')).view.wardrobe;
+  expect(cards).toContainEqual(expect.objectContaining({ id: 'substate:art', section: '着装状态' }));
+  expect(cards).toContainEqual(expect.objectContaining({ id: 'substate:wet', section: '特殊状态组合' }));
+  expect(cards.filter((item: { id: string }) => item.id === 'substate:wet')).toHaveLength(1);
+  const { preview, comparison } = (await call('wardrobe.tab', { tab: 'expression' })).view.wardrobe;
+  expect(preview.height).toBeLessThan(30);
+  expect(preview.width).toBe(preview.height);
+  expect(comparison).toEqual(preview);
+  const seated = (await call('wardrobe.pose', { pose: 'sitting' })).view.wardrobe.preview;
+  expect(seated.pose).toBe('sitting');
+  expect(seated.height).toBe(preview.height);
+  const eyePosition = (frame: { pool: { assetId: string; y: number }[] }, id: string) => frame.pool.find(layer => layer.assetId === id)?.y;
+  expect(eyePosition(seated, 'seatedEyes')).toBe(eyePosition(preview, 'eyes'));
+  assets.seatedEyes.height = 800;
+  const fallback = boot();
+  await fallback('runtime.start', { pack: variant, instanceId: 'fallback', assetRevision: 'package' });
+  await fallback('wardrobe.open');
+  await fallback('wardrobe.tab', { tab: 'expression' });
+  const cropped = (await fallback('wardrobe.pose', { pose: 'sitting' })).view.wardrobe.preview;
+  expect(cropped.height).toBe(35);
+  expect(eyePosition(cropped, 'seatedEyes')).toBeCloseTo(8.75);
+});
+
 test('a layered package sends reusable expressions and alternate outfits to the Player', async () => {
   const variant = structuredClone(pack);
   const { assets, poses } = variant.appearance.composition;

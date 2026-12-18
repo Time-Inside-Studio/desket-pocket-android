@@ -134,6 +134,27 @@
     sessions.set(session.id, { info: session, messages, history: state.history });
   }
 
+  function wardrobePresets(pack) {
+    const { presets: base = {}, wardrobe: extra = {}, clothing = {} } = pack;
+    const entries = { ...base.entries, ...extra.entries, ...clothing.entries };
+    const sources = [clothing, base, extra];
+    const assetPrivacy = Object.fromEntries(sources.flatMap(source => Object.entries(source.assetPrivacy || {}).filter(([, restricted]) => restricted)));
+    const scopes = new Set(sources.flatMap(source => Object.keys(source.substates || {})));
+    const substates = Object.fromEntries([...scopes].map(scope => {
+      const seen = new Set();
+      const items = sources.flatMap(source => source.substates?.[scope] || []).filter(item => {
+        if (typeof item?.id !== 'string' || !item.id || seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+      return [scope, items.map(item => {
+        const { displayName, ...meta } = clothing.annotations?.[`${scope}:${item.id}`] || {};
+        return { ...item, ...meta, id: item.id, name: displayName || item.name };
+      })];
+    }));
+    return { ...base, entries, substates, assetPrivacy };
+  }
+
   function wardrobeView() {
     const draft = wardrobe.view();
     if (!draft.draft) { wardrobeCache = null; return null; }
@@ -145,31 +166,59 @@
       enabled: !!appearance.composition.poses[id]?.bodies[candidate.outfit] }));
     const cards = wardrobeCatalog.build(tab, candidate, state.settings, previewPose, presets)
       .filter(card => tab !== 'outfit' || card.enabled);
-    const preview = scene(null, candidate, null, true);
+    const states = new Map((presets.substates[`${previewPose}:${candidate.outfit}`] || []).map(item => [item.id, item]));
+    const face = frame => tab === 'expression' && !appearance.composition.poses[frame.pose]?.back ? faceThumbnail(frame) : frame;
+    const preview = face(scene(null, { ...candidate, pose: previewPose }, null, true));
     for (const card of cards) {
+      const kind = card.id.split(':', 1)[0];
+      if (kind === 'substate') {
+        const item = states.get(card.id.slice('substate:'.length));
+        const basic = !item || (item.opening !== 'open' && (item.bodyKind === 'normal' ||
+          (!item.bodyKind && (item.wear || ['original', 'fixed'].includes(core.substateCatalog.group(item.name))))));
+        card.section = basic ? '着装状态' : '特殊状态组合';
+      } else {
+        card.section = { outfit: '衣服', shoes: '鞋履', headwear: '头饰', waist: '腰饰', pose: '姿态',
+          front: '表情', expression: '表情', eyes: '眼睛', mouth: '嘴型', blush: '脸红' }[kind] || kind;
+      }
       if (!card.enabled) continue;
       const option = roles.validateSettings({ ...candidate, ...card.patch, pose: card.previewPose || previewPose }, state.settings);
-      const thumbnail = card.selected ? preview : scene(null, option, null, true);
-      card.thumbnail = tab === 'expression' && !appearance.composition.poses[thumbnail.pose]?.back
-        ? faceThumbnail(thumbnail) : thumbnail;
+      card.thumbnail = card.selected && card.id !== 'blush' ? preview : face(scene(null, option, null, true));
     }
-    const value = { ...draft, poses, previewPose, fixPose, tab, cards, preview };
+    const comparison = tab === 'expression' ? face(scene(null, state.settings, null, true)) : undefined;
+    const value = { ...draft, poses, previewPose, fixPose, tab, cards, preview, comparison };
     wardrobeCache = { key, value };
     return value;
   }
 
   function faceThumbnail(frame) {
-    const face = frame.pool.filter(layer => layer.dynamic);
-    const left = face.length ? Math.min(...face.map(layer => layer.x)) : 0;
-    const top = face.length ? Math.min(...face.map(layer => layer.y)) : 0;
-    const right = face.length ? Math.max(...face.map(layer => layer.x + layer.width)) : frame.width;
-    const bottom = face.length ? Math.max(...face.map(layer => layer.y + layer.height)) : frame.height;
-    const margin = Math.max(right - left, bottom - top) * .4;
-    const fallback = bottom - top > frame.height * .58;
-    const originX = fallback ? 0 : Math.max(0, Math.floor(left - margin));
-    const originY = fallback ? 0 : Math.max(0, Math.floor(top - margin));
-    return { ...frame, width: fallback ? frame.width : Math.max(1, Math.min(frame.width, Math.ceil(right + margin)) - originX),
-      height: fallback ? Math.ceil(frame.height * .58) : Math.max(1, Math.min(frame.height, Math.ceil(bottom + margin)) - originY),
+    const face = frame.pool.filter(layer => layer.dynamic && layer.opacity > 0).map(layer => {
+      const angle = layer.rotation * Math.PI / 180;
+      const cosine = Math.abs(Math.cos(angle)), sine = Math.abs(Math.sin(angle));
+      const width = (layer.width * cosine + layer.height * sine) * layer.scale;
+      const height = (layer.height * cosine + layer.width * sine) * layer.scale;
+      return { x: layer.x + (layer.width - width) / 2, y: layer.y + (layer.height - height) / 2, width, height };
+    }).filter(part => part.height > 0 && part.width > 0 && part.height < frame.height * .55 && part.width < frame.width * .9 &&
+      part.x < frame.width && part.y < frame.height && part.x + part.width > 0 && part.y + part.height > 0);
+    const { anchorProfiles, poses } = appearance.composition;
+    const pose = anchorProfiles?.poses?.[frame.pose], outfit = pose?.outfits?.[frame.outfit];
+    const head = [outfit?.states?.[frame.substate], outfit?.defaults, pose?.defaults, anchorProfiles?.defaults, poses[frame.pose]?.anchors]
+      .map(profile => profile?.head).find(point => point && [point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1));
+    const start = Math.max(0, Math.min(.95, head ? head.y - .06 : frame.contentTop));
+    let height = Math.max(1, Math.ceil(frame.height * Math.min(.42, (1 - start) * .5))), width = Math.min(frame.width, height);
+    let originX = Math.max(0, Math.min(frame.width - width, Math.round(frame.width * (head?.x ?? .5) - width / 2)));
+    let originY = Math.floor(start * frame.height);
+    if (face.length) {
+      const left = Math.min(...face.map(layer => layer.x));
+      const top = Math.min(...face.map(layer => layer.y));
+      const right = Math.max(...face.map(layer => layer.x + layer.width));
+      const bottom = Math.max(...face.map(layer => layer.y + layer.height));
+      const size = Math.ceil(Math.max(right - left, bottom - top, frame.height * .12) * 1.65);
+      width = Math.min(frame.width, size);
+      height = Math.min(frame.height, size);
+      originX = Math.max(0, Math.min(frame.width - width, Math.floor((left + right - width) / 2)));
+      originY = Math.max(0, Math.min(frame.height - height, Math.floor((top + bottom - height) / 2)));
+    }
+    return { ...frame, width, height,
       pool: frame.pool.map(layer => ({ ...layer, x: layer.x - originX, y: layer.y - originY })) };
   }
 
@@ -265,11 +314,13 @@
         const standard = [...selected.ids, ...Object.values(extras).filter(Boolean)].filter(id => assets[id]);
         const mapped = (assetId, layer = {}) => {
           const { x, y, width, height } = assets[assetId];
-          const left = project ? (project.width - width) / 2 + (layer.x || 0) : x;
-          const top = project ? (project.height - height) / 2 + (layer.y || 0) : y;
+          const facial = ['eyes', 'mouth', 'blush'].includes(layer.slot) || Object.values(extras).includes(assetId);
+          const placed = facial && layer.follow && !layer.x && !layer.y && project.width === selected.info.width && project.height === selected.info.height;
+          const left = project && !placed ? (project.width - width) / 2 + (layer.x || 0) : x;
+          const top = project && !placed ? (project.height - height) / 2 + (layer.y || 0) : y;
           return { assetId, x: left * unit, y: top * unit, width: width * unit, height: height * unit,
             rotation: layer.rotation || 0, scale: layer.scale ?? 1, opacity: layer.opacity ?? 1,
-            dynamic: Object.values(extras).includes(assetId) || layer.frames?.length > 1,
+            dynamic: facial || !preview && layer.frames?.length > 1,
             ...(!preview && layer.frames?.length > 1 ? { frames: layer.frames, fps: Math.max(1, Math.min(24, Math.round(project.states[0].fps || 8))) } : {}) };
         };
         if (!project?.states?.[0]?.layers?.length) return standard.sort((left, right) => assets[left].order - assets[right].order).map(id => mapped(id));
@@ -376,7 +427,7 @@
           companion = saved?.companion ?? core.companionStore.defaults();
           setupCare();
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
-          presets = pack.presets ?? { entries: {}, substates: {} };
+          presets = wardrobePresets(pack);
           const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
             assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })),
             composition: role.composition, fileExists: file => Object.values(appearance.composition.assets).some(asset => asset.file === file) });

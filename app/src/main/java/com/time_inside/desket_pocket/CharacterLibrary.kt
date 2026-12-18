@@ -18,7 +18,7 @@ internal fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256").d
 
 private val identifier = Regex("[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+")
 private val versionPattern = Regex("[0-9A-Za-z.\\-+]{1,80}")
-private val resourceKeys = setOf("appearance", "profile", "persona", "behavior", "interactionRules", "appearanceRules", "presets",
+private val resourceKeys = setOf("appearance", "profile", "persona", "behavior", "interactionRules", "appearanceRules", "presets", "wardrobe", "clothing",
     "relationship", "canonRules", "dialogue", "facts", "canonContext", "interactionDialogue", "layeredDialogue", "archive")
 private val required = setOf("appearance", "profile", "persona", "behavior", "interactionRules", "appearanceRules")
 private const val maxMetadata = 8 * 1024 * 1024

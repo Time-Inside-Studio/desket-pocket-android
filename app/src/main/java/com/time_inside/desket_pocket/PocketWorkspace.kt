@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -1465,8 +1466,9 @@ private fun WardrobePage(model: PocketViewModel, pocket: PocketState) {
                         )
                     )
             ) {
-                if (pressed) LiveCharacter(model, Modifier.fillMaxSize().padding(10.dp))
-                else OutfitPreview(model, preview, false, Modifier.fillMaxSize().padding(10.dp))
+                val comparison = wardrobe.optJSONObject("comparison")
+                if (pressed && comparison == null) LiveCharacter(model, Modifier.fillMaxSize().padding(10.dp))
+                else OutfitPreview(model, if (pressed) comparison ?: preview else preview, false, Modifier.fillMaxSize().padding(10.dp))
 
                 StatusPill(
                     text = if (pressed) "当前搭配" else "试穿预览",
@@ -1527,7 +1529,7 @@ private fun WardrobeChoices(
             }
         }
 
-        val cards = wardrobe.rows("cards")
+        val sections = remember(wardrobe) { wardrobe.rows("cards").groupBy { it.getString("section") } }
         androidx.compose.runtime.key(tab) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(96.dp),
@@ -1536,59 +1538,17 @@ private fun WardrobeChoices(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 4.dp),
             ) {
-                items(cards, key = { it.getString("id") }) { card ->
-                    val selected = card.optBoolean("selected")
-                    val applied = card.optBoolean("applied")
-                    val available = card.optBoolean("enabled")
-                    Surface(
-                        selected = selected,
-                        enabled = enabled && available,
-                        onClick = { model.command("wardrobe.select", json("id" to card.getString("id"))) },
-                        shape = MaterialTheme.shapes.medium,
-                        color = when {
-                            selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                            else -> MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        border = when {
-                            selected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                            applied -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            else -> null
-                        },
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(78.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val thumbnail = card.optJSONObject("thumbnail")
-                                if (thumbnail != null) {
-                                    OutfitPreview(model, thumbnail, true, Modifier.fillMaxSize())
-                                } else {
-                                    Text("不可用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (selected || applied) {
-                                    StatusPill(
-                                        text = if (applied) "当前" else "待应用",
-                                        containerColor = if (applied) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary,
-                                        contentColor = if (applied) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.align(Alignment.TopEnd),
-                                    )
-                                }
+                sections.forEach { (section, cards) ->
+                    if (sections.size > 1) {
+                        item(key = "heading:$section", span = { GridItemSpan(maxLineSpan) }) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(section, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
                             }
-                            Text(
-                                text = card.getString("label"),
-                                textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
+                    }
+                    items(cards, key = { it.getString("id") }) { card ->
+                        WardrobeCard(model, card, enabled)
                     }
                 }
             }
@@ -1623,6 +1583,49 @@ private fun WardrobeChoices(
                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("应用搭配")
+            }
+        }
+    }
+}
+
+@Composable
+private fun WardrobeCard(model: PocketViewModel, card: JSONObject, enabled: Boolean) {
+    val selected = card.optBoolean("selected")
+    val applied = card.optBoolean("applied")
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().height(144.dp),
+        selected = selected,
+        enabled = enabled && card.optBoolean("enabled"),
+        onClick = { model.command("wardrobe.select", json("id" to card.getString("id"))) },
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) colors.primaryContainer.copy(alpha = 0.85f) else colors.surfaceContainerLow,
+        border = when {
+            selected -> BorderStroke(2.dp, colors.primary)
+            applied -> BorderStroke(1.dp, colors.outlineVariant)
+            else -> null
+        },
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                val thumbnail = card.optJSONObject("thumbnail")
+                if (thumbnail != null) OutfitPreview(model, thumbnail, true, Modifier.fillMaxSize())
+                else Text("不可用", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+            Text(card.getString("label"), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.height(24.dp), contentAlignment = Alignment.Center) {
+                if (selected || applied) {
+                    StatusPill(
+                        text = if (applied) "当前" else "待应用",
+                        containerColor = if (applied) colors.surfaceContainerHighest else colors.primary,
+                        contentColor = if (applied) colors.onSurfaceVariant else colors.onPrimary,
+                    )
+                }
             }
         }
     }
