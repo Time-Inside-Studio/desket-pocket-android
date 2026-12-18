@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,23 +57,22 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,11 +90,18 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -112,6 +119,11 @@ internal enum class ChatSize(val fraction: Float, val nextLabel: String) {
 @Composable
 private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: ChatSize, resize: (ChatSize) -> Unit, onSessions: () -> Unit) {
     val sessionId = pocket.details.getJSONObject("session").getString("id")
+    DisposableEffect(model, drawer != ChatSize.Compact && model.foreground) {
+        val visible = drawer != ChatSize.Compact && model.foreground
+        if (visible) model.assistVisible(true)
+        onDispose { if (visible) model.assistVisible(false) }
+    }
     val pending = model.pendingChat
     val partial = if (pending != null) model.pendingReply else ""
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
@@ -480,6 +492,43 @@ private fun ChatComposer(
     send: () -> Unit,
 ) {
     val draft = model.draft
+    var editor by remember(model.currentCharacter?.key, model.state?.details?.optJSONObject("session")?.optString("id")) {
+        mutableStateOf(TextFieldValue(draft.dialogue, TextRange(draft.dialogue.length)))
+    }
+    val field = if (editor.text == draft.dialogue) editor else TextFieldValue(draft.dialogue, TextRange(draft.dialogue.length))
+    LaunchedEffect(model.currentCharacter?.key, model.state?.details?.optJSONObject("session")?.optString("id")) {
+        model.completionReady = false
+    }
+    LaunchedEffect(field) { if (editor.text != field.text) editor = field }
+    if (model.suggestions.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (suggestion in model.suggestions) {
+                FilterChip(
+                    selected = false,
+                    enabled = enabled,
+                    onClick = {
+                        if (suggestion in model.suggestions && model.send(ChatDraft(suggestion))) {
+                            showAction(false)
+                            expand()
+                        }
+                    },
+                    label = { Text(suggestion, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+        }
+    }
+    if (model.completion.isNotEmpty()) {
+        TextButton(
+            onClick = { model.acceptCompletion() },
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        ) {
+            Text("补全：${model.completion}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
     if (actionVisible || draft.action.isNotEmpty()) {
         OutlinedTextField(
             value = draft.action,
@@ -507,9 +556,20 @@ private fun ChatComposer(
             }
         }
         OutlinedTextField(
-            value = draft.dialogue,
-            onValueChange = { if (it.length <= 2000) model.draft = model.draft.copy(dialogue = it) },
-            modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) expand() },
+            value = field,
+            onValueChange = { value ->
+                if (value.text.length <= 2000) {
+                    editor = value
+                    model.completionReady = value.composition == null && value.selection == TextRange(value.text.length)
+                    model.draft = model.draft.copy(dialogue = value.text)
+                }
+            },
+            modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) expand() }.onPreviewKeyEvent { event ->
+                if (event.key == Key.Tab && event.type == KeyEventType.KeyDown && model.completion.isNotEmpty()) {
+                    model.acceptCompletion()
+                    true
+                } else false
+            },
             placeholder = { Text("和 $name 说句话…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             maxLines = 4,
             shape = RoundedCornerShape(24.dp),
@@ -528,7 +588,6 @@ private fun ChatComposer(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CompanionScene(
     model: PocketViewModel,
@@ -537,12 +596,8 @@ internal fun CompanionScene(
     drawer: ChatSize,
     resize: (ChatSize) -> Unit,
     sessions: () -> Unit,
-    menuDestinations: @Composable (dismiss: () -> Unit) -> Unit,
+    openMenu: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
-    val enabled = model.foreground && !model.busy
-    var menu by rememberSaveable { mutableStateOf(false) }
-
     val topPadding by animateDpAsState(
         targetValue = if (model.showMeters) 136.dp else 68.dp,
         animationSpec = tween(durationMillis = PocketMotion.Medium1, easing = PocketMotion.Emphasized),
@@ -608,7 +663,7 @@ internal fun CompanionScene(
                     }
                 }
             }
-            FilledTonalIconButton(onClick = { menu = true }) {
+            FilledTonalIconButton(onClick = openMenu) {
                 Icon(Icons.Default.MoreVert, contentDescription = "陪伴菜单")
             }
         }
@@ -642,87 +697,34 @@ internal fun CompanionScene(
 
         ChatDrawer(model, pocket, drawer, resize, sessions)
     }
+}
 
-    // Companion Menu Bottom Sheet
-    if (menu) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { menu = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(pocket.name, style = MaterialTheme.typography.titleLarge)
-                    StatusPill(
-                        text = if (pocket.sleeping) "休息中" else "正在陪伴",
-                        containerColor = if (pocket.sleeping) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = if (pocket.sleeping) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-
-                // 3-Column Expressive Care Grid
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CareActionCard(
-                        icon = PocketIcons.Feed,
-                        label = "喂食",
-                        enabled = enabled,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            menu = false
-                            model.action("feed")
-                        },
-                    )
-                    CareActionCard(
-                        icon = PocketIcons.Play,
-                        label = "玩耍",
-                        enabled = enabled,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            menu = false
-                            model.action("play")
-                        },
-                    )
-                    CareActionCard(
-                        icon = if (pocket.sleeping) PocketIcons.Wake else PocketIcons.Sleep,
-                        label = if (pocket.sleeping) "唤醒" else "休息",
-                        enabled = enabled,
-                        highlighted = pocket.sleeping,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            menu = false
-                            model.action("rest")
-                        },
-                    )
-                }
-
-                GroupedSurface {
-                    MeterSwitch(model)
-                }
-
-                menuDestinations { menu = false }
-            }
+@Composable
+internal fun CompanionControls(model: PocketViewModel, pocket: PocketState, returnToStage: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    val enabled = model.foreground && !model.busy
+    fun perform(action: String) {
+        if (model.action(action)) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            returnToStage()
         }
     }
-
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(pocket.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        StatusPill(if (pocket.sleeping) "休息中" else "正在陪伴")
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CareActionCard(PocketIcons.Feed, "喂食", enabled, Modifier.weight(1f)) { perform("feed") }
+        CareActionCard(PocketIcons.Play, "玩耍", enabled, Modifier.weight(1f)) { perform("play") }
+        CareActionCard(
+            icon = if (pocket.sleeping) PocketIcons.Wake else PocketIcons.Sleep,
+            label = if (pocket.sleeping) "唤醒" else "休息",
+            enabled = enabled,
+            highlighted = pocket.sleeping,
+            modifier = Modifier.weight(1f),
+        ) { perform("rest") }
+    }
+    GroupedSurface { MeterSwitch(model) }
 }
 
 @Composable
@@ -760,7 +762,9 @@ internal fun OverlaySwitch(model: PocketViewModel) {
         if (enabled && !Settings.canDrawOverlays(context)) request = true else model.enableOverlay(enabled)
     }
     if (model.overlayHidden) {
-        TextButton(onClick = { model.setHidden(false) }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("恢复悬浮角色") }
+        IconButton(onClick = { model.setHidden(false) }, modifier = Modifier.padding(horizontal = 16.dp)) {
+            Icon(PocketIcons.Visibility, contentDescription = "恢复悬浮角色")
+        }
     }
     if (request) {
         AlertDialog(

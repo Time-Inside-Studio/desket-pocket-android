@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -113,6 +115,7 @@ internal fun JSONArray?.strings(): List<String> = this?.let { rows -> (0 until r
 private enum class Page(val title: String) {
     Home("我的空间"),
     Companion("陪伴"),
+    CompanionMenu("陪伴菜单"),
     Characters("角色库"),
     Extras("管理"),
     Relations("人物关系网"),
@@ -150,6 +153,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     var highlighted by rememberSaveable { mutableStateOf("") }
     var discard by rememberSaveable { mutableStateOf(false) }
     var confirmStop by rememberSaveable { mutableStateOf(false) }
+    val menuScroll = rememberScrollState()
     val messages = remember { SnackbarHostState() }
     val enabled = model.foreground && !model.busy
     val pocket = model.state
@@ -220,6 +224,16 @@ internal fun PocketWorkspace(model: PocketViewModel) {
 
     val topLevel = page in topLevelPages
     val stage = page == Page.Companion && pocket != null
+    LaunchedEffect(stage) { model.careStage = stage }
+    LaunchedEffect(model.openCare, enabled) {
+        val character = model.openCare ?: return@LaunchedEffect
+        if (!enabled) return@LaunchedEffect
+        if (character == model.currentCharacter?.id) {
+            root(Page.Companion)
+            drawer = ChatSize.Half
+        }
+        model.openCare = null
+    }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val modelSaved = model.modelSettings
     val modelBadge = when {
@@ -468,7 +482,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             GroupedDivider()
                             DestinationRow(
                                 title = "资源包管理",
-                                detail = "导入角色包，浏览已同步的角色集合",
+                                detail = "导入、查看和卸载角色包与集合包",
                                 icon = PocketIcons.Package,
                                 badge = "${model.libraryEntries.size + model.collections.size} 个",
                                 onClick = { open(Page.Resources) },
@@ -505,47 +519,52 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             drawer = drawer,
                             resize = { drawer = it },
                             sessions = { open(Page.Sessions) },
-                        ) { dismiss ->
+                            openMenu = { open(Page.CompanionMenu) },
+                        )
+                    }
+                    Page.CompanionMenu -> if (pocket != null) {
+                        PageBody(scroll = menuScroll) {
+                            CompanionControls(model, pocket, ::leave)
                             SectionLabel("互动与装扮")
                             GroupedSurface {
                                 DestinationRow("会话管理", "新建、切换与整理会话", PocketIcons.Sessions) {
-                                    dismiss(); open(Page.Sessions)
+                                    open(Page.Sessions)
                                 }
                                 GroupedDivider()
                                 DestinationRow("衣柜", "试穿衣服、配件、姿态与表情", PocketIcons.Wardrobe, enabled = enabled) {
-                                    dismiss(); open(Page.Wardrobe)
+                                    open(Page.Wardrobe)
                                 }
                             }
                             SectionLabel("记忆与日程")
                             GroupedSurface {
                                 DestinationRow("记忆总结", "管理长期记忆与自动整理", PocketIcons.Memory) {
-                                    dismiss(); open(Page.Memory)
+                                    open(Page.Memory)
                                 }
                                 GroupedDivider()
                                 DestinationRow("重要事件", "设置纪念日、日程与提醒", PocketIcons.Event) {
-                                    dismiss(); open(Page.Events)
+                                    open(Page.Events)
                                 }
                                 GroupedDivider()
                                 DestinationRow("个人世界书", "补充背景设定与关键词词条", PocketIcons.Worldbook) {
-                                    dismiss(); open(Page.Worldbook)
+                                    open(Page.Worldbook)
                                 }
                             }
                             SectionLabel("角色资料")
                             GroupedSurface {
                                 DestinationRow("角色档案", "查看角色设定与随包文档", PocketIcons.Archive) {
-                                    dismiss(); open(Page.Archive)
+                                    open(Page.Archive)
                                 }
                                 GroupedDivider()
                                 DestinationRow("角色设置", "称呼、相处关系与备注", PocketIcons.Tune) {
-                                    dismiss(); open(Page.Preferences)
+                                    open(Page.Preferences)
                                 }
                                 GroupedDivider()
                                 DestinationRow("人物关系网", "浏览角色关联人物", PocketIcons.Relations) {
-                                    dismiss(); open(Page.Relations)
+                                    open(Page.Relations)
                                 }
                                 GroupedDivider()
                                 DestinationRow("应用设置", "悬浮窗、对话背景、声音和设备同步", Icons.Default.Settings) {
-                                    dismiss(); open(Page.Settings)
+                                    open(Page.Settings)
                                 }
                             }
                             GroupedSurface(
@@ -558,7 +577,6 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                     enabled = enabled,
                                     destructive = true,
                                 ) {
-                                    dismiss()
                                     confirmStop = true
                                 }
                             }
@@ -567,6 +585,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Sessions -> pocket?.let { SessionsPage(model, it) {
                         if (drawer == ChatSize.Compact) drawer = ChatSize.Half
                         leave()
+                        if (page == Page.CompanionMenu) leave()
                     } }
                     Page.Wardrobe -> pocket?.let { WardrobePage(model, it) }
                     Page.Memory -> pocket?.let { MemoryPage(model, it) }
@@ -628,13 +647,18 @@ internal fun PocketWorkspace(model: PocketViewModel) {
 
     // Installed Confirmation Dialog
     model.installed?.let { entry ->
+        val collection = model.collections.any { it.key == entry.key }
         AlertDialog(
             onDismissRequest = model::dismissInstallation,
             icon = { Icon(Icons.Default.Check, contentDescription = null) },
             title = { Text("安装完成") },
-            text = { Text("${entry.name}（${entry.version}）已加入角色库，前往角色库即可启动陪伴。") },
+            text = { Text(if (collection) "${entry.name}（${entry.version}）已加入资源包，可查看集合成员。"
+                else "${entry.name}（${entry.version}）已加入角色库，前往角色库即可启动陪伴。") },
             confirmButton = {
-                Button(onClick = { model.dismissInstallation(); showCharacter(entry) }) { Text("查看角色") }
+                Button(onClick = {
+                    model.dismissInstallation()
+                    if (collection) open(Page.Resources) else showCharacter(entry)
+                }) { Text(if (collection) "查看集合" else "查看角色") }
             },
             dismissButton = {
                 TextButton(onClick = model::dismissInstallation) { Text("完成") }
@@ -684,7 +708,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 TextButton(
                     onClick = {
                         confirmStop = false
-                        model.command("character.stop")
+                        if (model.command("character.stop")) root(Page.Home)
                     },
                     enabled = enabled,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -944,6 +968,33 @@ private fun QuickHubCard(
 }
 
 @Composable
+private fun UninstallButton(model: PocketViewModel, key: String, name: String, version: String, collection: Boolean = false) {
+    var confirming by rememberSaveable(key) { mutableStateOf(false) }
+    val enabled = model.foreground && !model.busy
+    val active = key == model.currentCharacter?.key
+    IconButton(onClick = { confirming = true }, enabled = enabled) {
+        Icon(Icons.Default.Delete, contentDescription = "卸载 $name v$version")
+    }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("卸载 $name v$version？") },
+            text = { Text(buildString {
+                if (active) append("将先保存进度并停止当前陪伴。\n")
+                append(if (collection) "仅移除本机的集合包，保留成员角色包。" else "仅移除本机的这个版本，保留角色存档、聊天记录和其他版本。")
+                append("设备同步会跳过此版本，可通过导入 .petpkg 重新安装。")
+            }) },
+            confirmButton = {
+                TextButton(enabled = enabled, onClick = {
+                    if (model.command("package.uninstall", json("key" to key))) confirming = false
+                }) { Text(if (active) "保存并卸载" else "卸载", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
 private fun ResourcesPage(
     model: PocketViewModel,
     enabled: Boolean,
@@ -957,10 +1008,13 @@ private fun ResourcesPage(
             for (collection in model.collections) {
                 val available = collection.members.mapNotNull(installed::get)
                 Section(collection.name, "v${collection.version} · 已安装 ${available.size} / ${collection.members.size} 位成员") {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (member in available) {
-                            FilledTonalButton(onClick = { onShowCharacter(member) }, enabled = enabled) { Text(member.name) }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (member in available) {
+                                FilledTonalButton(onClick = { onShowCharacter(member) }, enabled = enabled) { Text(member.name) }
+                            }
                         }
+                        UninstallButton(model, collection.key, collection.name, collection.version, collection = true)
                     }
                 }
             }
@@ -1011,11 +1065,7 @@ private fun ResourcesPage(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            StatusPill(
-                                text = "查看",
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            UninstallButton(model, entry.key, entry.name, entry.version)
                         }
                     }
                 }
@@ -1127,6 +1177,7 @@ private fun CharacterList(
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
+                        UninstallButton(model, entry.key, entry.name, entry.version)
                     }
 
                     if (versions.size > 1) {
@@ -1305,12 +1356,13 @@ private fun LibraryPrompt(onBrowse: () -> Unit) {
 @Composable
 internal fun PageBody(
     bottomPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    scroll: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         content = content,

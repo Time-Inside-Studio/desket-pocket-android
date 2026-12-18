@@ -51,6 +51,9 @@ internal class ModelConnection(context: Context) {
 
     suspend fun request(body: JSONObject, onDelta: suspend (String) -> Unit = {}): JSONObject = exchange("chat/completions", body, onDelta)
 
+    suspend fun requestAssist(body: JSONObject, expectedBase: String, completion: Boolean): JSONObject =
+        exchange("chat/completions", body, expectedBase = expectedBase, timeout = if (completion) 8000 else 20000)
+
     suspend fun test(memory: Boolean) {
         val model = view().getString(if (memory) "memoryModel" else "model")
         require(model.isNotBlank()) { "请先保存用途配置" }
@@ -64,19 +67,23 @@ internal class ModelConnection(context: Context) {
         return List(rows.length().coerceAtMost(500)) { rows.getJSONObject(it).getString("id") }.distinct().sorted()
     }
 
-    private suspend fun exchange(route: String, body: JSONObject?, onDelta: suspend (String) -> Unit = {}): JSONObject {
-        val base = settings.getString("baseUrl", "").orEmpty()
+    private suspend fun exchange(route: String, body: JSONObject?, onDelta: suspend (String) -> Unit = {},
+                                 expectedBase: String? = null, timeout: Int = 30_000): JSONObject {
+        val saved = settings.all
+        val base = saved["baseUrl"] as? String ?: ""
+        check(expectedBase == null || expectedBase == base && saved["enabled"] == true) { "模型设置已更新" }
         require(base.isNotEmpty()) { "请先保存接口地址" }
         origin(base)
         val location = base.removeSuffix("/chat/completions") + "/$route"
         val connection = URI(location).toURL().openConnection() as HttpsURLConnection
         try {
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 12_000
-            connection.readTimeout = 30_000
+            connection.connectTimeout = minOf(12_000, timeout)
+            connection.readTimeout = timeout
             val stream = body?.optBoolean("stream") == true
             connection.setRequestProperty("Accept", if (stream) "text/event-stream, application/json" else "application/json")
-            settings.getString("secret", null)?.let { connection.setRequestProperty("Authorization", "Bearer ${secret.decrypt(it)}") }
+            (saved["secret"] as? String)?.let { connection.setRequestProperty("Authorization", "Bearer ${secret.decrypt(it)}") }
+            currentCoroutineContext().ensureActive()
             if (body != null) {
                 connection.requestMethod = "POST"
                 connection.doOutput = true

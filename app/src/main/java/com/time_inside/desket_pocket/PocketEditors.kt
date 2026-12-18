@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -284,6 +285,13 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                                 )
                             }
                         }
+                    }
+                    IconButton(
+                        enabled = enabled && model.generatingTitle == null && session.optInt("messageCount") > 0,
+                        onClick = { model.regenerateTitle(id) },
+                    ) {
+                        if (model.generatingTitle == id) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp))
+                        else Icon(Icons.Default.Refresh, contentDescription = "重新生成标题")
                     }
                     IconButton(
                         enabled = enabled,
@@ -1520,6 +1528,9 @@ internal fun ModelPage(model: PocketViewModel) {
                 }
             }
         }
+
+        AssistSettings(model, enabled, serviceSaved)
+        ProactiveSettings(model, enabled)
     }
 
     if (test) {
@@ -1532,5 +1543,162 @@ internal fun ModelPage(model: PocketViewModel) {
             },
             dismissButton = { TextButton(onClick = { test = false }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun AssistSettings(model: PocketViewModel, enabled: Boolean, serviceSaved: Boolean) {
+    val saved = model.assistSettings
+    val title = saved.optJSONObject("title") ?: JSONObject()
+    val suggest = saved.optJSONObject("suggest") ?: JSONObject()
+    val complete = saved.optJSONObject("complete") ?: JSONObject()
+    var titleEnabled by rememberSaveable { mutableStateOf(title.optBoolean("enabled")) }
+    var suggestEnabled by rememberSaveable { mutableStateOf(suggest.optBoolean("enabled")) }
+    var completeEnabled by rememberSaveable { mutableStateOf(complete.optBoolean("enabled")) }
+    var titleModel by rememberSaveable { mutableStateOf(title.optString("model")) }
+    var suggestModel by rememberSaveable { mutableStateOf(suggest.optString("model")) }
+    var completeModel by rememberSaveable { mutableStateOf(complete.optString("model")) }
+    val characterKey = model.currentCharacter?.key
+    val prompts = remember(characterKey, model.assistSettings) { model.assistPrompts }
+    val globalPrompts = prompts.getJSONObject("global")
+    val characterPrompts = prompts.getJSONObject("character")
+    var titleGlobal by rememberSaveable { mutableStateOf(globalPrompts.optString("title")) }
+    var suggestGlobal by rememberSaveable { mutableStateOf(globalPrompts.optString("suggest")) }
+    var completeGlobal by rememberSaveable { mutableStateOf(globalPrompts.optString("complete")) }
+    var titleCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("title")) }
+    var suggestCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("suggest")) }
+    var completeCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("complete")) }
+
+    Section("3. 对话辅助", "模型留空时跟随文字聊天模型。启用回复补全后，输入中的草稿会发送到所选模型。") {
+        AssistOption("自动生成标题", titleEnabled, { titleEnabled = it }, titleModel, { titleModel = it }, model.availableModels, enabled, titleGlobal, { titleGlobal = it }, titleCharacter, { titleCharacter = it }, characterKey != null)
+        HorizontalDivider()
+        AssistOption("回复推荐", suggestEnabled, { suggestEnabled = it }, suggestModel, { suggestModel = it }, model.availableModels, enabled, suggestGlobal, { suggestGlobal = it }, suggestCharacter, { suggestCharacter = it }, characterKey != null)
+        HorizontalDivider()
+        AssistOption("回复补全", completeEnabled, { completeEnabled = it }, completeModel, { completeModel = it }, model.availableModels, enabled, completeGlobal, { completeGlobal = it }, completeCharacter, { completeCharacter = it }, characterKey != null)
+        FilledTonalButton(
+            onClick = { model.command("model.list") },
+            enabled = enabled && serviceSaved,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("检索可用模型") }
+        Button(
+            onClick = {
+                model.saveAssistSettings(json(
+                    "title" to json("enabled" to titleEnabled, "model" to titleModel.trim()),
+                    "suggest" to json("enabled" to suggestEnabled, "model" to suggestModel.trim()),
+                    "complete" to json("enabled" to completeEnabled, "model" to completeModel.trim()),
+                ), json(
+                    "global" to json("title" to titleGlobal, "suggest" to suggestGlobal, "complete" to completeGlobal),
+                    "character" to json("title" to titleCharacter, "suggest" to suggestCharacter, "complete" to completeCharacter),
+                ))
+            },
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("保存对话辅助设置") }
+    }
+}
+
+@Composable
+private fun AssistOption(
+    label: String,
+    active: Boolean,
+    setActive: (Boolean) -> Unit,
+    selectedModel: String,
+    setModel: (String) -> Unit,
+    availableModels: List<String>,
+    enabled: Boolean,
+    globalPrompt: String,
+    setGlobalPrompt: (String) -> Unit,
+    characterPrompt: String,
+    setCharacterPrompt: (String) -> Unit,
+    hasCharacter: Boolean,
+) {
+    var promptsExpanded by rememberSaveable { mutableStateOf(false) }
+    Toggle(label, active, enabled, setActive)
+    EditorField("$label 模型", selectedModel, setModel, 500, placeholder = "留空跟随文字聊天模型")
+    if (availableModels.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(selected = selectedModel.isEmpty(), onClick = { setModel("") }, label = { Text("跟随聊天模型") }, enabled = enabled)
+            for (value in availableModels) {
+                FilterChip(selected = selectedModel == value, onClick = { setModel(value) }, label = { Text(value) }, enabled = enabled)
+            }
+        }
+    }
+    TextButton(onClick = { promptsExpanded = !promptsExpanded }) {
+        Text(if (promptsExpanded) "收起提示词" else "编辑提示词")
+    }
+    if (promptsExpanded) {
+        Text("生成时先应用全局提示词，再叠加当前角色提示词。", style = MaterialTheme.typography.bodySmall)
+        EditorField("全局提示词", globalPrompt, setGlobalPrompt, 2000, multiline = true, supporting = "${globalPrompt.length}/2000")
+        if (hasCharacter) {
+            EditorField("当前角色提示词", characterPrompt, setCharacterPrompt, 2000, multiline = true, supporting = "${characterPrompt.length}/2000")
+        }
+    }
+}
+
+@Composable
+private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
+    val context = LocalContext.current
+    var showPermissionHelp by rememberSaveable { mutableStateOf(false) }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        showPermissionHelp = !granted || !PocketNotices.careAllowed(context)
+        model.enableCareNotifications(!showPermissionHelp)
+    }
+    val characterKey = model.currentCharacter?.key
+    val proactive = model.state?.details?.optJSONObject("proactive")
+    val config = proactive?.optJSONObject("config") ?: JSONObject()
+    var active by rememberSaveable(characterKey) { mutableStateOf(config.optBoolean("enabled")) }
+    var minHours by rememberSaveable(characterKey) { mutableStateOf(config.optDouble("minHours", 2.0).toString()) }
+    var maxHours by rememberSaveable(characterKey) { mutableStateOf(config.optDouble("maxHours", 6.0).toString()) }
+    var quietStart by rememberSaveable(characterKey) { mutableStateOf(config.optInt("quietStart", 23).toString()) }
+    var quietEnd by rememberSaveable(characterKey) { mutableStateOf(config.optInt("quietEnd", 8).toString()) }
+    var maxUnanswered by rememberSaveable(characterKey) { mutableStateOf(config.optInt("maxUnanswered", 2).toString()) }
+    val minimum = minHours.toDoubleOrNull()
+    val maximum = maxHours.toDoubleOrNull()
+    val start = quietStart.toIntOrNull()
+    val end = quietEnd.toIntOrNull()
+    val unanswered = maxUnanswered.toIntOrNull()
+    val valid = minimum != null && maximum != null && minimum in 0.5..24.0 && maximum in 0.5..24.0 && minimum <= maximum &&
+        start != null && start in 0..23 && end != null && end in 0..23 && unanswered != null && unanswered in 1..100
+
+    Section("4. 主动关心", "使用聊天模型生成关心消息，会消耗模型用量；消息会显示在陪伴页、悬浮窗，也可通过后台通知送达。") {
+        val allowed = PocketNotices.careAllowed(context)
+        Toggle("后台关心通知", model.careNotifications && allowed, enabled) { checked ->
+            if (checked && android.os.Build.VERSION.SDK_INT >= 33 && !PocketNotices.allowed(context)) {
+                permissions.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                showPermissionHelp = checked && !allowed
+                model.enableCareNotifications(checked && allowed)
+            }
+        }
+        if (!allowed && (model.careNotifications || showPermissionHelp)) {
+            Text("请在系统设置中允许 Desket Pocket 发送通知，并开启「主动关心」通知类别。", style = MaterialTheme.typography.bodySmall)
+        }
+        if (characterKey == null || model.state == null) {
+            Text("启动角色后可设置该角色的主动关心。", style = MaterialTheme.typography.bodySmall)
+        } else {
+            Toggle("启用 ${model.state?.name.orEmpty()} 的主动关心", active, enabled) { active = it }
+            EditorField("最短间隔（小时）", minHours, { minHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时")
+            EditorField("最长间隔（小时）", maxHours, { maxHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时，且不小于最短间隔")
+            EditorField("免打扰开始（北京时间）", quietStart, { quietStart = it }, 2, keyboardType = KeyboardType.Number, supporting = "整点 0–23")
+            EditorField("免打扰结束（北京时间）", quietEnd, { quietEnd = it }, 2, keyboardType = KeyboardType.Number, supporting = "整点 0–23，起止相同表示全天免打扰")
+            EditorField("连续未回复上限", maxUnanswered, { maxUnanswered = it }, 3, keyboardType = KeyboardType.Number, supporting = "1–100 次")
+            val next = proactive?.optLong("next", 0L) ?: 0L
+            if (next > 0) {
+                val nextTime = Instant.ofEpochMilli(next).atZone(ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                Text("下次检查：$nextTime（北京时间）", style = MaterialTheme.typography.bodySmall)
+            }
+            val reason = proactive?.optString("reason").orEmpty()
+            val lastResult = proactive?.optString("lastResult").orEmpty()
+            if (reason.isNotBlank()) Text("当前状态：$reason", style = MaterialTheme.typography.bodySmall)
+            if (lastResult.isNotBlank()) Text("上次结果：$lastResult", style = MaterialTheme.typography.bodySmall)
+            Button(
+                onClick = { model.command("proactive.save", json("enabled" to active, "minHours" to minimum, "maxHours" to maximum, "quietStart" to start, "quietEnd" to end, "maxUnanswered" to unanswered)) },
+                enabled = enabled && valid,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("保存主动关心设置") }
+        }
     }
 }

@@ -105,6 +105,18 @@ internal class PocketSync(private val context: Context) {
     val automaticReady get() = automatic && address.isNotEmpty() && !pending && preview == null
     private var monitor: Pair<PocketPeer, String>? = null
     val supportsChanges get() = monitor != null
+    suspend fun desktopHandlesCare(entry: CharacterEntry): Boolean {
+        if (!automaticReady || "messages" !in scopes) return false
+        val savedPeer = monitor?.first
+        return try {
+            withContext(Dispatchers.IO) {
+                val peer = savedPeer ?: bestPeer(store.load(), store.endpoints, activeTailnet(context))
+                val scope = json("kind" to "messages", "characterId" to entry.id, "version" to entry.version)
+                peer.request("messages", json("op" to "care", "scope" to scope), fastConnect = true).optBoolean("handled")
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+    }
     suspend fun awaitChange() {
         val (peer, cursor) = monitor ?: return
         while (!peer.waitForChange(cursor)) currentCoroutineContext().ensureActive()

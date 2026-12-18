@@ -193,6 +193,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         model.overlay(true)
         scope.launch {
             var lastReply = model.state?.details?.optString("replyId")
+            var lastMessage = model.state?.messages?.lastOrNull()?.id
             var streamingPanel: OverlayPanel? = null
             var lastHidden = false
             var lastBounds = model.overlayVisibleBounds
@@ -220,6 +221,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                 }
                 window.visibility = if (foreground || hidden) View.GONE else View.VISIBLE
                 val reply = state.details.optString("replyId")
+                val message = state.messages.lastOrNull()?.id
                 if (foreground || hidden) dismissPanel() else {
                     window.invalidate()
                     val notice = state.details.optString("notice")
@@ -229,11 +231,14 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                             streamingPanel = panel
                         }
                     } else if (notice.isNotBlank()) bubble(notice)
-                    else if (reply.isNotBlank() && lastReply != reply && state.status.isNotBlank()) bubble(state.status)
+                    else if (reply.isNotBlank() && lastReply != reply && state.status.isNotBlank()) {
+                        bubble(state.status, compact = message == lastMessage)
+                    }
                     else if (panel != null && panel === streamingPanel) dismissPanel()
                 }
                 if (!streaming || foreground || hidden) streamingPanel = null
                 lastReply = reply
+                lastMessage = message
             }
         }
     }
@@ -262,6 +267,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
 
     private fun dismissPanel() {
         showingReply = false
+        model.careOverlayBusy = false
         hidePanel?.cancel()
         hidePanel = null
         val previous = panel ?: return
@@ -313,19 +319,21 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             windows.addView(view, options)
             panel = view
             showingReply = bubble
+            model.careOverlayBusy = true
         } catch (failure: RuntimeException) {
             model.overlayError("悬浮菜单打开失败：${failure.localizedMessage}")
             stopSelf()
         }
     }
 
-    private fun bubble(message: String, streaming: Boolean = false) {
+    private fun bubble(message: String, streaming: Boolean = false, compact: Boolean = false) {
         if (panel != null && !showingReply) return
         val name = model.state?.name.orEmpty()
-        showPanel(if (streaming || message.length > 32) 316 else 252, bubble = true) {
+        showPanel(if (streaming || message.length > 12) 316 else 252, bubble = true) {
             OverlayReply(
                 name = name,
                 message = if (streaming) model.pendingReply else message,
+                compact = compact,
                 onReply = { select(Shortcut.Chat) },
                 onDismiss = ::dismissPanel,
             )

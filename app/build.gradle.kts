@@ -20,7 +20,8 @@ android {
         val coreVersion = vendor["coreVersion"] as String
         val coreCommit = vendor["coreCommit"] as String
         require(coreVersion.matches(Regex("[0-9A-Za-z.+-]+")) && coreCommit.matches(Regex("[a-f0-9]{40}")))
-        buildConfigField("String", "DESKET_CORE", "\"$coreVersion · ${coreCommit.take(7)}\"")
+        val revision = if (vendor.containsKey("worktreeSnapshot")) "dev-${(vendor["coreSha256"] as String).take(7)}" else coreCommit.take(7)
+        buildConfigField("String", "DESKET_CORE", "\"$coreVersion · $revision\"")
     }
 
     buildFeatures {

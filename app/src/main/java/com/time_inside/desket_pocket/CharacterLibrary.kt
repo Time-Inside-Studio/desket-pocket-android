@@ -26,7 +26,7 @@ private const val maxPackage = 512L * 1024 * 1024
 private const val maxFile = 64L * 1024 * 1024
 
 internal data class CharacterEntry(val key: String, val id: String, val name: String, val version: String)
-internal data class CollectionEntry(val name: String, val version: String, val members: List<String>)
+internal data class CollectionEntry(val key: String, val name: String, val version: String, val members: List<String>)
 internal data class PackagePreview(val entry: CharacterEntry, val stage: File, val publisher: String, val files: Int, val signed: Boolean)
 internal data class ArchiveDocument(val id: String, val title: String, val relative: String, val path: String)
 internal data class CharacterAssets(
@@ -72,7 +72,7 @@ internal class CharacterPackages(private val root: File) {
             val outer = descriptor(folder)
             if (outer.optString("packageType") != "collection") return@mapNotNull null
             val data = JSONObject(File(folder, relativePath(outer.getString("contentManifest"))).readText(Charsets.UTF_8))
-            CollectionEntry(data.getString("name"), outer.getString("version"), data.rows("members").map { it.getString("characterId") })
+            CollectionEntry(folder.name, data.getString("name"), outer.getString("version"), data.rows("members").map { it.getString("characterId") })
         }.getOrNull()
     }.sortedBy { it.name }
 
@@ -104,7 +104,7 @@ internal class CharacterPackages(private val root: File) {
         decodeRawBitmap(file, 262_144L, 512)?.asImageBitmap()
     }.getOrNull()
 
-    fun preview(source: InputStream, type: String = "character", checkpoint: () -> Unit = {}, validImage: (File) -> Boolean): PackagePreview {
+    fun preview(source: InputStream, expectedType: String? = null, checkpoint: () -> Unit = {}, validImage: (File) -> Boolean): PackagePreview {
         val stage = File(root, ".preview-${UUID.randomUUID()}").apply { check(mkdir()) }
         try {
             val paths = mutableSetOf<String>()
@@ -136,7 +136,8 @@ internal class CharacterPackages(private val root: File) {
                 }
             }
             val manifest = descriptor(stage)
-            check(type in setOf("character", "collection") && manifest.getInt("packageFormatVersion") == 4 && manifest.getString("packageType") == type &&
+            val type = manifest.getString("packageType")
+            check(type in setOf("character", "collection") && manifest.getInt("packageFormatVersion") == 4 && (expectedType == null || type == expectedType) &&
                 manifest.getString("contentKind") == type) { "请选择 v4 角色或集合内容包" }
             val dependencies = manifest.getJSONArray("dependencies")
             check((0 until dependencies.length()).all { dependency ->
@@ -214,7 +215,27 @@ internal class CharacterPackages(private val root: File) {
         }
         val target = File(root, preview.entry.key)
         check(preview.stage.renameTo(target)) { "角色包安装失败" }
+        removalMarker(incoming.getString("packageType"), incoming.getString("packageId"), incoming.getString("version")).delete()
         preview.entry
+    }
+
+    private fun removalMarker(type: String, id: String, version: String): File {
+        val identity = "$type:$id:$version".toByteArray(Charsets.UTF_8).sha256()
+        return File(root, ".removed-$identity")
+    }
+
+    fun removed(type: String, id: String, version: String): Boolean = removalMarker(type, id, version).exists()
+
+    fun uninstall(key: String) = synchronized(installLock) {
+        require(key.matches(Regex("[a-f0-9]{64}"))) { "资源包标识无效" }
+        val folder = File(root.canonicalFile, key)
+        check(folder.isDirectory && folder.canonicalFile == folder) { "资源包已移除或路径无效" }
+        val manifest = descriptor(folder)
+        val type = manifest.getString("packageType")
+        check(type == "character" || type == "collection") { "资源包类型无效" }
+        val marker = removalMarker(type, manifest.getString("packageId"), manifest.getString("version"))
+        check(folder.renameTo(marker)) { "资源包卸载失败" }
+        check(marker.listFiles()?.all { it.deleteRecursively() } == true) { "已卸载，部分资源文件清理失败" }
     }
 
     fun discard(preview: PackagePreview) { preview.stage.deleteRecursively() }

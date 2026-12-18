@@ -21,6 +21,24 @@ import org.json.JSONObject
 
 internal object PocketNotices {
     private const val channelId = "important-events"
+    private const val careChannel = "proactive-care"
+
+    fun careAllowed(context: Context): Boolean = allowed(context) &&
+        context.getSystemService(NotificationManager::class.java).getNotificationChannel(careChannel)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    fun care(context: Context, character: String, name: String, text: String) {
+        if (!careAllowed(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(careChannel, "主动关心", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context, 1, Intent(context, MainActivity::class.java)
+            .setData(Uri.fromParts("desket-care", character, null))
+            .putExtra("careCharacter", character).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val message = Notification.Builder(context, careChannel).setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(name).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open).setAutoCancel(true).build()
+        manager.notify(careChannel, character.hashCode(), message)
+    }
 
     fun allowed(context: Context): Boolean = (Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&

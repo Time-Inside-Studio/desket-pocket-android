@@ -3,6 +3,8 @@ package com.time_inside.desket_pocket
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
 import org.junit.Rule
@@ -16,6 +18,60 @@ class CharacterPackagesTest {
     fun emptyLibraryHasNoImplicitCharacter() {
         val packages = CharacterPackages(folder.newFolder())
         assertTrue(packages.entries().isEmpty())
+    }
+
+    @Test fun uninstallIsScopedToOneInstalledVersionAndPreservesTheProfile() {
+        val root = folder.newFolder("character-library")
+        val profile = folder.newFile("pocket-profile-demo.role.json").apply { writeText("saved", Charsets.UTF_8) }
+        val packages = CharacterPackages(root)
+        fun install(version: String): String {
+            val key = version.toByteArray().sha256()
+            val target = File(root, key).apply { mkdir() }
+            val manifest = json("packageType" to "character", "packageId" to "demo.role", "version" to version)
+            File(target, "manifest.json").writeText(manifest.toString(), Charsets.UTF_8)
+            File(target, "payload").mkdir()
+            File(target, "payload/art").writeText("art", Charsets.UTF_8)
+            return key
+        }
+        val first = install("1.0.0")
+        val second = install("2.0.0")
+        assertThrows(IllegalArgumentException::class.java) { packages.uninstall("../$first") }
+        assertThrows(IllegalArgumentException::class.java) { packages.uninstall(".preview-$first") }
+        packages.uninstall(first)
+        assertThrows(IllegalStateException::class.java) { packages.uninstall(first) }
+        assertFalse(File(root, first).exists())
+        assertTrue(File(root, "$second/payload/art").isFile)
+        assertEquals("saved", profile.readText(Charsets.UTF_8))
+        val reopened = CharacterPackages(root)
+        assertTrue(reopened.removed("character", "demo.role", "1.0.0"))
+        assertFalse(reopened.removed("character", "demo.role", "2.0.0"))
+        assertFalse(reopened.removed("collection", "demo.role", "1.0.0"))
+    }
+
+    @Test fun localReimportRestoresCollectionAndCharacterIndependently() {
+        val directory = System.getenv("DESKET_TEST_PACKS")
+        val collectionFile = System.getenv("DESKET_TEST_COLLECTION")
+        assumeNotNull(directory, collectionFile)
+        val root = folder.newFolder()
+        val packages = CharacterPackages(root)
+        val archive = File(checkNotNull(directory)).listFiles().orEmpty().first { it.extension == "petpkg" }
+        fun install(file: File) = packages.install(packages.preview(file.inputStream()) { it.length() > 0 })
+        val entry = install(archive)
+        val collection = install(File(checkNotNull(collectionFile)))
+        val installed = packages.collections().single()
+        assertEquals(collection.key, installed.key)
+        packages.uninstall(installed.key)
+        assertTrue(packages.collections().isEmpty())
+        assertEquals(entry, packages.entries().single())
+        assertTrue(packages.removed("collection", collection.id, collection.version))
+        assertEquals(collection, install(File(collectionFile)))
+        assertFalse(packages.removed("collection", collection.id, collection.version))
+        packages.uninstall(entry.key)
+        assertTrue(packages.entries().isEmpty())
+        assertEquals(installed, packages.collections().single())
+        assertTrue(packages.removed("character", entry.id, entry.version))
+        assertEquals(entry, install(archive))
+        assertFalse(packages.removed("character", entry.id, entry.version))
     }
 
     @Test fun desktopCollectionKeepsItsMembersSeparateFromLaunchableCharacters() {

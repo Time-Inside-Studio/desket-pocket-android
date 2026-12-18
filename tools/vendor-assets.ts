@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const project = resolve(import.meta.dir, '..');
-const core = resolve(process.argv[2] ?? join(project, '../desket-core'));
-const desktop = resolve(process.argv[3] ?? join(project, '../desket-public'));
+const worktree = process.argv.includes('--worktree');
+const paths = process.argv.slice(2).filter(value => value !== '--worktree');
+const core = resolve(paths[0] ?? join(project, '../desket-core'));
+const desktop = resolve(paths[1] ?? join(project, '../desket-public'));
 const assetRoot = join(project, 'app/src/main/assets');
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -16,8 +18,9 @@ function git(cwd: string, ...args: string[]) {
 }
 
 const desktopCommit = git(desktop, 'rev-parse', 'HEAD').toString().trim();
-const snapshot = JSON.parse(git(desktop, 'show', `${desktopCommit}:src/shared/core/snapshot.json`).toString());
-const coreCommit: string = snapshot.commit;
+const committed = JSON.parse(git(desktop, 'show', `${desktopCommit}:src/shared/core/snapshot.json`).toString());
+const snapshot = worktree ? JSON.parse(await readFile(join(desktop, 'src/shared/core/snapshot.json'), 'utf8')) : committed;
+const coreCommit: string = worktree ? git(core, 'rev-parse', 'HEAD').toString().trim() : committed.commit;
 if (!/^[a-f0-9]{40}$/.test(coreCommit)) throw Error('Desktop must provide a committed Core snapshot');
 const coreVersion: string = snapshot.version;
 if (!coreVersion || coreVersion !== JSON.parse(git(core, 'show', `${coreCommit}:package.json`).toString()).version) {
@@ -29,7 +32,7 @@ try {
   const sources = Object.entries<string>({ ...snapshot.sha256, 'index.ts': '', 'embedded.ts': '' });
   await Promise.all(sources.map(async ([file, sha256]) => {
     if (!/^[\w-]+\.ts$/.test(file)) throw Error(`Invalid source name ${file}`);
-    const source = git(core, 'show', `${coreCommit}:src/${file}`).toString().replaceAll('\r\n', '\n');
+    const source = (worktree ? await readFile(join(core, 'src', file), 'utf8') : git(core, 'show', `${coreCommit}:src/${file}`).toString()).replaceAll('\r\n', '\n');
     if (sha256 && digest(Buffer.from(source)) !== sha256) throw Error(`Core source mismatch for ${file}`);
     await writeFile(join(buildRoot, file), source, 'utf8');
   }));
@@ -38,7 +41,8 @@ try {
   if (build.exitCode !== 0) throw Error('Core bundle build failed');
   const bytes = await readFile(artifact);
   await writeFile(join(assetRoot, 'desket-core.js'), bytes);
-  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
+  const development = worktree ? { worktreeSnapshot: digest(Buffer.from(JSON.stringify(snapshot))) } : {};
+  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, ...development, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
 } finally {
   await rm(buildRoot, { recursive: true });
 }

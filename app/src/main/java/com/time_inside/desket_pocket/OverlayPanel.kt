@@ -65,8 +65,12 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryOwner
@@ -499,53 +503,37 @@ internal fun OverlayComposer(model: PocketViewModel, dismiss: () -> Unit) {
 internal fun OverlayReply(
     name: String,
     message: String,
+    compact: Boolean,
     onReply: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Column(
+    var expanded by remember { mutableStateOf(!compact) }
+    var overflow by remember { mutableStateOf(false) }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onDismiss)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .clickable { if (!expanded && overflow) expanded = true else onDismiss() }
+            .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = name.ifBlank { "伙伴" },
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Surface(
-                onClick = onReply,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(PocketIcons.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("回复", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
+        val primary = MaterialTheme.colorScheme.primary
         Text(
-            text = message,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 144.dp)
-                .verticalScroll(rememberScrollState()),
-            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * 1.15f),
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = primary, fontWeight = FontWeight.SemiBold)) {
+                    append(name.ifBlank { "伙伴" })
+                    append("：")
+                }
+                append(if (expanded) message else message.replace('\n', ' '))
+            },
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp).heightIn(max = 144.dp).verticalScroll(rememberScrollState()),
+            maxLines = if (expanded) Int.MAX_VALUE else 1,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { overflow = it.hasVisualOverflow || it.isLineEllipsized(0) },
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
+        IconButton(onClick = onReply) {
+            Icon(PocketIcons.Chat, contentDescription = "回复", tint = primary, modifier = Modifier.size(20.dp))
+        }
     }
 }

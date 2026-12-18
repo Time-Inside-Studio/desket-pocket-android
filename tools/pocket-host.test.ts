@@ -18,14 +18,14 @@ const pack = Object.fromEntries(Object.entries({ manifest: 'character-pack', app
   appearanceRules: 'appearance-rules', profile: 'profile', persona: 'persona', behavior: 'behavior',
   interactionRules: 'interaction-rules' }).map(([key, file]) => [key, fixture(file)]));
 
-function boot() {
+function boot(now?: () => number) {
   const context = createContext({});
   for (const file of ['desket-core.js', 'pocket-host.js']) runInContext(bytes(file).toString('utf8'), context);
   let id = 0;
   const wall = new Date(2026, 11, 17, 13).getTime();
   return async (method: string, params: object = {}, transport?: (request: any, push: (value: string) => string) => object) => {
     const request = { method, params, id: ++id };
-    const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: wall + 20 * id, mono: 20 * id })})`;
+    const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: now?.() ?? wall + 20 * id, mono: 20 * id })})`;
     let output = JSON.parse(await runInContext(source, context));
     if (output.transport) {
       expect(transport).toBeDefined();
@@ -64,6 +64,129 @@ function clothingPack() {
 
 const onlineModel = { enabled: true, model: 'offline-test' };
 const completion = (content: string) => ({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+
+test('proactive care survives a worker restart, commits one local message and respects reply cooldown', async () => {
+  let now = Date.parse('2026-12-18T16:00:00+08:00');
+  const options = { pack, instanceId: 'care', assetRevision: '1', modelSettings: onlineModel };
+  const first = boot(() => now);
+  const start = await first('runtime.start', options);
+  expect(start.view.proactive.config.enabled).toBe(false);
+  const enabled = await first('proactive.save', { enabled: true, minHours: 0.5, maxHours: 0.5, maxUnanswered: 1 });
+  expect(enabled.view.proactive.next).toBe(now + 1800000);
+  expect((await first('proactive.prepare')).view.body).toBeUndefined();
+  now += 1801000;
+  const call = boot(() => now);
+  await call('runtime.start', { ...options, instanceId: 'worker', saved: enabled.save });
+  await call('runtime.activity', { active: false });
+  const request = await call('proactive.prepare');
+  expect(request.view.state.proactive).toMatchObject({ lastResult: '正在生成' });
+  expect(request.view.body?.messages.at(-1).content).toContain('[SKIP]');
+  expect(request.save.companion.proactive.attempts).toBe(1);
+  expect((await call('proactive.prepare')).view.body).toBeUndefined();
+  const finish = { id: request.view.id, background: true, response: completion('今天过得怎么样？') };
+  const delivered = await call('proactive.finish', finish);
+  expect(delivered.view.careMessage).toBe('今天过得怎么样？');
+  expect(delivered.events).toHaveLength(0);
+  expect(delivered.view.messages).toHaveLength(1);
+  expect(delivered.save.companion.proactive.unanswered).toBe(1);
+  expect((await call('proactive.finish', finish)).view.careMessage).toBeUndefined();
+  now += 1801000;
+  expect((await call('proactive.prepare')).view.state.proactive.reason).toContain('未回复');
+  await call('runtime.activity', { active: true });
+  const reply = await call('chat.send', { text: '挺好的' }, () => completion('那就好。'));
+  expect(reply.view.session.title).toBe('挺好的');
+  expect(reply.view.proactive.reason).toContain('冷却');
+  expect(reply.save.companion.proactive.unanswered).toBe(0);
+  const scope = { kind: 'messages', characterId: pack.manifest.characterId, version: pack.manifest.packageVersion, sessionId: 'default' };
+  const synced = (await call('sync.read', { scope })).view.value;
+  expect(synced.rows.map(row => row.role)).toEqual(['user', 'assistant']);
+  now += 1800000;
+  const rows = [{ id: 'remote-user', role: 'user', text: '刚到家', time: now - 1000 },
+    { id: 'remote-reply', role: 'assistant', text: '欢迎回来', time: now }];
+  const merged = await call('sync.apply', { scope, value: { expected: synced.revision, info: synced.info,
+    ids: [...synced.rows, ...rows].map(row => row.id), rows } });
+  expect(merged.view.messages.map(row => row.text)).toEqual(['今天过得怎么样？', '挺好的', '那就好。', '刚到家', '欢迎回来']);
+  expect(merged.view.proactive.reason).toContain('冷却');
+  expect((await call('sync.read', { scope })).view.value.rows).toHaveLength(4);
+});
+
+test('an online desktop defers Pocket care without consuming a generation attempt', async () => {
+  let now = Date.parse('2026-12-18T16:00:00+08:00');
+  const call = boot(() => now);
+  await call('runtime.start', { pack, instanceId: 'paired', assetRevision: '1', modelSettings: onlineModel });
+  await call('proactive.save', { enabled: true, minHours: 0.5, maxHours: 0.5 });
+  expect((await call('proactive.due')).view.due).toBe(false);
+  now += 1800000;
+  expect((await call('proactive.due')).view.due).toBe(true);
+  const deferred = await call('proactive.prepare', { desktop: true });
+  expect(deferred.view.body).toBeUndefined();
+  expect(deferred.save.companion.proactive).toMatchObject({ attempts: 0, next: now + 900000 });
+  expect((await call('proactive.due')).view.due).toBe(false);
+  now += 900000;
+  const request = await call('proactive.prepare', { desktop: false });
+  expect(request.save.companion.proactive.attempts).toBe(1);
+  await call('proactive.finish', { id: request.view.id, cancel: true });
+});
+
+test('quiet hours, skip, cancellation and three daily opportunities are shared with PC', async () => {
+  let now = Date.parse('2026-12-18T16:00:00+08:00');
+  const call = boot(() => now);
+  await call('runtime.start', { pack, instanceId: 'daily', assetRevision: '1', modelSettings: onlineModel });
+  const config = { enabled: true, minHours: 0.5, maxHours: 0.5 };
+  await call('proactive.save', { ...config, quietStart: 16, quietEnd: 17 });
+  now += 1800000;
+  expect((await call('proactive.prepare')).view.state.proactive.reason).toContain('免打扰');
+  expect((await call('proactive.due')).view.due).toBe(false);
+  now += 1800000;
+  expect((await call('proactive.due')).view.due).toBe(true);
+  const skip = await call('proactive.prepare');
+  expect(skip.view.state.proactive).toMatchObject({ lastResult: '正在生成' });
+  const result = await call('proactive.finish', { id: skip.view.id, response: completion('[SKIP]') });
+  expect(result.save.companion.proactive.task.status).toBe('skipped');
+  now += 1800000;
+  const late = await call('proactive.prepare');
+  await call('chat.send', { text: '在吗？' }, () => completion('在。'));
+  expect((await call('proactive.finish', { id: late.view.id, response: completion('旧消息') })).view.messages).toHaveLength(2);
+  now += 1800000;
+  const last = await call('proactive.prepare');
+  const sent = await call('proactive.finish', { id: last.view.id, response: completion('吃饭了吗？') });
+  expect(sent.view.status).toBe('吃饭了吗？');
+  expect(sent.events).toHaveLength(1);
+  now += 1800000;
+  expect((await call('proactive.prepare')).view.state.proactive.reason).toContain('今日');
+});
+
+test('assistance uses current character context and leaves drafts and suggestions out of history', async () => {
+  const call = boot();
+  await call('runtime.start', { pack, instanceId: 'assist', assetRevision: '1', modelSettings: onlineModel });
+  const settings = { suggest: { enabled: true, model: 'ideas' }, complete: { enabled: true } };
+  const start = { kind: 'suggest', sessionId: 'default', settings };
+  const first = (await call('assist.prepare', start)).view;
+  expect(first.body.model).toBe('ideas');
+  expect(JSON.parse(first.body.messages[1].content).character.name).toBe(pack.manifest.name);
+  const prompts = { global: { suggest: '短句', title: '标题专用' }, character: { suggest: '礼貌用语' } };
+  const custom = (await call('assist.prepare', { ...start, prompts })).view;
+  expect(custom.body.messages[1].content).toContain('全局补充：短句\n角色补充：礼貌用语');
+  expect(custom.body.messages[1].content).not.toContain('标题专用');
+  const options = await call('assist.finish', { ...start, revision: first.revision, response: completion('{"suggestions":["你好"]}') });
+  expect(options.view.suggestions).toEqual(['你好']);
+  expect(options.save).toBeUndefined();
+  const typed = { ...start, kind: 'complete', prefix: '你好' };
+  const next = (await call('assist.prepare', typed)).view;
+  expect(next.body.model).toBe(onlineModel.model);
+  expect((await call('assist.finish', { ...typed, revision: next.revision, response: completion('{"suffix":"你好呀"}') })).view.suffix).toBe('呀');
+  await call('chat.send', { text: '你好呀' }, () => completion('晚上好。'));
+  await expect(call('assist.finish', { ...typed, revision: next.revision, response: completion('{"suffix":"呀"}') })).rejects.toThrow();
+  const title = { kind: 'title', sessionId: 'default' };
+  const request = (await call('assist.prepare', title)).view;
+  expect(JSON.parse(request.body.messages[1].content).messages).toHaveLength(2);
+  const result = { ...title, revision: request.revision, response: completion('{"title":"夜晚的招呼"}') };
+  const updated = await call('assist.finish', result);
+  expect(updated.save.sessions[0].info.title).toBe('夜晚的招呼');
+  await call('session.update', { id: 'default', patch: { title: '我的标题' } });
+  await expect(call('assist.finish', result)).rejects.toThrow();
+  expect((await call('runtime.save')).view.session.title).toBe('我的标题');
+});
 const packet = (appearance: object, intent = 'accept') => `<<<DESKET:HEAD>>>${JSON.stringify({ intent, mood: 'amused', appearance })}<<<DESKET:BODY>>>好。[m:neutral]换好了。<<<DESKET:END>>>`;
 
 test('inline turns stream only dialogue and commit poses, clothing and expressions together', async () => {
@@ -163,7 +286,14 @@ test('embedded core matches the pinned bundle digest', () => {
   expect(sha('desket-core.js')).toBe(vendor.coreSha256);
   const snapshot = Bun.spawnSync(['git', 'show', `${vendor.desktopCommit}:src/shared/core/snapshot.json`], { cwd: desktop });
   expect(snapshot.exitCode).toBe(0);
-  expect(JSON.parse(snapshot.stdout.toString('utf8'))).toMatchObject({ version: vendor.coreVersion, commit: vendor.coreCommit });
+  const committed = JSON.parse(snapshot.stdout.toString('utf8'));
+  expect(committed.version).toBe(vendor.coreVersion);
+  if (!vendor.worktreeSnapshot) expect(committed.commit).toBe(vendor.coreCommit);
+  if (vendor.worktreeSnapshot) {
+    const current = JSON.parse(readFileSync(join(desktop, 'src/shared/core/snapshot.json'), 'utf8'));
+    expect(createHash('sha256').update(JSON.stringify(current)).digest('hex')).toBe(vendor.worktreeSnapshot);
+    if (!committed.commit) expect(committed).toEqual(current);
+  }
 });
 
 test('overlay pose is temporary, survives refresh and respects available artwork', async () => {

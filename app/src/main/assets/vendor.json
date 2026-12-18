@@ -1,6 +1,7 @@
 {
   "coreVersion": "0.1.0-dev",
   "coreCommit": "00e172e50ca081b03a48bf1d1639cbe7602c87cf",
-  "desktopCommit": "e8426c66b5b94255b77741ae1c209c75f6e40043",
-  "coreSha256": "dfe3273cd0faee9836257fd31a9494a69ab7387075c4ca92726c68bdd06b26f3"
+  "desktopCommit": "4c5face1e77f5fac21cc166d30064d09d23922d0",
+  "worktreeSnapshot": "4e318d5637903f894761754f13b3facd5eed5976858c4425f3e4d4ba3eef9378",
+  "coreSha256": "98dc577aeb5bd1cc1a3b63f85d3fc91b9d5f3b0466ce74b678d7865eb930ac1f"
 }

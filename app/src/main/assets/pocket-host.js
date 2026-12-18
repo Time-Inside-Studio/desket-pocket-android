@@ -17,6 +17,12 @@
   let sessions;
   let sessionRules;
   let companion;
+  let care;
+  let careContext;
+  let careRequest;
+  let careTick;
+  let careReady;
+  let careDelivery;
   let book;
   let wardrobe;
   let tryingOn = false;
@@ -74,8 +80,10 @@
   });
 
   function view() {
+    const { reason, next, lastResult } = care.status(careContext);
     return {
       name: manifest.name,
+      proactive: { config: companion.proactiveConfig, reason, next, lastResult },
       hunger: state.hunger,
       energy: state.energy,
       cleanliness: state.cleanliness,
@@ -366,6 +374,7 @@
           setSession(sessions.get(saved?.activeSessionId ?? initial.id) ?? sessions.values().next().value ?? { info: initial, messages: [], history: [] });
           storeSession();
           companion = saved?.companion ?? core.companionStore.defaults();
+          setupCare();
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
           presets = pack.presets ?? { entries: {}, substates: {} };
           const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
@@ -454,6 +463,7 @@
   function chat(text, signal) {
     const request = core.admitDialogue(text, { name: manifest.name });
     if (request.error) return { ...view(), notice: request.error };
+    if (companion.proactiveConfig.enabled) care.noteUser(careContext);
     let presentation;
     let notice;
     return core.runDialogue(request.input, { channel: 'pocket' }, {
@@ -463,7 +473,7 @@
         append(id, rows) {
           if (id !== session.id) throw Error('pocket-invalid-session');
           historyOffset = 0;
-          messages = [...messages, ...rows].slice(-transcriptLimit);
+          messages = trimTranscript([...messages, ...rows]);
           session = sessionRules.append(session, rows);
           dirty = true;
         },
@@ -541,6 +551,105 @@
     return core.memoryRecall.legacyRetrieve({ memories: companion.memories }, query, core.memoryRecall.tokens);
   }
 
+  function trimTranscript(rows) {
+    let turns = 0, events = 0;
+    return rows.slice().reverse().filter(row => row.kind === 'event' ? ++events <= 30 : ++turns <= transcriptLimit).reverse();
+  }
+
+  function setupCare() {
+    companion.proactiveConfig = core.proactiveConfig.config({ ...companion.proactiveConfig, channel: 'desktop' });
+    companion.proactive = core.proactiveConfig.state(companion.proactive);
+    care = core.proactive.createProactiveRuntime({ clock: scope.platform.now, createId: scope.platform.newId,
+      resumeOverdue: true, createController: () => ({ signal: { aborted: false }, abort() { this.signal.aborted = true; } }),
+      combineSignals: (...signals) => ({ get aborted() { return signals.some(signal => signal.aborted); } }) });
+    careContext = {
+      store: { data: companion }, jobs: new Set(), pendingJobs: new Set(), proactiveService: () => care,
+      change(apply) { apply(companion); dirty = true; },
+      cancel() { careRequest?.reject(Error('用户正在操作')); },
+      async job(name, run) {
+        careContext.jobs.add(name);
+        try { return await run(scope.signal); } finally { careContext.jobs.delete(name); }
+      },
+      proactiveModelReady: () => !!(model.enabled && model.model),
+      proactiveBlocked: () => roles.sleeping(state) || tryingOn ? '角色正在休息或试穿' : '',
+      async proactiveGenerate(signal, config) {
+        const text = core.proactive.instruction;
+        const { query, history, extra } = core.backgroundContext(text, state.history, true, config.maxOutputTokens);
+        let fallback = false;
+        const reply = await core.generateDialogue({ text, history, stats: state, maxTokens: config.maxOutputTokens,
+          onResult(result) { fallback = result.status === 'fallback'; },
+          config: { ...state.character, ...extra, model: model.model, prompt: model.prompt || '', worldbook: book,
+            timelineOrder: session.timelineOrder, sessionSummary: session.summary,
+            memories: session.memoryPolicy === 'isolated' ? [] : recall(query) } }, {
+          now: scope.platform.now, adapter: manifest.runtime.adapter, persona, canon: role.canon, mood: role.mood,
+          touchDialogue: role.touchDialogue, note() {},
+          text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '' },
+          request(body) {
+            if (signal.aborted) throw Error('请求已取消');
+            return new Promise((resolve, reject) => {
+              const { id, expires } = companion.proactive.task;
+              careRequest = { id, expires, resolve, reject, sessionId: session.id, revision: messageRevision(sessions.get(session.id)) };
+              careReady({ id, body });
+            });
+          },
+        });
+        return fallback ? '' : reply;
+      },
+      deliverProactive({ id, text }) {
+        const row = { id, text, role: 'assistant', kind: 'event', channel: 'pocket', time: clock.wall, context: { source: 'proactive' } };
+        messages = trimTranscript([...messages, row]);
+        session = sessionRules.append(session, [row]);
+        state.history = [...state.history, { role: 'assistant', content: text }].slice(-12);
+        historyOffset = 0;
+        storeSession();
+        careDelivery = row;
+        return { status: 'presented' };
+      },
+    };
+  }
+
+  async function cancelCare() {
+    if (!careRequest) return;
+    care.cancel(careContext, '状态已改变，已跳过');
+    await careTick;
+    careRequest = null;
+  }
+
+  async function prepareCare(params) {
+    if (careRequest && careRequest.expires <= clock.wall) await cancelCare();
+    if (careRequest || !companion.proactiveConfig.enabled) return {};
+    roles.advance(state);
+    if (params.desktop && clock.wall >= companion.proactive.next) {
+      companion.proactive.next = clock.wall + 900000;
+      companion.proactive.lastResult = '电脑正在负责主动关心，手机稍后再检查';
+      dirty = true;
+      return { state: view() };
+    }
+    careDelivery = null;
+    const ready = new Promise(resolve => { careReady = resolve; });
+    careTick = care.tick(careContext);
+    const request = await Promise.race([ready, careTick.then(() => ({}))]);
+    careReady = null;
+    return { ...request, state: view() };
+  }
+
+  async function finishCare(params) {
+    if (!careRequest || params.id !== careRequest.id) return view();
+    if (params.cancel || careRequest.expires <= clock.wall || careRequest.sessionId !== session.id ||
+        careRequest.revision !== messageRevision(sessions.get(session.id))) {
+      await cancelCare();
+      return view();
+    }
+    if (params.response) careRequest.resolve(params.response);
+    else careRequest.reject(Error('模型连接失败'));
+    await careTick;
+    careRequest = null;
+    if (!careDelivery) return view();
+    const delivered = careDelivery;
+    careDelivery = null;
+    return { ...(params.background ? view() : update({ text: delivered.text, animation: 'talk' })), careMessage: delivered.text };
+  }
+
   function transport(body, signal, onDelta) {
     if (signal.aborted || pendingTransport) throw Error('模型请求已取消或正在进行');
     return new Promise((resolve, reject) => {
@@ -555,6 +664,26 @@
     return record ? `${record.info.messageCount}:${record.messages.at(-1)?.id ?? ''}` : '';
   }
 
+  function assist(method, params) {
+    const { kind, sessionId, prefix, settings } = params;
+    if (!model.enabled) throw Error('请先启用文字聊天模型');
+    const record = sessions.get(sessionId);
+    if (!record || (kind !== 'title' && sessionId !== session.id)) throw Error('会话已切换');
+    const { info } = record;
+    const revision = JSON.stringify([manifest.characterId, info.createdAt, messageRevision(record),
+      ...(kind === 'title' ? [info.title, info.updatedAt] : [])]);
+    if (method === 'assist.prepare') {
+      const body = core.chatAssist.prepare({ kind, prefix, settings, prompts: params.prompts, model: model.model, name: manifest.name,
+        identity: profile.identity, character: state.character, stats: state, appearance: state.settings,
+        messages: record.messages, summary: info.summary });
+      return { body, revision };
+    }
+    if (method !== 'assist.finish' || revision !== params.revision) throw Error('会话已更新');
+    const result = core.chatAssist.decode(kind, params.response, prefix);
+    if (kind !== 'title') return result;
+    return manage('session.update', { id: sessionId, patch: result });
+  }
+
   function messageSync(method, target, incoming) {
     const id = target.sessionId;
     if (method === 'sync.read' && id === undefined) {
@@ -565,7 +694,7 @@
     if (method === 'sync.read') {
       if (!record) return { value: { revision, rows: [] } };
       const { title, createdAt, memoryPolicy } = record.info;
-      const rows = record.messages.map(({ id, role, text, time }) => ({ id, role, text, time }));
+      const rows = record.messages.filter(row => row.kind !== 'event').map(({ id, role, text, time }) => ({ id, role, text, time }));
       return { value: { revision, info: { id, title, createdAt, memoryPolicy }, rows } };
     }
     if (incoming?.expected !== revision) throw Error('手机对话刚刚更新，请稍后同步');
@@ -576,7 +705,7 @@
         !Array.isArray(rows) || rows.length > ids.length) throw Error('电脑会话格式无效');
     const previous = record?.messages ?? [];
     const known = new Map(previous.map(row => [row.id, row]));
-    let added = 0;
+    const added = [];
     for (const row of rows) {
       if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.id) || !ids.includes(row.id) ||
           !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string' || !row.text.trim() ||
@@ -586,18 +715,23 @@
         if (old.text !== row.text || old.role !== row.role || old.time !== row.time) throw Error('同一条消息内容不同，已保留手机记录');
       } else {
         known.set(row.id, { id: row.id, role: row.role, text: row.text, time: row.time, channel: 'desktop' });
-        added++;
+        added.push(row);
       }
     }
     const ordered = ids.map(key => known.get(key));
     if (ordered.some((row, index) => row?.role !== (index % 2 ? 'assistant' : 'user')) || ordered.length % 2) {
       throw Error('电脑对话缺少完整的问答');
     }
-    const retained = [...previous.filter(row => !ids.includes(row.id)), ...ordered].slice(-transcriptLimit);
+    const retained = [...previous.filter(row => row.kind !== 'event' && !ids.includes(row.id)), ...ordered].slice(-transcriptLimit);
+    for (const event of previous.filter(row => row.kind === 'event')) {
+      const index = retained.findIndex(row => row.time > event.time && row.role === 'user');
+      retained.splice(index < 0 ? retained.length : index, 0, event);
+    }
+    if (id === session.id && added.length) care.noteSyncedUser(careContext, added);
     const base = record?.info ?? { ...sessionRules.create(sessions.size, { title: info.title, memoryPolicy: info.memoryPolicy }),
       id, createdAt: info.createdAt };
     const next = sessionRules.append(base, retained);
-    next.messageCount = base.messageCount + added;
+    next.messageCount = base.messageCount + added.length;
     next.updatedAt = Math.max(record?.info.updatedAt ?? 0, ...retained.map(row => row.time));
     const history = retained.slice(-12).map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
     const merged = { info: next, messages: retained, history };
@@ -627,6 +761,12 @@
       return view();
     }
     switch (method) {
+      case 'proactive.save': {
+        companion.proactiveConfig = core.proactiveConfig.config({ ...params, channel: 'desktop' });
+        care.reschedule(careContext);
+        dirty = true;
+        return { ...view(), notice: '已保存主动关心设置' };
+      }
       case 'session.create': {
         const info = sessionRules.create(sessions.size, params);
         setSession({ info, messages: [], history: [] });
@@ -763,11 +903,14 @@
   async function dispatch(method, params) {
     if (method === 'runtime.start') return start(params);
     if (!runtime) throw Error('pocket-runtime-unavailable');
+    if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
+        'session.select', 'session.create', 'session.delete', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
     if (method === 'runtime.activity') {
       await runtime.activity('background', !params.active);
       return params.active ? update() : view();
     }
     if (method === 'runtime.close') {
+      await care.close();
       await runtime.close();
       return null;
     }
@@ -775,9 +918,18 @@
       model = params;
       return view();
     }
+    if (method === 'proactive.due' && careRequest && careRequest.expires <= clock.wall) await cancelCare();
     return scope.enqueue(({ signal }) => {
+      if (method.startsWith('assist.')) return assist(method, params);
       if (method.startsWith('wardrobe.')) return dress(method, params);
       switch (method) {
+        case 'proactive.due': {
+          roles.advance(state);
+          const { next, reason } = care.status(careContext);
+          return { due: !reason && clock.wall >= next };
+        }
+        case 'proactive.prepare': return prepareCare(params);
+        case 'proactive.finish': return finishCare(params);
         case 'runtime.save':
           dirty = true;
           return view();

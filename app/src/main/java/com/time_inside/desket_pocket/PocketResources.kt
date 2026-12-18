@@ -142,9 +142,11 @@ internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: 
             check(result.getInt("next") == offset + 1 && offset < 2048)
             offset++
             val type = item.getString("type"); check(category(type) in shared)
-            val key = resourceKey(type, item.getString("id"), item.getString("version"))
+            val packageId = item.getString("id")
+            val version = item.getString("version")
+            val key = resourceKey(type, packageId, version)
             remoteKeys.add(key)
-            if (key in localKeys) continue
+            if (key in localKeys || packages.removed(type, packageId, version)) continue
             val transfer = request(json("op" to "download", "hash" to item.getString("hash")))
             val transferId = transfer.getString("id"); val size = transfer.getLong("size")
             check(size in 1..resourceLimit)
