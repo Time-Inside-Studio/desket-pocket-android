@@ -19,6 +19,20 @@ import org.junit.rules.TemporaryFolder
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun standbyAndWorkersShareFreshnessAndOfflineBackoff() {
+        val now = 10_000_000L
+        val minute = 60_000L
+        assertEquals(0L, syncWait(now, 0L, 0, 30))
+        assertEquals(0L, syncWait(now, now + 1, 0, 15))
+        assertEquals(0L, syncWait(now, now - 15 * minute, 0, 15))
+        assertEquals(14 * minute, syncWait(now, now - minute, 0, 15))
+        assertEquals(29 * minute, syncWait(now, now - minute, 0, 30))
+        assertEquals(29 * minute, syncWait(now, now - minute, 1, 15))
+        assertEquals(59 * minute, syncWait(now, now - minute, 3, 15))
+        assertEquals(5_000L, syncWait(now, now, 1, 0))
+        assertEquals(4 * minute, syncWait(now, now - minute, 0, 0))
+    }
+
     @Test fun syncTimingOnlyDebouncesChangesToSharedData() {
         assertEquals(0L, syncDelay("package.install"))
         for (method in listOf("model.save", "character.preferences", "book.save", "book.settings", "book.delete", "chat.send")) {

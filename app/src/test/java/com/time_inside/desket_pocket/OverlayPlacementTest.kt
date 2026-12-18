@@ -5,6 +5,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayPlacementTest {
+    @Test fun animatedPeekKeepsItsGeometryAtBothEndsAndCanReverse() {
+        val original = OverlayFrame(0, 120, 184, 220)
+        val tucked = OverlayFrame(-165, 160, 220, 184)
+        val from = original.visual(null)
+        val to = tucked.visual(OverlayEdge.LEFT)
+        assertEquals(original, from.frame())
+        assertEquals(tucked, to.frame())
+        val middle = from.interpolate(to, .5f)
+        assertEquals(45f, middle.angle, .001f)
+        val envelope = middle.frame()
+        assertTrue(envelope.width > 220 && envelope.height > 220)
+        assertEquals(middle, middle.interpolate(from, 0f))
+        assertEquals(from, middle.interpolate(from, 1f))
+    }
+
     private val area = OverlayArea(640, 960, 1f)
     private val center = OverlayPlacement(.5f, .5f)
 

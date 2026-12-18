@@ -1,5 +1,6 @@
 package com.time_inside.desket_pocket
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +8,112 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PresentationPlayerTest {
+    @Test
+    fun eventOnlyRendererWakesOnGenerationChangeWithSameSequence() {
+        val player = PresentationPlayer()
+        player.receive(scene(1), 0)
+        val initial = player.revision
+        player.receive(scene(1), 10)
+        assertEquals(initial, player.revision)
+        player.receive(scene(1).put("generation", "replacement"), 20)
+        assertEquals(initial + 1, player.revision)
+    }
+
+    @Test
+    fun staticIdleSleepsUntilVisualEventsAndStopsWhenInactive() {
+        val player = PresentationPlayer()
+        player.activity(true, 0)
+        player.receive(scene(1), 0)
+        fun wait(now: Long, deep: Boolean = true, touching: Boolean = false) = player.nextFrameDelay(
+            checkNotNull(player.sample(now, deep)), MotionMode.Balanced, deep, touching)
+        assertEquals(125L, wait(0, deep = false))
+        assertEquals(null, wait(0))
+        assertEquals(16L, wait(0, touching = true))
+        assertEquals(1f, player.sample(1300, deep = true)!!.scaleY)
+        val blinking = scene(2)
+        blinking.getJSONObject("payload").apply {
+            getJSONArray("pool").put(json("assetId" to "eyes", "x" to 0, "y" to 0, "opacity" to 1))
+            put("blinkLayers", JSONArray("[1]"))
+            put("gazeLayers", JSONArray("[[0,1],[1,0]]"))
+        }
+        player.receive(blinking, 0)
+        assertEquals(4950L, wait(0))
+        assertEquals(150L, wait(4950))
+        assertEquals(1800L, wait(10200))
+        assertEquals(600L, wait(12000))
+        var elapsed = 0L
+        var draws = 0
+        while (elapsed < 3600000L) {
+            elapsed += checkNotNull(wait(elapsed))
+            draws++
+        }
+        assertTrue(draws in 1800..2050)
+        player.activity(false, 12000)
+        assertEquals(null, wait(20000, deep = false))
+        player.activity(true, 20000)
+        assertEquals(600L, wait(20000))
+    }
+
+    @Test
+    fun deepIdleKeepsMotionAndFrameSequenceBoundaries() {
+        val player = PresentationPlayer()
+        player.activity(true, 0)
+        player.receive(scene(1), 0)
+        player.receive(plan(2, 1), 0)
+        fun wait(now: Long) = player.nextFrameDelay(player.sample(now, true)!!, MotionMode.Balanced, true, false)
+        assertEquals(41L, wait(50))
+        assertEquals(10L, wait(190))
+        assertEquals(null, wait(200))
+        val step = plan(3, 1)
+        step.getJSONObject("payload").getJSONArray("tracks").getJSONObject(0).apply {
+            put("mode", "loop").put("durationMs", 500).put("interpolation", "step")
+        }
+        player.receive(step, 200)
+        assertEquals(200L, wait(200))
+        assertEquals(300L, wait(400))
+        assertEquals(200L, wait(700))
+        val frames = scene(4)
+        frames.getJSONObject("payload").getJSONArray("pool").getJSONObject(0)
+            .put("frames", JSONArray("[\"first\",\"second\"]")).put("fps", 24)
+        player.receive(frames, 1000)
+        assertEquals(42L, wait(1000))
+        assertEquals(1L, wait(1041))
+        assertEquals("second", player.sample(1042)!!.layers.first().assetAt(1042))
+        assertEquals(41L, wait(1084))
+    }
+
+    @Test
+    fun speechBounceAndSleepReplaceStaticDeadlines() {
+        val player = PresentationPlayer()
+        player.activity(true, 0)
+        fun wait(now: Long) = player.nextFrameDelay(player.sample(now, true)!!, MotionMode.Saver, true, false)
+        val speech = scene(1)
+        speech.getJSONObject("payload").put("nativeAnimation", json("expression" to json("id" to "speech", "version" to 1,
+            "speaking" to true, "segments" to JSONArray().put(json("end" to 12, "emotion" to "neutral")))))
+        player.receive(speech, 0)
+        assertEquals(83L, wait(100))
+        assertEquals(null, wait(2600))
+        val bounce = scene(2)
+        bounce.getJSONObject("payload").put("nativeAnimation", json("speechAnimation" to "bounce"))
+        player.receive(bounce, 3000)
+        assertEquals(66L, wait(3000))
+        assertEquals(null, wait(9000))
+        val sleep = scene(3)
+        sleep.getJSONObject("payload").put("nativeAnimation", json("sleeping" to true)).put("blinkLayers", JSONArray("[0]"))
+        player.receive(sleep, 9000)
+        assertEquals(null, wait(9000))
+    }
+
+    @Test
+    fun automaticModePreservesSelectionAndPrioritizesPowerSaving() {
+        val settings = MotionSettings()
+        val charging = PowerState(unlocked = true, charging = true, saving = false)
+        assertEquals(MotionMode.Balanced, settings.effective(charging))
+        assertEquals(MotionMode.Smooth, settings.copy(boostCharging = true).effective(charging))
+        assertEquals(MotionMode.Saver, settings.copy(boostCharging = true).effective(charging.copy(saving = true)))
+        assertEquals(MotionMode.Balanced, settings.copy(followSaver = false).effective(charging.copy(saving = true)))
+    }
+
     @Test
     fun planSamplesLocallyAndFreezesWhileInactive() {
         val player = PresentationPlayer()

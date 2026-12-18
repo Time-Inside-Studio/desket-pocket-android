@@ -30,6 +30,28 @@ internal data class OverlayVisibleBounds(
 
 internal data class OverlayFrame(val x: Int, val y: Int, val width: Int, val height: Int)
 
+internal data class OverlayVisual(val centerX: Float, val centerY: Float, val width: Int, val height: Int, val angle: Float) {
+    fun interpolate(to: OverlayVisual, fraction: Float) = OverlayVisual(
+        centerX + (to.centerX - centerX) * fraction, centerY + (to.centerY - centerY) * fraction,
+        (width + (to.width - width) * fraction).roundToInt(),
+        (height + (to.height - height) * fraction).roundToInt(), angle + (to.angle - angle) * fraction,
+    )
+
+    fun frame(): OverlayFrame {
+        val radians = Math.toRadians(angle.toDouble())
+        val cosine = kotlin.math.abs(kotlin.math.cos(radians))
+        val sine = kotlin.math.abs(kotlin.math.sin(radians))
+        val wide = kotlin.math.ceil(width * cosine + height * sine - .0001).toInt()
+        val tall = kotlin.math.ceil(height * cosine + width * sine - .0001).toInt()
+        return OverlayFrame((centerX - wide / 2f).roundToInt(), (centerY - tall / 2f).roundToInt(), wide, tall)
+    }
+}
+
+internal fun OverlayFrame.visual(edge: OverlayEdge?) = OverlayVisual(
+    x + width / 2f, y + height / 2f, if (edge == null) width else height,
+    if (edge == null) height else width, when (edge) { OverlayEdge.LEFT -> 90f; OverlayEdge.RIGHT -> -90f; null -> 0f },
+)
+
 internal class EdgeGesture(private val density: Float) {
     private var horizontal = 0
     private var vertical = 0

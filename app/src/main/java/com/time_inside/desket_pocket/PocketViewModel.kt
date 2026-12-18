@@ -67,8 +67,58 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     var overlayHidden by mutableStateOf(false)
         private set
     var wardrobeRequested by mutableStateOf(false)
-    private val active get() = foreground || (floating && !overlayHidden)
     private val appearance = application.getSharedPreferences("pocket-display", Application.MODE_PRIVATE)
+    private val power = CompanionPower(application)
+    private var device by mutableStateOf(power.current())
+    val unlocked get() = device.unlocked
+    val overlayVisible get() = unlocked && floating && !overlayHidden && !foreground
+    private val active get() = unlocked && (foreground || overlayVisible)
+    fun rendering(overlay: Boolean) = if (overlay) overlayVisible else unlocked && foreground
+    var motionSettings by mutableStateOf(MotionSettings(
+        MotionMode.entries.find { it.name == appearance.getString("motionMode", null) } ?: MotionMode.Balanced,
+        appearance.getBoolean("followSaver", true), appearance.getBoolean("boostCharging", false)))
+        private set
+    val motionMode get() = motionSettings.effective(device)
+    var deepIdle by mutableStateOf(false)
+        private set
+    private var idleTimer: Job? = null
+    private var lastInteraction = 0L
+    private var runtimeActive = false
+    private var careTimer: Job? = null
+    private val quietMinutes get() = if (deepIdle) motionMode.syncMinutes else 0
+
+    fun saveMotion(settings: MotionSettings) {
+        motionSettings = settings
+        appearance.edit {
+            putString("motionMode", settings.mode.name)
+            putBoolean("followSaver", settings.followSaver)
+            putBoolean("boostCharging", settings.boostCharging)
+        }
+        scheduleIdle()
+    }
+
+    fun overlayInteraction() {
+        if (!overlayVisible) return
+        lastInteraction = SystemClock.elapsedRealtime()
+        scheduleIdle()
+    }
+
+    private fun scheduleIdle() {
+        idleTimer?.cancel()
+        val remaining = motionMode.idleMs - (SystemClock.elapsedRealtime() - lastInteraction)
+        val idle = overlayVisible && remaining <= 0
+        if (deepIdle != idle) {
+            deepIdle = idle
+            CompanionStats.idle(idle)
+            scheduleRefresh()
+            scheduleCareTimer()
+        }
+        syncSchedule.standby(quietMinutes)
+        if (overlayVisible && !idle) idleTimer = viewModelScope.launch {
+            delay(remaining)
+            scheduleIdle()
+        }
+    }
     var overlayEnabled by mutableStateOf(appearance.getBoolean("overlayEnabled", false))
         private set
     var drawerOpacity by mutableIntStateOf(appearance.getInt("drawerOpacity", 72))
@@ -165,11 +215,22 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     val syncDiscovered get() = sync.discovered
     private var discovery: Job? = null
+    private var discoveryRequested = false
     private var syncing: Job? = null
     private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }) { backgroundSync() }
+    val needsWorkerSync get() = !active && sync.automaticReady && !syncRunning
+    val needsWorkerCare get() = !active && !checkingCare
 
     fun discoverPeers(enabled: Boolean) {
+        discoveryRequested = enabled
+        updateDiscovery()
+    }
+
+    private fun updateDiscovery() {
+        val enabled = discoveryRequested && foreground && unlocked && sync.address.isBlank()
+        if (enabled == (discovery?.isActive == true)) return
         discovery?.cancel()
+        discovery = null
         sync.watch(enabled)
         if (enabled) discovery = viewModelScope.launch {
             while (true) { delay(1500); sync.refreshDiscovery() }
@@ -189,6 +250,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             syncRunning = true
             try {
                 queued("sync.ready")
+                CompanionStats.syncAttempts++
                 sync.reconcile(currentCharacter, manual,
                     read = { queued("sync.snapshot", json("scope" to it)) },
                     apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
@@ -196,6 +258,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 syncSchedule.completed(true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
+                CompanionStats.syncFailures++
                 sync.report(if (sync.automatic) "暂时联系不上电脑，稍后会自动重试" else "暂时联系不上电脑，请检查电脑是否开启同步")
                 syncSchedule.completed(false)
             } finally { syncRunning = false }
@@ -224,6 +287,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun scheduleCare() {
+        scheduleCareTimer()
         val care = state?.details?.optJSONObject("proactive")
         val enabled = careNotifications && modelSettings.optBoolean("enabled") && care?.optJSONObject("config")?.optBoolean("enabled") == true
         val next = if (enabled) care?.optLong("next") ?: 0L else 0L
@@ -234,10 +298,38 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    private fun scheduleCareTimer() {
+        careTimer?.cancel()
+        val care = state?.details?.optJSONObject("proactive") ?: return
+        if (!active || !modelSettings.optBoolean("enabled") || care.optJSONObject("config")?.optBoolean("enabled") != true) return
+        val due = care.optLong("next")
+        if (due <= 0) return
+        careTimer = viewModelScope.launch {
+            delay((due - System.currentTimeMillis()).coerceAtLeast(1000L))
+            while (active) {
+                if (canDeliverCare()) viewModelScope.launch { checkCare() }
+                delay(if (deepIdle) 900_000L else 60_000L)
+            }
+        }
+    }
+
+    private fun scheduleRefresh() {
+        refresh?.cancel()
+        if (!active || state == null) return
+        val period = if (deepIdle) 900_000L else 60_000L
+        val boundary = state?.details?.optLong("sleepBoundary") ?: 0L
+        val remaining = boundary - System.currentTimeMillis()
+        refresh = viewModelScope.launch {
+            delay(if (remaining in 1..period) remaining else period)
+            if (active && engine != null && !busy) queue.trySend(Command("role.refresh", JSONObject()))
+            else scheduleRefresh()
+        }
+    }
+
     private fun canDeliverCare(): Boolean {
         if (busy || pendingChat != null || !draft.empty || !modelSettings.optBoolean("enabled")) return false
-        if (foreground) return careStage && !chatVisible
-        if (floating) return !overlayHidden && !careOverlayBusy
+        if (unlocked && foreground) return careStage && !chatVisible
+        if (overlayVisible) return !careOverlayBusy
         return careNotifications && PocketNotices.careAllowed(getApplication())
     }
 
@@ -313,7 +405,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun assistInput(kind: String, visibleOnly: Boolean = true): AssistInput? {
-        if ((visibleOnly && (!chatVisible || !foreground)) || pendingChat != null || !modelSettings.optBoolean("enabled") ||
+        if ((visibleOnly && (!chatVisible || !foreground || !unlocked)) || pendingChat != null || !modelSettings.optBoolean("enabled") ||
             assistSettings.optJSONObject(kind)?.optBoolean("enabled") != true) return null
         val current = state ?: return null
         val info = current.details.getJSONObject("session")
@@ -392,6 +484,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     init {
+        power.start { next, clockChanged ->
+            val previous = device
+            device = next
+            if (previous.unlocked != unlocked) syncActivity()
+            else if (previous != next) scheduleIdle()
+            if (clockChanged && active) {
+                queue.trySend(Command("role.refresh", JSONObject()))
+                scheduleCareTimer()
+            }
+        }
         observeAssist("suggest")
         observeAssist("complete")
         viewModelScope.launch {
@@ -409,9 +511,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         else -> 30_000L
                     }
                     withTimeout(timeout) { execute(command) }
-                    if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active)
+                    if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
                     else if (command.interactive && (command.method != "chat.send" || "messages" in sync.scopes)) {
-                        syncDelay(command.method)?.let(syncSchedule::schedule)
+                        syncDelay(command.method)?.let { syncSchedule.schedule(it) }
                     }
                 } catch (rejected: CommandRejected) {
                     recordIssue(command.method, rejected)
@@ -451,10 +553,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     fun overlay(enabled: Boolean) {
         if (floating == enabled) return
-        val wasActive = active
         floating = enabled
         overlayHidden = false
-        if (wasActive != active) syncActivity()
+        if (!foreground) syncActivity()
     }
 
     fun setHidden(hidden: Boolean) {
@@ -466,25 +567,28 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun activity(visible: Boolean) {
         if (foreground == visible) return
         foreground = visible
-        if (!floating || overlayHidden) syncActivity()
-        else if (visible) syncSchedule.schedule(0L)
+        if (visible) refreshAvatars(libraryEntries)
+        syncActivity()
     }
 
     private fun syncActivity() {
-        syncSchedule.activity(active)
-        if (active && voiceEnabled) voice.prepare(character?.voice) else voice.stop()
-        player.activity(active && engine != null, SystemClock.elapsedRealtime())
-        queue.trySend(Command("runtime.activity", json("active" to active)))
-        refresh?.cancel()
-        if (active) refresh = viewModelScope.launch {
-            while (true) {
-                delay(60_000)
-                if (engine != null && !busy) queue.trySend(Command("role.refresh", JSONObject()))
-                if (state?.details?.optJSONObject("proactive")?.optJSONObject("config")?.optBoolean("enabled") == true) {
-                    viewModelScope.launch { checkCare() }
-                }
-            }
+        updateDiscovery()
+        val wasIdle = deepIdle
+        if (overlayVisible) lastInteraction = SystemClock.elapsedRealtime()
+        if (!active) syncSchedule.activity(false)
+        scheduleIdle()
+        if (runtimeActive != active) {
+            runtimeActive = active
+            if (active) syncSchedule.activity(true, resumeMinutes = if (overlayVisible) motionMode.syncMinutes else 0)
+            if (active && voiceEnabled) voice.prepare(character?.voice) else voice.stop()
+            player.activity(active && engine != null, SystemClock.elapsedRealtime())
+            queue.trySend(Command("runtime.activity", json("active" to active)))
+        } else if (active && foreground) {
+            syncSchedule.schedule(0L)
+            if (wasIdle) queue.trySend(Command("role.refresh", JSONObject()))
         }
+        scheduleRefresh()
+        scheduleCareTimer()
     }
 
     fun action(action: String) = interactive("role.action", json("action" to action))
@@ -540,6 +644,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (busy || requireForeground && !active) return false
         if (engine == null && !method.startsWith("package.") && !method.startsWith("model.") && !method.startsWith("sync.") &&
             !method.startsWith("character.") && method != "archive.read") return false
+        overlayInteraction()
         notice = ""
         error = null
         busy = true
@@ -565,6 +670,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         engine = null
         sandbox.close()
         state = null
+        scheduleRefresh()
         character = null
         currentCharacter = null
         scheduleCare()
@@ -641,7 +747,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         libraryEntries = entries
         collections = groups
         characterAvatars = characterAvatars.filterKeys { key -> entries.any { it.key == key } }
-        refreshAvatars(entries)
+        if (foreground) refreshAvatars(entries)
     }
 
     private suspend fun stopCharacter() {
@@ -664,7 +770,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             withContext(Dispatchers.IO) { packages.uninstall(key) }
             notice = "已卸载 $name"
         } finally {
-            syncSchedule.activity(active)
+            syncSchedule.activity(active, quietMinutes)
             refreshLibrary()
         }
     }
@@ -681,7 +787,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     PocketSyncWorker.schedule(getApplication(), sync.automaticReady)
                 }
             } finally {
-                syncSchedule.activity(active)
+                updateDiscovery()
+                syncSchedule.activity(active, quietMinutes)
             }
             return
         }
@@ -791,13 +898,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private suspend fun applyResult(bridge: CoreBridge, result: CoreBridge.Result) {
-        loadTextures(result)
+        val render = foreground || floating
+        if (render) loadTextures(result)
         if (!accept(result)) {
             val restored = bridge.call("presentation.resync")
-            loadTextures(restored)
+            if (render) loadTextures(restored)
             check(accept(restored)) { "Player 场景恢复失败。" }
         }
-        if (result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
+        if (render && result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
             val frame = player.sample(SystemClock.elapsedRealtime())
             val bitmaps = textures
             if (frame != null && bitmaps.isNotEmpty()) {
@@ -819,9 +927,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 "${next.entry.name} 的初始场景无效"
             }
             val nextState = decodeState(checkNotNull(started.view))
-            val (imageSet, budgets) = collectTextures(started, next, emptyMap(), emptyMap())
-            check(imageSet.isNotEmpty()) { "${next.entry.name} 缺少可用立绘" }
-            val nextBounds = withContext(Dispatchers.IO) {
+            val render = foreground || floating
+            val (imageSet, budgets) = if (render) collectTextures(started, next, emptyMap(), emptyMap())
+                else emptyMap<String, ImageBitmap>() to emptyMap<String, Long>()
+            check(!render || imageSet.isNotEmpty()) { "${next.entry.name} 缺少可用立绘" }
+            val nextBounds = if (!render) OverlayVisibleBounds() else withContext(Dispatchers.IO) {
                 nextPlayer.sample(now)?.let { computeVisibleBounds(it, imageSet) } ?: OverlayVisibleBounds()
             }
             bridge.call("runtime.save")
@@ -1005,6 +1115,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun publishSystemState(value: PocketState) {
+        scheduleRefresh()
         scheduleCare()
         val context = getApplication<Application>()
         val id = value.details.optJSONObject("character")?.optString("id").orEmpty()
@@ -1013,6 +1124,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     override fun onCleared() {
+        power.stop()
+        CompanionStats.idle(false)
         syncSchedule.activity(false)
         voice.release()
         sync.watch(false)

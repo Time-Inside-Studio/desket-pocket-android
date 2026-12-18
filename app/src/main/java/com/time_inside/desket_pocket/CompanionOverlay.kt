@@ -11,6 +11,7 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
@@ -59,7 +60,30 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     private var hidePanel: Job? = null
     private var lockedHintShown = false
     private lateinit var edgeGesture: EdgeGesture
-    private var poseRequested = false
+    private var requestedPose: String? = null
+    private var lastMove = 0L
+    private var movePending = false
+    private var visual: OverlayVisual? = null
+    private var visualFrom: OverlayVisual? = null
+    private var visualTarget: OverlayVisual? = null
+    private var visualStarted = 0L
+    private var visualEdge: OverlayEdge? = null
+    private var visualBounds: OverlayVisibleBounds? = null
+    private val animatePlacement = object : Runnable {
+        override fun run() {
+            val target = visualTarget ?: return
+            val from = visualFrom ?: target
+            val fraction = ((SystemClock.uptimeMillis() - visualStarted) / 200f).coerceIn(0f, 1f)
+            val remaining = 1f - fraction
+            applyVisual(from.interpolate(target, 1f - remaining * remaining * remaining))
+            if (fraction < 1f && root?.isShown == true) root?.postOnAnimation(this)
+            else visualFrom = null
+        }
+    }
+    private val applyMove = Runnable {
+        movePending = false
+        if (model.overlayVisible) position(placement)
+    }
     private val density get() = displayContext.resources.displayMetrics.density
     private fun dp(size: Int) = (size * density).roundToInt()
 
@@ -156,14 +180,16 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             preferences.getFloat("vertical", defaults.vertical), preferences.getFloat("scale", defaults.scale),
             preferences.getBoolean("locked", false))
         params = layout(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, edgeToEdge = true)
-        val window = CharacterView(displayContext).apply {
+        val window = CharacterView(displayContext, overlay = true).apply {
             bind(model, true)
             moveWindow = { dx, dy ->
                 if (!placement.locked) {
-                    position(edgeGesture.drag(area, placement, dx, dy, model.overlayVisibleBounds))
-                    if (placement.edge == null && !poseRequested && model.state?.sleeping == false) {
+                    move(edgeGesture.drag(area, placement, dx, dy, model.overlayVisibleBounds))
+                    if (placement.edge == null && requestedPose == null && model.state?.sleeping == false) {
                         val sitting = model.state?.details?.optString("edgePose") == "sitting"
-                        edgeGesture.pose(sitting)?.let { poseRequested = model.edgePose(it) }
+                        edgeGesture.pose(sitting)?.let { pose ->
+                            if (model.edgePose(pose)) { requestedPose = pose; edgeGesture.reset() }
+                        }
                     }
                 }
                 else if (!lockedHintShown) {
@@ -172,16 +198,17 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                 }
             }
             zoomWindow = { factor, focusX, focusY ->
-                if (!placement.locked) position(area.zoom(placement, factor, focusX, focusY, model.overlayVisibleBounds))
+                if (!placement.locked) move(area.zoom(placement, factor, focusX, focusY, model.overlayVisibleBounds))
                 else if (!lockedHintShown) {
                     lockedHintShown = true
                     bubble("已锁定位置和大小，长按打开菜单可解锁")
                 }
             }
             finishGesture = {
+                if (movePending) position(placement)
                 lockedHintShown = false
                 edgeGesture.reset()
-                poseRequested = false
+                requestedPose = null
                 savePlacement()
             }
             setOnLongClickListener { showMenu(); true }
@@ -197,13 +224,14 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             var streamingPanel: OverlayPanel? = null
             var lastHidden = false
             var lastBounds = model.overlayVisibleBounds
-            snapshotFlow { listOf(model.foreground, model.overlayHidden, model.state, model.overlayVisibleBounds,
+            snapshotFlow { listOf(model.overlayVisible, model.overlayHidden, model.state, model.overlayVisibleBounds,
                 model.pendingReply.isNotBlank()) }.collect { values ->
-                val foreground = values[0] as Boolean
+                val visible = values[0] as Boolean
                 val hidden = values[1] as Boolean
                 val state = values[2] as PocketState?
                 val bounds = values[3] as OverlayVisibleBounds
                 val streaming = values[4] as Boolean
+                if (state?.details?.optString("edgePose") == requestedPose) requestedPose = null
                 if (state == null || !Settings.canDrawOverlays(this@CompanionOverlay)) {
                     stopSelf()
                     return@collect
@@ -219,11 +247,16 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                     }
                     lastHidden = hidden
                 }
-                window.visibility = if (foreground || hidden) View.GONE else View.VISIBLE
+                window.visibility = if (visible) View.VISIBLE else View.GONE
                 val reply = state.details.optString("replyId")
                 val message = state.messages.lastOrNull()?.id
-                if (foreground || hidden) dismissPanel() else {
-                    window.invalidate()
+                if (!visible) {
+                    root?.removeCallbacks(animatePlacement)
+                    visualFrom = null
+                    visualTarget?.let(::applyVisual)
+                    if (movePending) position(placement)
+                    dismissPanel()
+                } else {
                     val notice = state.details.optString("notice")
                     if (streaming && lastReply == reply) {
                         if (streamingPanel == null && (panel == null || showingReply)) {
@@ -236,22 +269,58 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                     }
                     else if (panel != null && panel === streamingPanel) dismissPanel()
                 }
-                if (!streaming || foreground || hidden) streamingPanel = null
+                if (!streaming || !visible) streamingPanel = null
                 lastReply = reply
                 lastMessage = message
             }
         }
     }
 
-    private fun position(next: OverlayPlacement) {
+    private fun move(next: OverlayPlacement) {
+        if (next == placement) return
         placement = next
-        val frame = area.frame(placement, model.overlayVisibleBounds)
+        if (movePending) return
+        val remaining = lastMove + 1000L / model.motionMode.gestureFps - SystemClock.uptimeMillis()
+        if (remaining <= 0) position(next) else {
+            movePending = true
+            root?.postOnAnimationDelayed(applyMove, remaining)
+        }
+    }
+
+    private fun position(next: OverlayPlacement) {
+        if (movePending) root?.removeCallbacks(applyMove)
+        movePending = false
+        lastMove = SystemClock.uptimeMillis()
+        placement = next
+        val bounds = model.overlayVisibleBounds
+        val target = area.frame(placement, bounds).visual(placement.edge)
+        val current = visual
+        val oldTarget = visualTarget
+        root?.removeCallbacks(animatePlacement)
+        if (current != null && root?.isShown == true && (visualEdge != placement.edge || visualBounds != bounds)) {
+            visualFrom = current
+            visualStarted = SystemClock.uptimeMillis()
+        } else if (visualFrom != null && oldTarget != null) {
+            // Pointer translation stays immediate while the posture settles.
+            visualFrom = visualFrom?.let { it.copy(centerX = it.centerX + target.centerX - oldTarget.centerX,
+                centerY = it.centerY + target.centerY - oldTarget.centerY) }
+        }
+        visualEdge = placement.edge
+        visualBounds = bounds
+        visualTarget = target
+        if (visualFrom != null) animatePlacement.run() else applyVisual(target)
+    }
+
+    private fun applyVisual(next: OverlayVisual) {
+        visual = next
+        val frame = next.frame()
         params.width = frame.width
         params.height = frame.height
         params.x = frame.x
         params.y = frame.y
         val window = root ?: return
         window.peek = placement.edge
+        window.overlayVisual = next.copy(centerX = next.centerX - frame.x, centerY = next.centerY - frame.y)
         window.invalidate()
         try { windows.updateViewLayout(window, params) } catch (_: RuntimeException) { stopSelf() }
     }
@@ -277,7 +346,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
 
     private fun showPanel(width: Int, input: Boolean = false, bubble: Boolean = false, content: @Composable () -> Unit) {
         dismissPanel()
-        if (root?.isShown != true || model.foreground || model.overlayHidden) return
+        if (root?.isShown != true || !model.overlayVisible) return
+        model.overlayInteraction()
         val margin = dp(12)
         val safeW = (area.width - safeLeft - safeRight).coerceAtLeast(1)
         val safeH = (area.height - safeTop - safeBottom).coerceAtLeast(1)
@@ -386,6 +456,9 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             dismissPanel()
             area = availableArea()
             edgeGesture = EdgeGesture(density)
+            visual = null
+            visualFrom = null
+            visualTarget = null
             position(placement)
         }
     }
@@ -393,6 +466,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     override fun onDestroy() {
         model.edgePose(null)
         scope.cancel()
+        root?.removeCallbacks(applyMove)
+        root?.removeCallbacks(animatePlacement)
         dismissPanel()
         root?.let { if (it.isAttachedToWindow) windows.removeViewImmediate(it) }
         root = null

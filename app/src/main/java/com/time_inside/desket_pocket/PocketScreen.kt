@@ -21,7 +21,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,7 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +59,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +78,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -106,6 +109,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun PocketScreen(model: PocketViewModel) {
@@ -128,7 +132,18 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
     val partial = if (pending != null) model.pendingReply else ""
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
     var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
-    val history = rememberLazyListState()
+    val history = remember(sessionId) { LazyListState() }
+    val scrollScope = rememberCoroutineScope()
+    val awayFromBottom by remember(history) { derivedStateOf {
+        history.firstVisibleItemIndex > 0 || history.firstVisibleItemScrollOffset > 48
+    } }
+    var returnToLatest by remember(sessionId) { mutableStateOf(false) }
+    var followLatest by remember(sessionId) { mutableStateOf(true) }
+    LaunchedEffect(history) {
+        snapshotFlow { history.isScrollInProgress }.collect { scrolling ->
+            followLatest = !scrolling && !awayFromBottom
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val enabled = model.foreground && !model.busy
@@ -149,6 +164,7 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
     }
     val send: () -> Unit = {
         if (enabled && model.send()) {
+            returnToLatest = true
             actionVisible = false
             if (drawer == ChatSize.Compact) resize(ChatSize.Half)
         }
@@ -194,18 +210,10 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
         }
     }
 
-    LaunchedEffect(sessionId, rows.lastOrNull()?.id, pending, drawer) {
-        if (rows.isNotEmpty() && drawer != ChatSize.Compact) {
-            val target = rows.lastIndex + if (pending != null) 1 else 0
-            if (hasNewer) history.scrollToItem(target) else history.animateScrollToItem(target)
-        }
-    }
-    LaunchedEffect(partial) {
-        if (partial.isNotEmpty() && drawer != ChatSize.Compact && !history.isScrollInProgress) {
-            val layout = history.layoutInfo
-            val bubble = layout.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
-            val overflow = bubble.offset + bubble.size + layout.afterContentPadding - layout.viewportEndOffset
-            if (bubble.key == "typing" && overflow > 0) history.scrollBy(overflow.toFloat())
+    LaunchedEffect(sessionId, rows.lastOrNull()?.id, pending != null, offset, returnToLatest) {
+        if (rows.isNotEmpty() && !hasNewer && (returnToLatest || followLatest)) {
+            history.scrollToItem(0)
+            returnToLatest = false
         }
     }
 
@@ -402,15 +410,29 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                                     }
                                 }
                             } else {
+                                Box(Modifier.weight(1f).fillMaxWidth()) {
                                 LazyColumn(
                                     state = history,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth(),
+                                    reverseLayout = true,
+                                    modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    items(rows, key = { it.id }) { line ->
+                                    if (pending != null) {
+                                        item(key = "typing") {
+                                            Surface(
+                                                modifier = Modifier.widthIn(max = bubbleWidth),
+                                                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ) {
+                                                Text(text = partial.ifEmpty { "${pocket.name} 正在回应…" },
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                                    style = if (partial.isEmpty()) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
+                                            }
+                                        }
+                                    }
+                                    items(rows.asReversed(), key = { it.id }) { line ->
                                         val bubbleShape = if (line.fromUser) {
                                             RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
                                         } else {
@@ -440,24 +462,17 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                                             }
                                         }
                                     }
-                                    if (pending != null) {
-                                        item(key = "typing") {
-                                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                                                Surface(
-                                                    modifier = Modifier.widthIn(max = bubbleWidth),
-                                                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                ) {
-                                                    Text(
-                                                        text = partial.ifEmpty { "${pocket.name} 正在回应…" },
-                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                                        style = if (partial.isEmpty()) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                }
+                                if (awayFromBottom || hasNewer) {
+                                    SmallFloatingActionButton(
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                                        onClick = {
+                                            if (hasNewer) {
+                                                returnToLatest = model.command("session.history", json("offset" to 0))
+                                            } else scrollScope.launch { history.animateScrollToItem(0) }
+                                        },
+                                    ) { Text("↓ 回到底部", modifier = Modifier.padding(horizontal = 12.dp)) }
+                                }
                                 }
                             }
                         }

@@ -15,9 +15,13 @@ import kotlinx.coroutines.withContext
 internal class PocketSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.Main.immediate) {
         val application = applicationContext as PocketApplication
+        CompanionStats.syncWorkers++
+        val store = PeerStore(application)
+        if (!store.automatic || store.needsReview || store.address.isBlank() ||
+            syncWait(System.currentTimeMillis(), store.checkedAt, store.failures, 15) > 0L) return@withContext Result.success()
         val model = application.acquire(this@PocketSyncWorker)
         try {
-            model.backgroundSync().join()
+            if (model.needsWorkerSync) model.backgroundSync().join()
             Result.success()
         } finally { application.release(this@PocketSyncWorker) }
     }

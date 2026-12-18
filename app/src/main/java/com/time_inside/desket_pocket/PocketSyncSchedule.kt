@@ -25,6 +25,18 @@ internal fun retryDelay(failures: Int): Long = when (failures) {
     else -> 300_000L
 }
 
+internal fun syncWait(now: Long, checkedAt: Long, failures: Int, quietMinutes: Int): Long {
+    if (checkedAt <= 0L || now < checkedAt) return 0L
+    val interval = when {
+        quietMinutes > 0 && failures >= 3 -> 60 * 60_000L
+        quietMinutes > 0 && failures > 0 -> 30 * 60_000L
+        quietMinutes > 0 -> quietMinutes * 60_000L
+        failures > 0 -> retryDelay(failures)
+        else -> 300_000L
+    }
+    return (interval - (now - checkedAt)).coerceAtLeast(0L)
+}
+
 internal class PocketSyncSchedule(
     context: Context,
     private val scope: CoroutineScope,
@@ -37,11 +49,28 @@ internal class PocketSyncSchedule(
     private var timer: Job? = null
     private var watching: Job? = null
     private var active = false
-    private var failures = 0
+    private val store = PeerStore(context)
+    private var quietMinutes = 0
+    private var urgent = false
+    private var watchFailures = 0
     private val ready get() = active && sync.automaticReady
 
-    fun activity(visible: Boolean) {
+    private fun periodic(minutes: Int = quietMinutes) {
+        schedule(syncWait(System.currentTimeMillis(), store.checkedAt, store.failures, minutes), immediate = false)
+    }
+
+    fun standby(minutes: Int) {
+        if (quietMinutes == minutes) return
+        quietMinutes = minutes
+        if (!ready) return
+        watching?.cancel()
+        watching = null
+        if (!urgent && running()?.isActive != true) periodic()
+    }
+
+    fun activity(visible: Boolean, minutes: Int = 0, resumeMinutes: Int = 0) {
         active = visible
+        quietMinutes = minutes
         if (!ready) {
             pause()
             callback?.let { runCatching { manager.unregisterNetworkCallback(it) } }
@@ -67,24 +96,28 @@ internal class PocketSyncSchedule(
             }
             runCatching { manager.registerDefaultNetworkCallback(observer); callback = observer }
         }
-        failures = 0
-        schedule(0L)
+        if (running()?.isActive != true) {
+            if (resumeMinutes > 0) periodic(resumeMinutes) else schedule(0L)
+        }
     }
 
     fun pause() {
         timer?.cancel()
         timer = null
+        urgent = false
         watching?.cancel()
         watching = null
     }
 
-    fun schedule(wait: Long) {
+    fun schedule(wait: Long, immediate: Boolean = true) {
         if (!ready) return
         timer?.cancel()
+        urgent = immediate
         timer = scope.launch(start = CoroutineStart.LAZY) {
             delay(wait)
             running()?.join()
             timer = null
+            urgent = false
             if (!ready) return@launch
             start()
         }
@@ -92,15 +125,18 @@ internal class PocketSyncSchedule(
     }
 
     fun completed(success: Boolean) {
-        failures = if (success) 0 else failures + 1
+        store.checked(success)
         if (!ready || timer?.isActive == true) return
-        schedule(if (success) 300_000L else retryDelay(failures))
-        if (success && sync.supportsChanges) watching = scope.launch {
+        periodic()
+        if (success && quietMinutes == 0 && sync.supportsChanges) watching = scope.launch {
             try {
                 sync.awaitChange()
+                watchFailures = 0
                 schedule(1500L)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { schedule(5000L) }
+            catch (_: Exception) {
+                if (!urgent && quietMinutes == 0) schedule(retryDelay(++watchFailures), immediate = false)
+            }
         }
     }
 }

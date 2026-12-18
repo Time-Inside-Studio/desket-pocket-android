@@ -181,6 +181,13 @@ internal class PeerStore(context: Context) {
     val needsReview get() = settings.getBoolean("needsReview", false)
     val endpoints get() = settings.getStringSet("endpoints", emptySet()).orEmpty().toList()
     val last get() = settings.getString("last", "").orEmpty()
+    val checkedAt get() = settings.getLong("checkedAt", 0L)
+    val failures get() = settings.getInt("failures", 0)
+
+    fun checked(success: Boolean) {
+        settings.edit().putLong("checkedAt", System.currentTimeMillis())
+            .putInt("failures", if (success) 0 else (failures + 1).coerceAtMost(10)).apply()
+    }
 
     fun options(scopes: Set<String>, automatic: Boolean) {
         check(settings.edit().putStringSet("scopes", scopes).putBoolean("automatic", automatic)
@@ -208,7 +215,7 @@ internal class PeerStore(context: Context) {
     fun save(peer: PocketPeer) {
         val encrypted = secret.encrypt(peer.credentials())
         check(settings.edit().putString("address", peer.address).putString("peer", encrypted)
-            .putBoolean("needsReview", true).commit()) { "配对信息保存失败" }
+            .remove("checkedAt").remove("failures").putBoolean("needsReview", true).commit()) { "配对信息保存失败" }
     }
 
     fun forget() {

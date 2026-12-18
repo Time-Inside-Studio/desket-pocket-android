@@ -467,6 +467,22 @@ test('sync exchanges full personal data only for the selected role and retains c
   expect((await reopened('sync.read', { scope })).view.value).toEqual(value);
 });
 
+test('standby settles elapsed care and wakes at the end of a manual sleep override', async () => {
+  let now = new Date(2026, 11, 17, 13).getTime();
+  const call = boot(() => now);
+  await call('runtime.start', { pack, instanceId: 'idle', assetRevision: 'test' });
+  const rest = await call('role.action', { action: 'rest' });
+  expect(rest.view.sleepBoundary).toBe(now + 7200000);
+  now += 900000;
+  const idle = await call('role.refresh');
+  expect(idle.save.state.lastUpdated).toBe(now);
+  expect(idle.view.sleepBoundary).toBe(rest.view.sleepBoundary);
+  now = rest.view.sleepBoundary;
+  const awake = await call('role.refresh');
+  expect(awake.save.state.sleepOverride).toBeNull();
+  expect(awake.view.sleepBoundary).not.toBe(now);
+});
+
 test('quick actions use the same rest toggle and session after hiding and restoring', async () => {
   const call = boot();
   const start = await call('runtime.start', { pack, instanceId: 'quick-menu', assetRevision: 'test' });

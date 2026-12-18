@@ -15,12 +15,13 @@ import kotlinx.coroutines.withContext
 internal class PocketCareWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.Main.immediate) {
         val application = applicationContext as PocketApplication
+        CompanionStats.careWorkers++
         val settings = application.getSharedPreferences("pocket-display", Context.MODE_PRIVATE)
-        if (!settings.getBoolean("careNotifications", false) || settings.getLong("careNext", 0L) > System.currentTimeMillis()) return@withContext Result.success()
+        if (!settings.getBoolean("careNotifications", false) || settings.getLong("careNext", 0L) !in 1L..System.currentTimeMillis()) return@withContext Result.success()
         if (!PocketNotices.careAllowed(application)) return@withContext Result.success()
         val model = application.acquire(this@PocketCareWorker)
         try {
-            model.checkCare()
+            if (model.needsWorkerCare) model.checkCare()
             Result.success()
         } finally { application.release(this@PocketCareWorker) }
     }

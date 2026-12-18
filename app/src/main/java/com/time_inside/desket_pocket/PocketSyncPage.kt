@@ -56,8 +56,8 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     val dirty = scopes != model.syncScopes || automatic != model.syncAutomatic
     var confirmForget by remember { mutableStateOf(false) }
 
-    DisposableEffect(model, model.foreground, paired) {
-        model.discoverPeers(model.foreground && !paired)
+    DisposableEffect(model, paired) {
+        model.discoverPeers(!paired)
         onDispose { model.discoverPeers(false) }
     }
 

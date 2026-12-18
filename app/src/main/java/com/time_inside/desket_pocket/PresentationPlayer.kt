@@ -1,9 +1,11 @@
 package com.time_inside.desket_pocket
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.sin
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,6 +55,17 @@ private data class Track(
     val elapsed: Double,
     val keys: List<Keyframe>,
 ) {
+    fun nextChange(time: Double, interval: Long): Long {
+        if (mode != "loop" && time >= duration) return Long.MAX_VALUE
+        if (mode == "loop" && keys.first().at == 0.0 && keys.all { it.value == keys.first().value }) return Long.MAX_VALUE
+        val offset = if (mode == "loop") time % duration else time
+        val next = keys.indexOfFirst { it.at > offset }
+        if (next < 0 && mode == "hold") return Long.MAX_VALUE
+        val boundary = if (next < 0) duration else keys[next].at
+        val wait = ceil(boundary - offset).toLong().coerceAtLeast(1)
+        return if (linear && next > 0 && keys[next - 1].value != keys[next].value) minOf(interval, wait) else wait
+    }
+
     fun sample(time: Double): Float? {
         if (time < keys.first().at || mode == "once" && time >= duration) return null
         val offset = if (mode == "loop") time % duration else time.coerceAtMost(duration)
@@ -79,8 +92,12 @@ private data class Speech(val id: String, val version: Long, val start: Long, va
 private val mouthCycle = listOf(0, 1, 0, 2, 0, 0, 1, 0)
 
 internal class PresentationPlayer {
+    var pose = ""
+        private set
     private var generation = ""
     private var sequence = 0L
+    var revision by mutableLongStateOf(0L)
+        private set
     private var base = 0L
     private var scene by mutableStateOf<Scene?>(null)
     private var mirror by mutableStateOf(false)
@@ -119,6 +136,7 @@ internal class PresentationPlayer {
             "describe", "state", "resync" -> {
                 val frame = if (kind == "resync") payload.getJSONObject("frame") else payload
                 val decoded = decodeScene(frame)
+                pose = frame.optString("pose")
                 val motion = decodeTracks(frame.getJSONArray("tracks"))
                 scene = decoded
                 mirror = frame.getBoolean("mirror")
@@ -141,6 +159,7 @@ internal class PresentationPlayer {
         }
         generation = source
         sequence = next
+        revision++
         return true
     }
 
@@ -177,13 +196,51 @@ internal class PresentationPlayer {
         }.sortedBy { it.track.priority }
     }
 
-    fun sample(now: Long): MotionFrame? {
+    fun nextFrameDelay(frame: MotionFrame, mode: MotionMode, deep: Boolean, touching: Boolean): Long? {
+        if (!active) return null
+        val time = frame.elapsed
+        val interval = 1000L / mode.actionFps
+        var wait = when {
+            touching -> 1000L / mode.gestureFps
+            deep -> Long.MAX_VALUE
+            else -> 1000L / mode.breathingFps
+        }
+        val bounce = bounceStart
+        if (bounce != null && time - bounce in 0L until 6000L) wait = minOf(wait, interval, bounce + 6000 - time)
+        for ((track, startedAt) in tracks) wait = minOf(wait, track.nextChange(time - startedAt, interval))
+        for (layer in frame.layers) {
+            if (layer.frames.size < 2 || layer.opacity <= 0) continue
+            val remaining = 1000 - time * layer.fps % 1000
+            wait = minOf(wait, (remaining + layer.fps - 1) / layer.fps)
+        }
+        if (!sleeping) {
+            val line = speech
+            val talking = line != null && time < line.start + line.hold
+            if (talking) wait = minOf(wait, 1000L / mode.speechFps)
+            if (frame.scene.blink.isNotEmpty() || talking) {
+                val blink = time % 5100
+                wait = minOf(wait, if (blink < 4950) 4950 - blink else 5100 - blink)
+            }
+            if (frame.scene.gaze.size == 2) {
+                val idle = time - idleSince
+                val gaze = idle % 12000
+                wait = minOf(wait, when {
+                    idle < 12000 -> 12000 - idle
+                    gaze < 600 -> 600 - gaze
+                    else -> 12000 - gaze
+                })
+            }
+        }
+        return wait.takeUnless { it == Long.MAX_VALUE }
+    }
+
+    fun sample(now: Long, deep: Boolean = false): MotionFrame? {
         val baseScene = scene ?: return null
         var x = 0f
         var y = 0f
         var scale = 1f
         val time = time(now)
-        var breath = 1f + sin(phaseAt(time)).toFloat() * .0025f
+        var breath = if (deep) 1f else 1f + sin(phaseAt(time)).toFloat() * .0025f
         var squashX = 1f
         var squashY = 1f
         if (bounceStart?.let { time - it in 0L until 6000L } == true) y = -5f * abs(sin(time / 150.0)).toFloat()

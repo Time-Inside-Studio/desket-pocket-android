@@ -103,7 +103,7 @@ internal fun FeedbackPage(model: PocketViewModel) {
     PageBody {
         Section("快速调查", "选择遇到问题的功能，检查本机状态并生成反馈报告。") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in listOf("对话与模型", "悬浮窗", "设备同步", "资源与立绘", "其他")) {
+                for (item in listOf("对话与模型", "悬浮窗", "耗电与动作", "设备同步", "资源与立绘", "其他")) {
                     FilterChip(topic == item, { topic = item; diagnostics = "" }, { Text(item) })
                 }
             }
@@ -131,6 +131,7 @@ internal fun FeedbackPage(model: PocketViewModel) {
                         model.overlayHidden -> "从常驻通知恢复已隐藏的悬浮窗。"
                         else -> "切换到桌面并检查系统后台运行权限。"
                     }
+                    "耗电与动作" -> "在「省电与动作表现设置」选择省电档，让悬浮窗静置一分钟后重新调查，对比深度待机帧数和同步次数。"
                     "设备同步" -> when {
                         model.syncPeer.isBlank() -> "在电脑打开「设备同步」，用手机扫描配对码。"
                         model.syncConflicts.isNotEmpty() -> "在「设备同步」核对冲突并选择保留的版本。"
@@ -146,6 +147,8 @@ internal fun FeedbackPage(model: PocketViewModel) {
                     appendLine("在线对话：${if (settings.optBoolean("enabled")) "开启" else "关闭"} · 流式：${if (settings.optBoolean("streaming")) "开启" else "关闭"}")
                     appendLine("悬浮窗：${if (model.overlayEnabled) "开启" else "关闭"} · 权限：${if (overlayPermission) "已授权" else "待授权"}")
                     appendLine("设备同步：${if (model.syncPeer.isBlank()) "待配对" else "已配对"} · 冲突 ${model.syncConflicts.size} 项")
+                    appendLine("动作表现：${model.motionSettings.mode.title} · 当前生效：${model.motionMode.title}")
+                    appendLine(CompanionStats.report())
                     appendLine("建议：$suggestions")
                     if (model.recentIssues.isNotEmpty()) append(model.recentIssues.joinToString("\n", "本次运行的近期问题：\n"))
                 }.trim()

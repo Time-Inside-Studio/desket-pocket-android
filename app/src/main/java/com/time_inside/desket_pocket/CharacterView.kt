@@ -1,17 +1,25 @@
 package com.time_inside.desket_pocket
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
+import android.util.LruCache
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.core.graphics.createBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
@@ -70,13 +78,25 @@ internal class SpritePlacement {
     }
 }
 
-internal class CharacterView(context: Context) : View(context) {
+internal class CharacterView @JvmOverloads constructor(context: Context, private val overlay: Boolean = false) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val sprite = SpritePlacement()
     private var images = emptyMap<String, ImageBitmap>()
     private var model: PocketViewModel? = null
+    private var watching: Job? = null
+    private var visible = false
+    private val redraw = Runnable {
+        if (visible && model?.rendering(overlay) == true) {
+            if (overlay) CompanionStats.animationWakes++
+            invalidate()
+        }
+    }
+    private val cache = if (overlay) object : LruCache<List<Layer>, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: List<Layer>, value: Bitmap) = value.allocationByteCount
+    } else null
+    private var cacheScene: Scene? = null
     private var still: MotionFrame? = null
     private var originalSize = false
     private var downX = 0f
@@ -88,6 +108,15 @@ internal class CharacterView(context: Context) : View(context) {
     var zoomWindow: ((Float, Float, Float) -> Unit)? = null
     var finishGesture: (() -> Unit)? = null
     var peek: OverlayEdge? = null
+    var overlayVisual: OverlayVisual? = null
+        set(value) {
+            if (field?.width != value?.width || field?.height != value?.height) clearCache()
+            field = value
+        }
+    private var lastFrame: MotionFrame? = null
+    private var lastPose = ""
+    private var fadingFrame: MotionFrame? = null
+    private var fadeStarted = 0L
     private val longPress = Runnable {
         if (gesture == Gesture.Pressed && isShown && performLongClick()) {
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -107,7 +136,9 @@ internal class CharacterView(context: Context) : View(context) {
     }
 
     fun bind(value: PocketViewModel, interactive: Boolean, limitScale: Boolean = false) {
+        val changed = model !== value
         model = value
+        if (changed && isAttachedToWindow) observePlayer()
         originalSize = limitScale
         still = null
         isClickable = interactive
@@ -116,6 +147,8 @@ internal class CharacterView(context: Context) : View(context) {
     }
 
     fun preview(scene: Scene, textures: Map<String, ImageBitmap>) {
+        watching?.cancel()
+        removeCallbacks(redraw)
         model = null
         images = textures
         still = MotionFrame(scene, false, 0f, 0f, 1f, 1f, 0, false, scene.layers)
@@ -123,16 +156,85 @@ internal class CharacterView(context: Context) : View(context) {
         invalidate()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        observePlayer()
+    }
+
+    private fun observePlayer() {
+        watching?.cancel()
+        val live = model ?: return
+        watching = CoroutineScope(Dispatchers.Main.immediate).launch {
+            snapshotFlow {
+                if (live.rendering(overlay)) listOf(live.player, live.player.revision, live.motionMode, live.deepIdle) else null
+            }.collect { signal ->
+                removeCallbacks(redraw)
+                if (signal != null && visible) invalidate() else {
+                    images = emptyMap()
+                    clearCache()
+                }
+            }
+        }
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visible = isVisible
+        if (isVisible) invalidate() else {
+            lastFrame = null
+            fadingFrame = null
+            lastPose = ""
+            removeCallbacks(redraw)
+            removeCallbacks(longPress)
+            gesture = Gesture.Idle
+            clearCache()
+        }
+    }
+
+    private fun clearCache() {
+        cache?.evictAll() ?: return
+        cacheScene = null
+        CompanionStats.cacheBytes = 0
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        if (overlayVisual == null) clearCache()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val live = model
+        val now = SystemClock.elapsedRealtime()
+        val deep = overlay && live?.deepIdle == true
+        removeCallbacks(redraw)
         if (live != null) {
+            if (!visible || !live.rendering(overlay)) return
+            if (images !== live.textures) clearCache()
             images = live.textures
-            if (isShown && (live.foreground || live.floating)) postInvalidateDelayed(32L)
         }
-        val frame = still ?: live?.player?.sample(SystemClock.elapsedRealtime()) ?: return
+        val frame = still ?: live?.player?.sample(now, deep) ?: return
+        val pose = live?.player?.pose.orEmpty()
+        if (lastPose.isNotEmpty() && pose != lastPose && lastFrame != null) {
+            fadingFrame = lastFrame
+            fadeStarted = now
+        }
+        lastPose = pose
+        lastFrame = frame
+        if (live != null) {
+            if (overlay) CompanionStats.drawn(now, live.unlocked)
+            live.player.nextFrameDelay(frame, live.motionMode, deep, gesture == Gesture.Pressed || gesture == Gesture.Dragging)?.let { wait ->
+                postOnAnimationDelayed(redraw, wait)
+            }
+        }
         canvas.save()
         val edge = peek
-        if (edge == null) {
+        val visual = overlayVisual
+        if (visual != null) {
+            canvas.translate(visual.centerX, visual.centerY)
+            canvas.rotate(visual.angle)
+            canvas.translate(-visual.width / 2f, -visual.height / 2f)
+            sprite.place(frame, visual.width, visual.height)
+        } else if (edge == null) {
             val base = if (originalSize) frame.scene.layers.maxByOrNull { it.width * it.height } else null
             val image = base?.let { images[it.asset] }
             val maxUnit = if (base != null && image != null && base.width > 0 && base.height > 0) {
@@ -149,11 +251,72 @@ internal class CharacterView(context: Context) : View(context) {
                 canvas.rotate(-90f)
             }
         }
+        val progress = ((now - fadeStarted) / 180f).coerceIn(0f, 1f)
+        val previous = fadingFrame
+        if (previous != null && progress < 1f) {
+            val old = SpritePlacement().apply { place(previous, visual?.width ?: width, visual?.height ?: height) }
+            val layer = canvas.saveLayerAlpha(null, ((1f - progress) * 255).roundToInt())
+            canvas.translate(old.left, old.top)
+            canvas.scale(old.scaleX, old.scaleY)
+            drawLayers(canvas, previous.layers, previous.elapsed)
+            canvas.restoreToCount(layer)
+            postOnAnimation(redraw)
+        } else fadingFrame = null
+        val layer = if (fadingFrame != null) canvas.saveLayerAlpha(null, (progress * 255).roundToInt()) else canvas.save()
         canvas.translate(sprite.left, sprite.top)
         canvas.scale(sprite.scaleX, sprite.scaleY)
         canvas.clipRect(0f, 0f, frame.scene.width.toFloat(), frame.scene.height.toFloat())
-        for (layer in frame.layers) {
-            val bitmap = images[layer.assetAt(frame.elapsed)]?.asAndroidBitmap() ?: continue
+        if (cache != null && gesture != Gesture.Consumed && (frame.layers === frame.scene.layers || frame.layers === frame.scene.blink ||
+                frame.scene.gaze.any { it === frame.layers })) drawCached(canvas, frame)
+        else drawLayers(canvas, frame.layers, frame.elapsed)
+        canvas.restoreToCount(layer)
+        canvas.restore()
+    }
+
+    private fun drawCached(canvas: Canvas, frame: MotionFrame) {
+        val entries = cache ?: return
+        val scene = frame.scene
+        if (cacheScene !== scene) {
+            clearCache()
+            cacheScene = scene
+        }
+        val unit = overlayVisual?.let { min(it.width.toFloat() / scene.width, it.height.toFloat() / scene.height) }
+            ?: if (peek == null) min(width.toFloat() / scene.width, height.toFloat() / scene.height)
+            else min(height.toFloat() / scene.width, width.toFloat() / scene.height)
+        val pixelsX = (scene.width * unit * .96f).roundToInt().coerceAtLeast(1)
+        val pixelsY = (scene.height * unit * .96f).roundToInt().coerceAtLeast(1)
+        val layers = frame.layers
+        val bytes = pixelsX.toLong() * pixelsY * 4
+        var budget = entries.maxSize() / 2L
+        var start = 0
+        while (start < layers.size) {
+            var end = start
+            while (end < layers.size && layers[end].frames.size < 2) end++
+            if (end == start) end++
+            val group = if (start == 0 && end == layers.size) layers else layers.subList(start, end)
+            start = end
+            if (group.size < 2 || bytes > budget) {
+                drawLayers(canvas, group, frame.elapsed)
+                continue
+            }
+            budget -= bytes
+            val bitmap = entries.get(group) ?: createBitmap(pixelsX, pixelsY).also { image ->
+                val buffer = Canvas(image)
+                buffer.scale(pixelsX.toFloat() / scene.width, pixelsY.toFloat() / scene.height)
+                drawLayers(buffer, group, frame.elapsed)
+                entries.put(group, image)
+                CompanionStats.cacheBytes = entries.size()
+                CompanionStats.peakBytes = maxOf(CompanionStats.peakBytes, entries.size())
+            }
+            bounds.set(0f, 0f, scene.width.toFloat(), scene.height.toFloat())
+            paint.alpha = 255
+            canvas.drawBitmap(bitmap, null, bounds, paint)
+        }
+    }
+
+    private fun drawLayers(canvas: Canvas, layers: List<Layer>, elapsed: Long) {
+        for (layer in layers) {
+            val bitmap = images[layer.assetAt(elapsed)]?.asAndroidBitmap() ?: continue
             bounds.set(layer.left, layer.top, layer.left + layer.width, layer.top + layer.height)
             paint.alpha = (layer.opacity * 255).roundToInt().coerceIn(0, 255)
             canvas.save()
@@ -162,11 +325,16 @@ internal class CharacterView(context: Context) : View(context) {
             canvas.drawBitmap(bitmap, null, bounds, paint)
             canvas.restore()
         }
-        canvas.restore()
     }
 
     private fun hit(event: MotionEvent): Pair<Float, Float>? {
-        val point = peek?.unrotate(event.x, event.y, width, height) ?: (event.x to event.y)
+        val point = overlayVisual?.let { visual ->
+            val radians = Math.toRadians(visual.angle.toDouble())
+            val dx = event.x - visual.centerX
+            val dy = event.y - visual.centerY
+            (dx * cos(radians).toFloat() + dy * sin(radians).toFloat() + visual.width / 2f) to
+                (-dx * sin(radians).toFloat() + dy * cos(radians).toFloat() + visual.height / 2f)
+        } ?: peek?.unrotate(event.x, event.y, width, height) ?: (event.x to event.y)
         return sprite.hit(point.first, point.second) { id, horizontal, vertical ->
             val bitmap = images[id]?.asAndroidBitmap()
             if (bitmap == null) 0 else bitmap.getPixel((horizontal * bitmap.width).toInt().coerceAtMost(bitmap.width - 1),
@@ -180,6 +348,8 @@ internal class CharacterView(context: Context) : View(context) {
         if (zoomWindow != null) pinch.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (overlay) model?.overlayInteraction()
+                invalidate()
                 downX = event.rawX
                 downY = event.rawY
                 gesture = Gesture.Pressed
@@ -202,6 +372,8 @@ internal class CharacterView(context: Context) : View(context) {
                 gesture = Gesture.Consumed
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (overlay) model?.overlayInteraction()
+                invalidate()
                 removeCallbacks(longPress)
                 val tap = gesture == Gesture.Pressed && event.actionMasked == MotionEvent.ACTION_UP
                 gesture = Gesture.Idle
@@ -216,6 +388,10 @@ internal class CharacterView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        watching?.cancel()
+        watching = null
+        removeCallbacks(redraw)
+        clearCache()
         removeCallbacks(longPress)
         gesture = Gesture.Idle
         super.onDetachedFromWindow()

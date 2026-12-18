@@ -122,6 +122,7 @@ private enum class Page(val title: String) {
     Relations("人物关系网"),
     Resources("资源包"),
     Settings("设置"),
+    Power("省电与动作表现设置"),
     Usage("全局用量"),
     Feedback("问题与反馈"),
     About("关于 Desket Pocket"),
@@ -369,6 +370,10 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         GroupedSurface {
                             OverlaySwitch(model)
                             GroupedDivider()
+                            DestinationRow(Page.Power.title, "当前：${model.motionMode.title} · 自动待机与动作流畅度", PocketIcons.Visibility) {
+                                open(Page.Power)
+                            }
+                            GroupedDivider()
                             SwitchRow("限制立绘放大", "陪伴页以原图大小为上限，低分辨率立绘会更小、更清晰", model.limitArtworkScale,
                                 icon = PocketIcons.Visibility, onCheckedChange = model::useOriginalSize)
                             GroupedDivider()
@@ -421,6 +426,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             }
                         }
                     }
+                    Page.Power -> PowerSettingsPage(model)
                     Page.About -> PageBody {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
@@ -602,7 +608,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.About, Page.Sync, Page.Resources, Page.Usage, Page.Feedback)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Usage, Page.Feedback)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }
@@ -1514,6 +1520,37 @@ private fun WardrobePage(model: PocketViewModel, pocket: PocketState) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PowerSettingsPage(model: PocketViewModel) {
+    val settings = model.motionSettings
+    val current = model.motionMode
+    PageBody {
+        Section("动作表现", "当前生效：${current.title}。设置即时生效，适用于本机所有角色。") {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                MotionMode.entries.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = settings.mode == mode,
+                        onClick = { model.saveMotion(settings.copy(mode = mode)) },
+                        shape = SegmentedButtonDefaults.itemShape(index, MotionMode.entries.size),
+                        icon = {},
+                    ) { Text(mode.title, style = MaterialTheme.typography.labelLarge) }
+                }
+            }
+            val mode = settings.mode
+            Text("${mode.title} · 交互目标 ${mode.gestureFps} 帧/秒，动作 ${mode.actionFps} 帧/秒，待机呼吸 ${mode.breathingFps} 帧/秒。")
+            Text("悬浮陪伴闲置 ${mode.idleMs / 1000} 秒后进入深度待机，保留眨眼、眼神和角色包动画，自动同步约每 ${mode.syncMinutes} 分钟核对一次。触摸角色即可恢复。")
+        }
+        SectionLabel("自动调整")
+        GroupedSurface {
+            SwitchRow("跟随系统省电", "系统开启省电模式时优先使用省电档", settings.followSaver,
+                onCheckedChange = { model.saveMotion(settings.copy(followSaver = it)) })
+            GroupedDivider()
+            SwitchRow("充电时提升流畅度", "充电时自动切换到流畅优先，拔电后恢复所选档位", settings.boostCharging,
+                onCheckedChange = { model.saveMotion(settings.copy(boostCharging = it)) })
+        }
+    }
+}
+
 @Composable
 private fun WardrobeChoices(
     model: PocketViewModel,

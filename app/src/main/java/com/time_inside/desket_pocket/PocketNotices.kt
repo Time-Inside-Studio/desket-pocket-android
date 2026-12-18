@@ -122,6 +122,7 @@ class CompanionWidget : AppWidgetProvider() {
                 showMeters -> "饱腹 ${state.hunger} · 精力 ${state.energy} · 洁净 ${state.cleanliness}"
                 else -> "正在陪伴"
             }
+            if (prefs.getString("name", null) == state.name && prefs.getString("status", null) == status) return
             prefs.edit().putString("name", state.name).putString("status", status).apply()
             val manager = AppWidgetManager.getInstance(context)
             render(context, manager, manager.getAppWidgetIds(ComponentName(context, CompanionWidget::class.java)))

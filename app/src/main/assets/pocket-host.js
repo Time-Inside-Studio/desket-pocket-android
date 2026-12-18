@@ -81,6 +81,8 @@
 
   function view() {
     const { reason, next, lastResult } = care.status(careContext);
+    const nextHour = new Date(clock.wall);
+    nextHour.setMinutes(60, 0, 0);
     return {
       name: manifest.name,
       proactive: { config: companion.proactiveConfig, reason, next, lastResult },
@@ -88,6 +90,8 @@
       energy: state.energy,
       cleanliness: state.cleanliness,
       sleeping: roles.sleeping(state),
+      sleepBoundary: state.sleepOverride?.until > clock.wall ? state.sleepOverride.until :
+        roles.sleeping(state, nextHour.getTime()) !== roles.sleeping(state) ? nextHour.getTime() : 0,
       adultMode: state.settings.adultMode,
       status,
       replyId,
