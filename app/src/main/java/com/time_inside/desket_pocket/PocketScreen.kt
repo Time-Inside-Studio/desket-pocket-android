@@ -120,7 +120,14 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun PocketScreen(model: PocketViewModel) {
-    PocketTheme { PocketWorkspace(model) }
+    PocketTheme {
+        Box(Modifier.fillMaxSize()) {
+            PocketWorkspace(model)
+            if (model.showBrandIntro) {
+                BrandIntroOverlay(onComplete = model::markBrandIntroSeen)
+            }
+        }
+    }
 }
 
 internal enum class ChatSize(val fraction: Float, val nextLabel: String) {

@@ -68,6 +68,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     var wardrobeRequested by mutableStateOf(false)
     private val appearance = application.getSharedPreferences("pocket-display", Application.MODE_PRIVATE)
+    var showBrandIntro by mutableStateOf(!appearance.getBoolean("brandIntroSeen", false))
+        private set
+
+    fun markBrandIntroSeen() {
+        if (!showBrandIntro) return
+        showBrandIntro = false
+        appearance.edit { putBoolean("brandIntroSeen", true) }
+    }
     private val power = CompanionPower(application)
     private var device by mutableStateOf(power.current())
     val unlocked get() = device.unlocked

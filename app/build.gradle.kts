@@ -106,6 +106,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.8.3")
     implementation("androidx.compose.material:material-icons-core:1.6.0")
     implementation("androidx.compose.material3:material3:1.3.2")
+    implementation("com.airbnb.android:lottie-compose:6.6.6")
     implementation("androidx.javascriptengine:javascriptengine:1.0.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
