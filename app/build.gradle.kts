@@ -1,9 +1,43 @@
 import groovy.json.JsonSlurper
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) keystorePropsFile.inputStream().use { load(it) }
+}
+fun signingValue(propKey: String, envKey: String): String? =
+    keystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFilePath = signingValue("storeFile", "DESKET_KEYSTORE_PATH")
+val releaseStorePassword = signingValue("storePassword", "DESKET_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "DESKET_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "DESKET_KEY_PASSWORD")
+val requireReleaseSigning = (findProperty("requireReleaseSigning") as String?)?.toBoolean() ?: false
+val anySigningInput = listOf(releaseStoreFilePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).any { it != null }
+val hasCompleteReleaseSigning = if (anySigningInput || requireReleaseSigning) {
+    val missing = buildList {
+        if (releaseStoreFilePath == null) add("storeFile / DESKET_KEYSTORE_PATH")
+        if (releaseStorePassword == null) add("storePassword / DESKET_KEYSTORE_PASSWORD")
+        if (releaseKeyAlias == null) add("keyAlias / DESKET_KEY_ALIAS")
+        if (releaseKeyPassword == null) add("keyPassword / DESKET_KEY_PASSWORD")
+    }
+    if (missing.isNotEmpty()) {
+        throw GradleException("Release signing is incomplete. Missing: ${missing.joinToString(", ")}")
+    }
+    val resolvedStore = rootProject.file(releaseStoreFilePath!!)
+    if (!resolvedStore.isFile) {
+        throw GradleException("Release keystore file not found: ${resolvedStore.absolutePath}")
+    }
+    true
+} else {
+    false
 }
 
 android {
@@ -22,6 +56,34 @@ android {
         require(coreVersion.matches(Regex("[0-9A-Za-z.+-]+")) && coreCommit.matches(Regex("[a-f0-9]{40}")))
         val revision = if (vendor.containsKey("worktreeSnapshot")) "dev-${(vendor["coreSha256"] as String).take(7)}" else coreCommit.take(7)
         buildConfigField("String", "DESKET_CORE", "\"$coreVersion · $revision\"")
+    }
+
+    signingConfigs {
+        if (hasCompleteReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasCompleteReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
