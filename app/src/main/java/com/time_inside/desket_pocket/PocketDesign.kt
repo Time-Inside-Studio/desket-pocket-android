@@ -203,7 +203,7 @@ private val PocketShapes = Shapes(
 )
 
 @Composable
-internal fun PocketTheme(content: @Composable () -> Unit) {
+internal fun PocketTheme(palette: ConversationPalette? = null, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val colors = when {
@@ -213,7 +213,7 @@ internal fun PocketTheme(content: @Composable () -> Unit) {
         else -> PocketLightFallback
     }
     MaterialTheme(
-        colorScheme = colors,
+        colorScheme = palette?.applyTo(colors) ?: colors,
         typography = PocketTypography,
         shapes = PocketShapes,
         content = content,

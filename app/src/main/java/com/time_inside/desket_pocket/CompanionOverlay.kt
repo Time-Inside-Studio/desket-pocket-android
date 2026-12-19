@@ -384,6 +384,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         }
         val view = OverlayPanel(displayContext)
         view.bind(this, { if (panel === view) dismissPanel() }, anchorAbove = anchorAbove,
+            palette = { if (input || bubble) model.conversationPalette else null },
             maxHeightDp = if (bubble) (maxPanelHeight / density).toInt().coerceAtLeast(1) else null, content = content)
         try {
             windows.addView(view, options)

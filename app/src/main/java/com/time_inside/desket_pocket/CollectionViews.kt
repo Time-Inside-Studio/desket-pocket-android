@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -71,11 +70,6 @@ private fun CollectionImage(model: PocketViewModel, group: CollectionEntry, path
     bitmap?.let { Image(it, null, modifier, contentScale = ContentScale.Crop) }
 }
 
-private fun JSONObject?.tint(key: String, default: Color): Color {
-    val hex = this?.optJSONObject("tokens")?.optString(key).orEmpty()
-    return if (Regex("#[0-9a-fA-F]{6}").matches(hex)) Color(android.graphics.Color.parseColor(hex)) else default
-}
-
 @Composable
 internal fun CollectionDetails(model: PocketViewModel, group: CollectionEntry, onStart: (CharacterEntry) -> Unit) {
     val members = model.libraryEntries.filter { model.collections.resolve(it) == group }.distinctBy { it.id }
@@ -84,8 +78,8 @@ internal fun CollectionDetails(model: PocketViewModel, group: CollectionEntry, o
     val art = theme?.optJSONObject("scene")?.optString("background")
     val file = art?.let { theme.optJSONObject("assets")?.optJSONObject(it)?.optString("file") }
     val colors = MaterialTheme.colorScheme
-    MaterialTheme(colorScheme = colors.copy(primary = theme.tint("accent", colors.primary),
-        surfaceContainerLow = theme.tint("background", colors.surfaceContainerLow), onSurface = theme.tint("foreground", colors.onSurface))) {
+    MaterialTheme(colorScheme = colors.copy(primary = theme.tint("accent") ?: colors.primary,
+        surfaceContainerLow = theme.tint("background") ?: colors.surfaceContainerLow, onSurface = theme.tint("foreground") ?: colors.onSurface)) {
         Section(group.name, group.description, "v" + group.version) {
             if (!file.isNullOrEmpty()) {
                 val order = theme.optJSONObject("scene")?.optJSONArray("layerOrder").strings()

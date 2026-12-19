@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -83,6 +84,7 @@ internal class OverlayPanel(context: Context) : FrameLayout(context) {
         owner: SavedStateRegistryOwner,
         onDismiss: () -> Unit,
         anchorAbove: Boolean = false,
+        palette: () -> ConversationPalette?,
         maxHeightDp: Int? = null,
         content: @Composable () -> Unit,
     ) {
@@ -91,7 +93,7 @@ internal class OverlayPanel(context: Context) : FrameLayout(context) {
         setViewTreeSavedStateRegistryOwner(owner)
         addView(ComposeView(context).apply {
             setContent {
-                PocketTheme {
+                PocketTheme(palette()) {
                     val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
                     Box(Modifier.padding(4.dp)) {
                         AnimatedVisibility(
@@ -121,7 +123,7 @@ internal class OverlayPanel(context: Context) : FrameLayout(context) {
                                     else MaterialTheme.colorScheme.surfaceContainerLow,
                                 tonalElevation = 6.dp,
                                 shadowElevation = 8.dp,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.let { it.copy(alpha = it.alpha * 0.5f) }),
                                 content = content,
                             )
                         }
@@ -433,7 +435,7 @@ internal fun OverlayComposer(model: PocketViewModel, dismiss: () -> Unit) {
     val send = { if (model.send(ChatDraft(draft), fromOverlay = true)) dismiss() }
 
     Column(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        modifier = Modifier.animateContentSize().padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -513,6 +515,7 @@ internal fun OverlayReply(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { if (!expanded && overflow) expanded = true else onDismiss() }
+            .animateContentSize()
             .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

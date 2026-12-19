@@ -190,6 +190,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     var currentCharacter by mutableStateOf<CharacterEntry?>(null)
         private set
+    var conversationPalette by mutableStateOf<ConversationPalette?>(null)
+        private set
     var packagePreview by mutableStateOf<PackagePreview?>(null)
         private set
     var availableModels by mutableStateOf(emptyList<String>())
@@ -756,6 +758,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         scheduleRefresh()
         character = null
         currentCharacter = null
+        conversationPalette = null
         scheduleCare()
         sync.characterChanged(null)
         textures = emptyMap()
@@ -852,11 +855,19 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         return JSONObject()
     }
 
+    private suspend fun paletteFor(entry: CharacterEntry): ConversationPalette? {
+        val group = collections.resolve(entry) ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { packages.catalog.resource(group, "theme")?.conversationPalette() }.getOrNull()
+        }
+    }
+
     private suspend fun refreshLibrary() {
         val (entries, groups) = withContext(Dispatchers.IO) { packages.entries() to packages.collections() }
         libraryEntries = entries
         collections = groups
         val current = currentCharacter
+        conversationPalette = current?.let { paletteFor(it) }
         if (current != null) engine?.let { bridge ->
             val group = withContext(Dispatchers.IO) { groups.resolve(current)?.let(packages.catalog::read) }
             applyResult(bridge, bridge.call("collection.reload", json("group" to group)))
@@ -1065,6 +1076,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (currentCharacter?.key == key && engine != null) return
         opening = key
         val next = withContext(Dispatchers.IO) { packages.load(key) }
+        val nextPalette = paletteFor(next.entry)
         val previous = engine
         val (bridge, started) = sandbox.open(next, connection)
         try {
@@ -1095,6 +1107,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             character = next
             voice.prepare(next.voice.takeIf { active && voiceEnabled })
             currentCharacter = next.entry
+            conversationPalette = nextPalette
             sync.characterChanged(next.entry)
             clearInspection()
             engine = bridge
