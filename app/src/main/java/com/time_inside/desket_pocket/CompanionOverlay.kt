@@ -225,7 +225,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             var lastHidden = false
             var lastBounds = model.overlayVisibleBounds
             snapshotFlow { listOf(model.overlayVisible, model.overlayHidden, model.state, model.overlayVisibleBounds,
-                model.pendingReply.isNotBlank()) }.collect { values ->
+                model.overlayReply.isNotBlank()) }.collect { values ->
                 val visible = values[0] as Boolean
                 val hidden = values[1] as Boolean
                 val state = values[2] as PocketState?
@@ -260,7 +260,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                     val notice = state.details.optString("notice")
                     if (streaming && lastReply == reply) {
                         if (streamingPanel == null && (panel == null || showingReply)) {
-                            bubble(model.pendingReply, streaming = true)
+                            bubble(model.overlayReply, streaming = true)
                             streamingPanel = panel
                         }
                     } else if (notice.isNotBlank()) bubble(notice)
@@ -402,7 +402,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         showPanel(if (streaming || message.length > 12) 316 else 252, bubble = true) {
             OverlayReply(
                 name = name,
-                message = if (streaming) model.pendingReply else message,
+                message = if (streaming) model.overlayReply else message,
                 compact = compact,
                 onReply = { select(Shortcut.Chat) },
                 onDismiss = ::dismissPanel,

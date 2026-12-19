@@ -6,8 +6,12 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,9 +42,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -121,14 +128,46 @@ internal enum class ChatSize(val fraction: Float, val nextLabel: String) {
 }
 
 @Composable
-private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: ChatSize, resize: (ChatSize) -> Unit, onSessions: () -> Unit) {
+internal fun TypingDots(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "typing-dots")
+    Row(
+        modifier = modifier.height(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        for (index in 0..2) {
+            val alpha by transition.animateFloat(
+                initialValue = 0.3f,
+                targetValue = 0.95f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 540, delayMillis = index * 140),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dot-$index",
+            )
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .graphicsLayer { this.alpha = alpha }
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ChatDrawer(
+    model: PocketViewModel, pocket: PocketState, drawer: ChatSize, resize: (ChatSize) -> Unit,
+    onSessions: () -> Unit, standalone: Boolean = false,
+) {
     val sessionId = pocket.details.getJSONObject("session").getString("id")
     DisposableEffect(model, drawer != ChatSize.Compact && model.foreground) {
         val visible = drawer != ChatSize.Compact && model.foreground
         if (visible) model.assistVisible(true)
         onDispose { if (visible) model.assistVisible(false) }
     }
-    val pending = model.pendingChat
+    val pending = model.pendingChat.takeIf { standalone == model.pendingStandalone }
     val partial = if (pending != null) model.pendingReply else ""
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
     var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
@@ -150,9 +189,9 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
     val older = pocket.details.optJSONArray("historyPage")
     val page = if (older == null || pending != null) pocket.messages else List(older.length()) { index ->
         val row = older.getJSONObject(index)
-        ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"))
+        ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"), row.optLong("time"))
     }
-    val rows = if (pending == null) page else page + ChatLine("sending", true, pending.preview)
+    val rows = if (pending == null) page else page + ChatLine("sending", true, pending.preview, System.currentTimeMillis())
     val offset = pocket.details.optInt("historyOffset")
     val total = pocket.details.optInt("historyTotal", pocket.details.optJSONObject("session")?.optInt("messageCount") ?: 0)
     val hasEarlier = pending == null && page.size + offset < total
@@ -217,14 +256,14 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
         }
     }
 
-    val sheetAlpha = model.drawerOpacity / 100f
-    Column(Modifier.fillMaxSize().imePadding().padding(top = 68.dp)) {
+    val sheetAlpha = if (standalone) 1f else model.drawerOpacity / 100f
+    Column(if (standalone) Modifier.fillMaxSize() else Modifier.fillMaxSize().imePadding().padding(top = 68.dp)) {
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            val handleHeight = 56.dp
+            val handleHeight = if (standalone) 0.dp else 56.dp
             val bubbleWidth = (maxWidth * 0.78f).coerceAtMost(560.dp)
             val expandableHeight = (maxHeight - handleHeight).coerceAtLeast(1.dp)
             val expandablePx = with(density) { expandableHeight.toPx() }.coerceAtLeast(1f)
@@ -268,17 +307,17 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(sheetHeight),
-                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = sheetAlpha),
+                shape = if (standalone) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                color = if (standalone) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = sheetAlpha),
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                border = if (standalone) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     // Drag Handle + Interactive Mode Buttons Bar
                     val draggableState = rememberDraggableState { delta ->
                         dragFraction = (dragFraction - delta / expandablePx).coerceIn(0f, 1f)
                     }
-                    Box(
+                    if (!standalone) Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(handleHeight)
@@ -385,6 +424,7 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                                 }
                             }
 
+                            val chatAvatar = model.chatCharacter?.key?.let { model.characterAvatars[it] }
                             if (rows.isEmpty()) {
                                 Box(
                                     modifier = Modifier
@@ -396,68 +436,154 @@ private fun ChatDrawer(model: PocketViewModel, pocket: PocketState, drawer: Chat
                                     Column(
                                         modifier = Modifier.verticalScroll(rememberScrollState()),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
+                                        if (standalone) {
+                                            CharacterAvatar(chatAvatar, pocket.name, false, 64.dp, circular = true)
+                                        }
                                         Text(
                                             text = "和 ${pocket.name} 聊聊吧",
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = "拖动上沿调整高度，点 + 添加实际行动。",
+                                            text = if (standalone) "发句话即可开始对话，点 + 可补充当前行动。" else "拖动上沿调整高度，点 + 添加实际行动。",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
                             } else {
+                                val reversed = remember(rows) { rows.asReversed() }
                                 Box(Modifier.weight(1f).fillMaxWidth()) {
                                 LazyColumn(
                                     state = history,
                                     reverseLayout = true,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(horizontal = if (standalone) 12.dp else 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (standalone) 4.dp else 10.dp),
                                 ) {
                                     if (pending != null) {
-                                        item(key = "typing") {
-                                            Surface(
-                                                modifier = Modifier.widthIn(max = bubbleWidth),
-                                                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        item(key = "typing", contentType = "typing") {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+                                                verticalAlignment = Alignment.Top,
                                             ) {
-                                                Text(text = partial.ifEmpty { "${pocket.name} 正在回应…" },
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                                    style = if (partial.isEmpty()) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
+                                                if (standalone) {
+                                                    CharacterAvatar(chatAvatar, pocket.name, false, 32.dp, circular = true)
+                                                }
+                                                Surface(
+                                                    modifier = Modifier.widthIn(max = bubbleWidth),
+                                                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                                ) {
+                                                    if (partial.isEmpty()) {
+                                                        Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                                            TypingDots()
+                                                        }
+                                                    } else {
+                                                        Text(
+                                                            text = partial,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    items(rows.asReversed(), key = { it.id }) { line ->
-                                        val bubbleShape = if (line.fromUser) {
+                                    itemsIndexed(reversed, key = { _, it -> it.id }, contentType = { _, it -> it.fromUser }) { index, line ->
+                                        val prev = reversed.getOrNull(index + 1)
+                                        val showDivider = standalone && line.time > 0L &&
+                                            (prev == null || prev.time <= 0L || line.time - prev.time >= 5 * 60 * 1000L)
+                                        val sameCluster = standalone && !showDivider && prev != null && prev.fromUser == line.fromUser
+                                        val bubbleShape = if (standalone) {
+                                            if (line.fromUser) {
+                                                RoundedCornerShape(
+                                                    topStart = 20.dp,
+                                                    topEnd = if (sameCluster) 20.dp else 6.dp,
+                                                    bottomStart = 20.dp,
+                                                    bottomEnd = 20.dp,
+                                                )
+                                            } else {
+                                                RoundedCornerShape(
+                                                    topStart = if (sameCluster) 20.dp else 6.dp,
+                                                    topEnd = 20.dp,
+                                                    bottomStart = 20.dp,
+                                                    bottomEnd = 20.dp,
+                                                )
+                                            }
+                                        } else if (line.fromUser) {
                                             RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
                                         } else {
                                             RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
                                         }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start,
-                                            verticalAlignment = Alignment.Bottom,
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = if (!standalone || sameCluster || showDivider) 0.dp else 8.dp),
                                         ) {
-                                            if (line.fromUser && line.id != "sending" && model.modelSettings.optString("memoryModel").isNotBlank()) {
-                                                IconButton(onClick = { rememberLine = line }, enabled = enabled) {
-                                                    Icon(PocketIcons.Memory, contentDescription = "记住这条消息", modifier = Modifier.size(20.dp),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (showDivider) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 8.dp, bottom = 10.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    ) {
+                                                        Text(
+                                                            text = formatImDividerTime(line.time),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
-                                            Surface(
-                                                modifier = Modifier.widthIn(max = bubbleWidth),
-                                                shape = bubbleShape,
-                                                color = if (line.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                contentColor = if (line.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start,
+                                                verticalAlignment = if (standalone && !line.fromUser) Alignment.Top else Alignment.Bottom,
                                             ) {
-                                                SelectionContainer {
-                                                    Text(text = line.text, modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
-                                                        style = MaterialTheme.typography.bodyLarge)
+                                                if (standalone && !line.fromUser) {
+                                                    if (!sameCluster) {
+                                                        CharacterAvatar(chatAvatar, pocket.name, false, 32.dp, circular = true)
+                                                    } else {
+                                                        Spacer(Modifier.width(32.dp))
+                                                    }
+                                                    Spacer(Modifier.width(8.dp))
+                                                }
+                                                if (line.fromUser && line.id != "sending" && model.modelSettings.optString("memoryModel").isNotBlank()) {
+                                                    IconButton(
+                                                        onClick = { rememberLine = line },
+                                                        enabled = enabled,
+                                                        modifier = Modifier.size(34.dp),
+                                                    ) {
+                                                        Icon(
+                                                            PocketIcons.Memory,
+                                                            contentDescription = "记住这条消息",
+                                                            modifier = Modifier.size(18.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                        )
+                                                    }
+                                                }
+                                                Surface(
+                                                    modifier = Modifier.widthIn(max = bubbleWidth),
+                                                    shape = bubbleShape,
+                                                    color = if (line.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    contentColor = if (line.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                ) {
+                                                    SelectionContainer {
+                                                        Text(
+                                                            text = line.text,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -507,11 +633,11 @@ private fun ChatComposer(
     send: () -> Unit,
 ) {
     val draft = model.draft
-    var editor by remember(model.currentCharacter?.key, model.state?.details?.optJSONObject("session")?.optString("id")) {
+    var editor by remember(model.chatCharacter?.key, model.chatState?.details?.optJSONObject("session")?.optString("id")) {
         mutableStateOf(TextFieldValue(draft.dialogue, TextRange(draft.dialogue.length)))
     }
     val field = if (editor.text == draft.dialogue) editor else TextFieldValue(draft.dialogue, TextRange(draft.dialogue.length))
-    LaunchedEffect(model.currentCharacter?.key, model.state?.details?.optJSONObject("session")?.optString("id")) {
+    LaunchedEffect(model.chatCharacter?.key, model.chatState?.details?.optJSONObject("session")?.optString("id")) {
         model.completionReady = false
     }
     LaunchedEffect(field) { if (editor.text != field.text) editor = field }

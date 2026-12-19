@@ -140,7 +140,7 @@
         entries: collection.base.entries.filter(entry => !entry.spoiler || collection.workspace.spoilers).map(({ id, title }) => ({ id, title })) },
       book: { enabled: book.enabled, budget: book.budget, entries: book.entries.map(({ id, title, enabled }) => ({ id, title, enabled })) },
       model,
-      wardrobe: wardrobeView(),
+      wardrobe: wardrobe ? wardrobeView() : null,
     };
   }
 
@@ -373,12 +373,13 @@
       ...(expression ? { expression } : {}) }, tracks: [] };
   }
 
-  function update(result) {
+  function update(result, textOnly = false) {
+    dirty = true;
+    if (!publish || textOnly) return view();
     if (result?.text) { status = result.text; replyId = scope.platform.newId(); }
     const speech = result?.text ? { ...result, id: replyId } : null;
     const preview = tryingOn && wardrobe.candidate();
     publish({ kind: 'state', payload: scene(result?.animation, preview ? roles.validateSettings(preview, state.settings) : state.settings, speech) });
-    dirty = true;
     return view();
   }
 
@@ -426,7 +427,7 @@
         return documents[key];
       },
     };
-    publish = core.createPresentationStream(instanceId, event => host.send('presentation.event', event), { plans: true });
+    if (!params.textOnly) publish = core.createPresentationStream(instanceId, event => host.send('presentation.event', event), { plans: true });
     let startupError;
     runtime = core.createCoreRuntime({ platform, registry: core.createRuntimeRegistry(),
       onError(stage, error) { if (stage === 'start') startupError = error; }, binding: {
@@ -454,6 +455,7 @@
           setupCare();
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
           useCollection(pack.collection);
+          if (!publish) return;
           presets = wardrobePresets(pack);
           const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
             assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })),
@@ -480,7 +482,7 @@
         },
         activity(suspended, now) {
           if (!suspended) roles.advance(state, now, true);
-          publish({ kind: 'activity', payload: { active: !suspended } });
+          publish?.({ kind: 'activity', payload: { active: !suspended } });
         },
         save() { dirty = true; },
       };
@@ -538,7 +540,7 @@
     return plan.events[0];
   }
 
-  function chat(text, signal) {
+  function chat(text, signal, textOnly) {
     const request = core.admitDialogue(text, { name: manifest.name });
     if (request.error) return { ...view(), notice: request.error };
     if (companion.proactiveConfig.enabled) care.noteUser(careContext);
@@ -561,7 +563,7 @@
       async generate(request) {
         roles.advance(state);
         if (model.enabled) {
-          const choice = chatAppearance(request.input);
+          const choice = textOnly ? null : chatAppearance(request.input);
           const streaming = model.streaming !== false;
           const filter = new core.StreamDialogueFilter();
           const reply = await core.generateDialogue({ config: { ...request.config, ...state.character,
@@ -597,7 +599,7 @@
           });
           if (typeof reply === 'string') return { text: reply };
           const appearanceEvent = prepareAppearance(reply.head, choice, request.input);
-          if (reply.head?.intent === 'accept' && reply.head.appearance && !appearanceEvent) notice = '当前搭配无法应用，已保留原来的外观。';
+          if (!textOnly && reply.head?.intent === 'accept' && reply.head.appearance && !appearanceEvent) notice = '当前搭配无法应用，已保留原来的外观。';
           return { text: reply.text, presentation: reply.presentation, appearanceEvent };
         }
         const line = roles.interact(state, 'hello');
@@ -622,7 +624,7 @@
         }
       },
     }).then(result => result.error ? { ...view(), notice: result.error } :
-      { ...update({ animation: 'talk', text: result.spokenText, presentation }), notice });
+      { ...update({ animation: 'talk', text: result.spokenText, presentation }, textOnly), notice });
   }
 
   function recall(query) {
@@ -1028,6 +1030,9 @@
     }
     if (method === 'runtime.start') return start(params);
     if (!runtime) throw Error('pocket-runtime-unavailable');
+    if (!publish && (method.startsWith('wardrobe.') || ['presentation.resync', 'role.touch', 'overlay.edge'].includes(method))) {
+      throw Error('请先启动陪伴');
+    }
     if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
         'session.select', 'session.create', 'session.delete', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
     if (method === 'runtime.activity') {
@@ -1080,7 +1085,7 @@
           return part ? update(roles.partInteract(state, part, clock.wall, pose)) : view();
         }
         case 'chat.send':
-          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal);
+          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true);
         case 'presentation.resync':
           publish({ kind: 'resync', payload: { active: !runtime.view().suspended, frame: scene() } });
           return view();

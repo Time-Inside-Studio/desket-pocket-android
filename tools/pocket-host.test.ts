@@ -64,6 +64,25 @@ function clothingPack() {
 
 const onlineModel = { enabled: true, model: 'offline-test' };
 
+test('text-only conversation writes the same profile without opening a presentation stream', async () => {
+  const chat = boot();
+  const options = { pack, assetRevision: '1', modelSettings: onlineModel };
+  const initial = await chat('runtime.start', { ...options, instanceId: 'text', textOnly: true });
+  expect(initial.events).toEqual([]);
+  expect((await chat('session.create', { title: '单聊' })).events).toEqual([]);
+  const sent = await chat('chat.send', { text: '在吗？' }, () => completion('在这里。'));
+  expect(sent.events).toEqual([]);
+  expect(sent.view.messages.at(-1).text).toBe('在这里。');
+  const companion = boot();
+  const restored = await companion('runtime.start', { ...options, instanceId: 'pet', saved: sent.save });
+  expect(restored.events[0].kind).toBe('describe');
+  expect(restored.view.messages).toEqual(sent.view.messages);
+  const direct = await companion('chat.send', { text: '你好', textOnly: true }, () => completion('你好。'));
+  expect(direct.events).toEqual([]);
+  expect(direct.view.replyId).toBe(restored.view.replyId);
+  expect(direct.view.messages.at(-1).text).toBe('你好。');
+});
+
 test('profile sync round trips care, memories, events, summaries and wardrobe while preserving privacy', async () => {
   const call = boot();
   const options = { pack, instanceId: 'profile', assetRevision: '1' };

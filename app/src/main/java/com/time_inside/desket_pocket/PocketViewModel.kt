@@ -28,7 +28,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal data class ChatLine(val id: String, val fromUser: Boolean, val text: String)
+internal data class ChatLine(val id: String, val fromUser: Boolean, val text: String, val time: Long = 0L)
 
 internal data class ChatDraft(val dialogue: String = "", val action: String = "") {
     val empty get() = dialogue.isBlank() && action.isBlank()
@@ -156,10 +156,30 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     var busy by mutableStateOf(false)
         private set
     private val drafts = mutableStateMapOf<String, ChatDraft>()
-    private val chatKey get() = "${currentCharacter?.id}:${state?.details?.optJSONObject("session")?.optString("id")}"
+    // The companion keeps its own selection. Only an inactive profile needs a separate isolate.
+    var conversation by mutableStateOf<CharacterEntry?>(null)
+        private set
+    private var textEngine: CoreBridge? = null
+    private var textState by mutableStateOf<PocketState?>(null)
+    val chatCharacter get() = conversation ?: currentCharacter
+    val chatState get() = textState ?: state
+    private val chatEngine get() = textEngine ?: engine
+    private val chatKey get() = "${chatCharacter?.id}:${chatState?.details?.optJSONObject("session")?.optString("id")}"
     var draft: ChatDraft
         get() = drafts[chatKey] ?: ChatDraft()
         set(value) { if (value == ChatDraft()) drafts.remove(chatKey) else drafts[chatKey] = value }
+    fun draftPreview(characterId: String): String {
+        val prefix = "$characterId:"
+        for ((key, value) in drafts) {
+            if (!key.startsWith(prefix)) continue
+            val text = value.dialogue.trim().ifEmpty { value.action.trim() }
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+    var pendingStandalone by mutableStateOf(false)
+        private set
+    val overlayReply get() = if (pendingStandalone) "" else pendingReply
     var pendingChat by mutableStateOf<ChatDraft?>(null)
         private set
     var pendingReply by mutableStateOf("")
@@ -187,7 +207,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val archiveDocuments: List<ArchiveDocument> get() = (inspection ?: character)?.documents.orEmpty()
 
     private data class Command(val method: String, val params: JSONObject, val interactive: Boolean = false,
-                               val completion: CompletableDeferred<JSONObject>? = null)
+                               val completion: CompletableDeferred<JSONObject>? = null, val chatTarget: String? = null)
     private val library = CharacterLibrary(application)
     private val packages = library.packages
     private val sandbox = CoreSandbox(application)
@@ -385,7 +405,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     val assistPrompts: JSONObject get() = json(
         "global" to JSONObject(assistPreferences.getString("global", "{}") ?: "{}"),
-        "character" to JSONObject(currentCharacter?.id?.let { assistPreferences.getString("role:$it", "{}") } ?: "{}"),
+        "character" to JSONObject(chatCharacter?.id?.let { assistPreferences.getString("role:$it", "{}") } ?: "{}"),
     )
     var generatingTitle by mutableStateOf<String?>(null)
         private set
@@ -416,7 +436,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         assistPreferences.edit {
             putString("options", value.toString())
             putString("global", prompts.getJSONObject("global").toString())
-            currentCharacter?.id?.let { putString("role:$it", prompts.getJSONObject("character").toString()) }
+            chatCharacter?.id?.let { putString("role:$it", prompts.getJSONObject("character").toString()) }
         }
         assistSettings = value
         notice = "已保存对话辅助设置"
@@ -425,13 +445,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private fun assistInput(kind: String, visibleOnly: Boolean = true): AssistInput? {
         if ((visibleOnly && (!chatVisible || !foreground || !unlocked)) || pendingChat != null || !modelSettings.optBoolean("enabled") ||
             assistSettings.optJSONObject(kind)?.optBoolean("enabled") != true) return null
-        val current = state ?: return null
+        val current = chatState ?: return null
         val info = current.details.getJSONObject("session")
         val session = info.getString("id")
         val last = current.messages.lastOrNull()
         if (kind == "suggest" && ((visibleOnly && !draft.empty) || last?.fromUser == true)) return null
         if (kind == "complete" && (!completionReady || draft.dialogue.isBlank() || draft.preview.length >= 2000)) return null
-        val key = "${currentCharacter?.key}:${info.optLong("createdAt")}:${info.optLong("messageCount")}"
+        val key = "${chatCharacter?.key}:${info.optLong("createdAt")}:${info.optLong("messageCount")}"
         return AssistInput(key, session, last?.id, if (kind == "complete") draft.dialogue else "", assistSettings, modelSettings)
     }
 
@@ -442,16 +462,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private suspend fun assist(kind: String, sessionId: String, prefix: String = "", valid: () -> Boolean): JSONObject {
-        val bridge = checkNotNull(engine)
-        val params = json("kind" to kind, "sessionId" to sessionId, "prefix" to prefix, "settings" to assistSettings, "prompts" to assistPrompts)
+        val bridge = checkNotNull(chatEngine)
+        val params = json("characterId" to chatCharacter?.id, "kind" to kind, "sessionId" to sessionId, "prefix" to prefix, "settings" to assistSettings, "prompts" to assistPrompts)
         val prepared = queued("assist.prepare", params)
-        check(bridge === engine && valid()) { "会话已更新" }
+        check(bridge === chatEngine && valid()) { "会话已更新" }
         val baseUrl = modelSettings.getString("baseUrl")
-        val character = checkNotNull(currentCharacter).id
+        val character = checkNotNull(chatCharacter).id
         val response = withContext(Dispatchers.IO) {
             connection.requestAssist(prepared.getJSONObject("body"), baseUrl, character, kind)
         }
-        check(bridge === engine && valid()) { "会话已更新" }
+        check(bridge === chatEngine && valid()) { "会话已更新" }
         return queued("assist.finish", params.put("revision", prepared.getString("revision")).put("response", response))
     }
 
@@ -524,7 +544,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         continue
                     }
                     val timeout = when (command.method) {
-                        "runtime.start", "character.select", "character.inspect", "package.preview", "package.uninstall" -> 120_000L
+                        "runtime.start", "character.chat", "character.select", "character.inspect", "package.preview", "package.uninstall" -> 120_000L
                         "chat.send", "model.list", "model.test", "memory.extract", "memory.remember" -> 60_000L
                         else -> 30_000L
                     }
@@ -538,12 +558,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     error = rejected.message.orEmpty()
                 } catch (timeout: TimeoutCancellationException) {
                     recordIssue(command.method, timeout)
-                    failed(command.method, "操作超时，请重试。")
+                    failed(command, "操作超时，请重试。")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
                     recordIssue(command.method, failure)
-                    failed(command.method, failure.localizedMessage ?: "操作暂时无法完成。")
+                    failed(command, failure.localizedMessage ?: "操作暂时无法完成。")
                 } finally {
                     if (command.method == "chat.send") {
                         val sent = pendingChat
@@ -618,15 +638,52 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun send(outgoing: ChatDraft = draft, fromOverlay: Boolean = false): Boolean {
         if (outgoing.empty || busy || pendingChat != null) return false
         if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）。"; return false }
-        val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to chatKey)
+        val key = if (fromOverlay) "${currentCharacter?.id}:${state?.details?.optJSONObject("session")?.optString("id")}" else chatKey
+        val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to key)
+        pendingStandalone = !fromOverlay && conversation != null
         pendingChat = outgoing
         if (!fromOverlay) draft = ChatDraft()
-        if (interactive("chat.send", params)) return true
+        if (interactive("chat.send", params, fromOverlay = fromOverlay)) return true
         pendingChat = null
         if (!fromOverlay) draft = outgoing
         return false
     }
     fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params, requireForeground = method != "sync.pair")
+
+    suspend fun messagePreviews(entries: List<CharacterEntry>) = withContext(Dispatchers.IO) {
+        entries.mapNotNull { entry ->
+            runCatching {
+                val save = PocketProfile(getApplication(), entry.id).load() ?: return@runCatching null
+                val active = save.rows("sessions").find { it.optJSONObject("info")?.optString("id") == save.optString("activeSessionId") }
+                val last = (active ?: save).rows("messages").lastOrNull() ?: return@runCatching null
+                entry.id to (last.optString("text") to last.optLong("time"))
+            }.getOrNull()
+        }.toMap()
+    }
+
+    fun openChat(key: String) = command("character.chat", json("key" to key))
+
+    fun leaveChat() {
+        queue.trySend(Command("chat.leave", JSONObject()))
+    }
+
+    private fun releaseChat() {
+        textEngine?.close()
+        textEngine = null
+        textState = null
+        conversation = null
+    }
+
+    private fun acceptChat(result: CoreBridge.Result) {
+        val view = checkNotNull(result.view)
+        val next = decodeState(view)
+        if (view.optString("notice").isNotBlank()) notice = view.optString("notice")
+        if (textEngine != null) textState = next
+        else {
+            state = next
+            publishSystemState(next)
+        }
+    }
 
     fun selectCharacter(key: String) = command("character.select", json("key" to key))
     suspend fun previewTextures(scene: Scene, thumbnail: Boolean): Map<String, ImageBitmap> {
@@ -658,21 +715,28 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun closeDocument() { archiveDocument = null }
     fun refreshReminders() { state?.let(::publishSystemState) }
 
-    private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true): Boolean {
+    private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true, fromOverlay: Boolean = false): Boolean {
+        val chatTarget = conversation?.key?.takeIf { !fromOverlay &&
+            (method == "chat.send" || method.startsWith("session.") || method.startsWith("memory.")) }
         if (busy || requireForeground && !active) return false
-        if (engine == null && !method.startsWith("package.") && !method.startsWith("model.") && !method.startsWith("sync.") &&
+        if (chatTarget == null && engine == null && !method.startsWith("package.") && !method.startsWith("model.") && !method.startsWith("sync.") &&
             !method.startsWith("character.") && method != "archive.read") return false
-        overlayInteraction()
+        if (chatTarget == null && method != "character.chat") overlayInteraction()
         notice = ""
         error = null
         busy = true
-        if (queue.trySend(Command(method, params, interactive = true)).isSuccess) return true
+        if (queue.trySend(Command(method, params, interactive = true, chatTarget = chatTarget)).isSuccess) return true
         busy = false
         return false
     }
 
-    private fun failed(method: String, message: String) {
+    private fun failed(command: Command, message: String) {
+        val method = command.method
         error = message
+        if (command.chatTarget != null && textEngine != null) {
+            releaseChat()
+            return
+        }
         if (method.startsWith("sync.")) return
         if (method.startsWith("package.") || method.startsWith("model.") || method.startsWith("character.") && method != "character.privacy" ||
             method == "archive.read" || method == "runtime.start") {
@@ -683,6 +747,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun releaseCharacter() {
+        releaseChat()
         voice.release()
         engine?.close()
         engine = null
@@ -740,9 +805,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 return JSONObject()
             }
             "assist.prepare", "assist.finish" -> {
-                val result = checkNotNull(engine).call(command.method, command.params)
+                check(chatCharacter?.id == command.params.getString("characterId")) { "会话已更新" }
+                val result = checkNotNull(chatEngine).call(command.method, command.params)
                 if (command.method == "assist.finish" && command.params.getString("kind") == "title") {
-                    check(accept(result)) { "会话更新失败" }
+                    acceptChat(result)
                     return JSONObject()
                 }
                 return checkNotNull(result.view)
@@ -769,7 +835,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     applyResult(current, current.call(command.method, params))
                 } else {
                     val assets = withContext(Dispatchers.IO) { packages.load(entry.key) }
-                    val (editor, _) = sandbox.open(assets, connection)
+                    val (editor, _) = sandbox.open(assets, connection, textOnly = true)
                     editor.use { it.call(command.method, params) }
                 }
             }
@@ -825,7 +891,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private suspend fun execute(command: Command) {
-        val bridge = engine
+        val direct = command.chatTarget != null
+        if (direct && command.chatTarget != conversation?.key) return
+        val bridge = if (direct) chatEngine else engine
         if (command.method.startsWith("sync.")) {
             if (command.method == "sync.now") { backgroundSync(manual = true); return }
             syncSchedule.pause()
@@ -852,6 +920,24 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 if (libraryEntries.any { it.key == key }) changeCharacter(checkNotNull(key))
                 else CompanionWidget.clear(getApplication())
             }
+            "character.chat" -> {
+                releaseChat()
+                val key = command.params.getString("key")
+                val entry = libraryEntries.single { it.key == key }
+                if (entry.id != currentCharacter?.id) {
+                    val assets = withContext(Dispatchers.IO) { packages.load(key) }
+                    val (reader, result) = sandbox.open(assets, connection, textOnly = true)
+                    try {
+                        textState = decodeState(checkNotNull(result.view))
+                        textEngine = reader
+                    } catch (failure: Exception) {
+                        reader.close()
+                        throw failure
+                    }
+                }
+                conversation = entry
+            }
+            "chat.leave" -> releaseChat()
             "character.select" -> changeCharacter(command.params.getString("key"))
             "character.stop" -> {
                 stopCharacter()
@@ -935,22 +1021,25 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 archiveDocument = document.title to withContext(Dispatchers.IO) { current.readDocument(document) }
             }
             else -> {
-                val previousMessage = state?.messages?.lastOrNull()?.id
+                val before = if (direct) chatState else state
+                val previousMessage = before?.messages?.lastOrNull()?.id
                 val firstTurn = if (command.method == "chat.send" && modelSettings.optBoolean("enabled") &&
                     assistSettings.optJSONObject("title")?.optBoolean("enabled") == true)
-                    state?.details?.getJSONObject("session")?.takeIf { !it.isNull("automaticTitle") }
+                    before?.details?.getJSONObject("session")?.takeIf { !it.isNull("automaticTitle") }
                 else null
+                if (direct) command.params.put("textOnly", true)
                 val result = bridge?.call(command.method, command.params) { pendingReply = it } ?: return
-                applyResult(bridge, result)
-                if (command.method == "session.delete") drafts.remove("${currentCharacter?.id}:${command.params.optString("id")}")
-                if (command.method == "chat.send" && state?.messages?.lastOrNull()?.id != previousMessage) {
+                if (direct) acceptChat(result) else applyResult(bridge, result)
+                val after = if (direct) chatState else state
+                if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
+                if (command.method == "chat.send" && after?.messages?.lastOrNull()?.id != previousMessage) {
                     pendingChat = null
                     if (firstTurn != null) regenerateTitle(firstTurn.getString("id"), automatic = true)
-                    if (active && state?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
-                        queue.trySend(Command("memory.extract", JSONObject()))
+                    if (active && after?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
+                        queue.trySend(Command("memory.extract", JSONObject(), chatTarget = command.chatTarget))
                     }
                 }
-                if (!active) player.activity(false, SystemClock.elapsedRealtime())
+                if (!direct && !active) player.activity(false, SystemClock.elapsedRealtime())
             }
         }
     }
@@ -1166,7 +1255,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             status = view.getString("status"),
             messages = List(history.length()) { index ->
                 val row = history.getJSONObject(index)
-                ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"))
+                ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"), row.optLong("time"))
             },
             details = view,
         )
@@ -1188,6 +1277,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         voice.release()
         sync.watch(false)
         queue.close()
+        releaseChat()
         engine?.close()
         sandbox.close()
     }

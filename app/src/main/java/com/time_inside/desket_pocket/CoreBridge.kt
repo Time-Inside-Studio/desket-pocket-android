@@ -21,16 +21,19 @@ internal fun json(vararg entries: Pair<String, Any?>) = JSONObject().apply {
 }
 
 internal class PocketProfile(context: Context, characterId: String) {
+    // Preview reads and bridge writes can use different AtomicFile instances for one profile.
+    private companion object { val fileLock = Any() }
     private val file = AtomicFile(File(context.filesDir, "pocket-profile-$characterId.json"))
 
     fun load(): JSONObject? = try {
-        JSONObject(file.readFully().toString(Charsets.UTF_8))
+        val bytes = synchronized(fileLock) { file.readFully() }
+        JSONObject(bytes.toString(Charsets.UTF_8))
     } catch (error: FileNotFoundException) {
         if (file.baseFile.exists()) throw error
         null
     }
 
-    fun save(snapshot: JSONObject) {
+    fun save(snapshot: JSONObject) = synchronized(fileLock) {
         val stream = file.startWrite()
         try {
             stream.write(snapshot.toString().toByteArray(Charsets.UTF_8))
@@ -60,10 +63,10 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
         checkNotNull(bridge.call("group.prompt", params).view)
     }
 
-    suspend fun open(character: CharacterAssets, connection: ModelConnection): Pair<CoreBridge, CoreBridge.Result> {
+    suspend fun open(character: CharacterAssets, connection: ModelConnection, textOnly: Boolean = false): Pair<CoreBridge, CoreBridge.Result> {
         val isolate = newIsolate()
         try {
-            return CoreBridge.open(context, isolate, character, connection)
+            return CoreBridge.open(context, isolate, character, connection, textOnly)
         } catch (failure: Exception) {
             isolate.close()
             throw failure
@@ -165,9 +168,9 @@ internal class CoreBridge private constructor(
 
     companion object {
         suspend fun open(context: Context, isolate: JavaScriptIsolate, character: CharacterAssets,
-                         connection: ModelConnection): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
+                         connection: ModelConnection, textOnly: Boolean): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
             val bridge = prepare(context, isolate, connection, character.entry.id)
-            val params = json("pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
+            val params = json("textOnly" to textOnly, "pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
                 "assetRevision" to character.revision, "saved" to bridge.profile.load(), "modelSettings" to connection.view())
             bridge to bridge.call("runtime.start", params)
         }

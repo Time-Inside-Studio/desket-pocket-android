@@ -14,6 +14,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -35,6 +37,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -93,6 +97,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -116,6 +121,8 @@ internal fun JSONArray?.strings(): List<String> = this?.let { rows -> (0 until r
 private enum class Page(val title: String) {
     Home("我的空间"),
     Companion("陪伴"),
+    Chats("聊天"),
+    Direct("聊天"),
     CompanionMenu("陪伴菜单"),
     Characters("角色库"),
     Extras("管理"),
@@ -141,6 +148,7 @@ private enum class Page(val title: String) {
 private val destinations = listOf(
     Page.Home to Icons.Default.Home,
     Page.Companion to Icons.Default.Favorite,
+    Page.Chats to PocketIcons.Chat,
     Page.Characters to Icons.Default.Person,
     Page.Extras to Icons.Default.MoreVert,
 )
@@ -154,6 +162,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     var drawer by rememberSaveable(model.currentCharacter?.key) { mutableStateOf(ChatSize.Compact) }
     var trail by rememberSaveable { mutableStateOf(emptyArray<String>()) }
     var starting by rememberSaveable { mutableStateOf<String?>(null) }
+    var openingChat by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectTarget by rememberSaveable { mutableStateOf<Page?>(null) }
     var highlighted by rememberSaveable { mutableStateOf("") }
     var discard by rememberSaveable { mutableStateOf(false) }
@@ -174,6 +183,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     }
 
     fun root(target: Page) {
+        if (page == Page.Direct || Page.Direct.name in trail) model.leaveChat()
         model.clearInspection()
         if (target == Page.Companion) drawer = ChatSize.Compact
         trail = emptyArray()
@@ -181,6 +191,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     }
 
     fun leave() {
+        if (page == Page.Direct) model.leaveChat()
         if (page == Page.Wardrobe && !model.command("wardrobe.close")) return
         page = trail.lastOrNull()?.let(Page::valueOf) ?: Page.Home
         trail = trail.dropLast(1).toTypedArray()
@@ -188,7 +199,10 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     }
 
     fun back() {
-        if (page == Page.Companion && drawer != ChatSize.Compact) {
+        if (openingChat != null) {
+            openingChat = null
+            model.leaveChat()
+        } else if (page == Page.Companion && drawer != ChatSize.Compact) {
             drawer = ChatSize.Compact
         } else if (page == Page.Wardrobe && pocket?.details?.optJSONObject("wardrobe")?.optJSONObject("draft")?.optBoolean("dirty") == true) {
             discard = true
@@ -210,6 +224,16 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 open(Page.Wardrobe)
             }
         }
+    }
+
+    LaunchedEffect(model.busy, openingChat) {
+        if (model.busy || openingChat == null) return@LaunchedEffect
+        if (page == Page.Chats && model.conversation?.key == openingChat) open(Page.Direct)
+        else model.leaveChat()
+        openingChat = null
+    }
+    LaunchedEffect(page, model.conversation, model.busy) {
+        if (!model.busy && model.conversation == null && (page == Page.Direct || Page.Direct.name in trail)) root(Page.Chats)
     }
 
     LaunchedEffect(model.busy, starting, inspectTarget) {
@@ -260,7 +284,111 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
                     title = {
-                        Text(page.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        when (page) {
+                            Page.Direct -> {
+                                val chat = model.chatState
+                                val entry = model.conversation
+                                val activeSession = chat?.details?.optJSONObject("session")?.optString("title").orEmpty()
+                                val replying = model.pendingChat != null && model.pendingStandalone
+                                val isCompanion = entry != null && entry.id == model.currentCharacter?.id
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box {
+                                        CharacterAvatar(
+                                            bitmap = entry?.let { model.characterAvatars[it.key] },
+                                            name = chat?.name ?: entry?.name ?: page.title,
+                                            active = false,
+                                            size = 36.dp,
+                                            circular = true,
+                                        )
+                                        if (isCompanion) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                            )
+                                        }
+                                    }
+                                    Column(Modifier.weight(1f, fill = false)) {
+                                        Text(
+                                            text = chat?.name ?: entry?.name ?: page.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val subtitle = when {
+                                            replying -> "正在输入…"
+                                            activeSession.isNotBlank() -> activeSession
+                                            isCompanion -> "陪伴中"
+                                            else -> ""
+                                        }
+                                        if (subtitle.isNotBlank()) {
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (replying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Page.Groups -> {
+                                val groupRecord = model.groupChat.record
+                                if (groupRecord != null) {
+                                    val participants = groupRecord.rows("participants")
+                                    val running = groupRecord.optString("status") == "active"
+                                    val entriesById = remember(model.libraryEntries, model.currentCharacter) {
+                                        model.libraryEntries.groupBy { it.id }.mapValues { (_, versions) ->
+                                            versions.find { it == model.currentCharacter } ?: versions.last()
+                                        }
+                                    }
+                                    val memberVisuals = participants.map { p ->
+                                        val pName = p.getString("name")
+                                        val pEntry = entriesById[p.optString("characterId")]
+                                        pName to pEntry?.let { model.characterAvatars[it.key] }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        GroupAvatarMosaic(memberVisuals, 36.dp)
+                                        Column(Modifier.weight(1f, fill = false)) {
+                                            Text(
+                                                text = groupRecord.getString("topic"),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val stateText = when {
+                                                model.groupChat.generating -> "正在组织对白…"
+                                                running -> "${participants.size} 位成员 · 进行中"
+                                                groupRecord.optString("status") == "completed" -> "${participants.size} 位成员 · 已结束"
+                                                else -> "${participants.size} 位成员 · 已中断"
+                                            }
+                                            Text(
+                                                text = stateText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text("发起群聊", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            else -> {
+                                Text(page.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     },
                     navigationIcon = {
                         if (trail.isNotEmpty() || !topLevel) {
@@ -279,6 +407,25 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                     },
                     actions = {
+                        if (page == Page.Chats) {
+                            val uniqueCount = remember(model.libraryEntries) { model.libraryEntries.map { it.id }.toSet().size }
+                            if (uniqueCount >= 2) {
+                                IconButton(
+                                    onClick = {
+                                        model.groupChat.open("")
+                                        open(Page.Groups)
+                                    },
+                                    enabled = enabled && !model.groupChat.generating,
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "发起群聊")
+                                }
+                            }
+                        }
+                        if (page == Page.Direct) {
+                            IconButton(onClick = { open(Page.Sessions) }, enabled = enabled) {
+                                Icon(PocketIcons.Sessions, contentDescription = "管理会话")
+                            }
+                        }
                         if (topLevel && page != Page.Settings) {
                             IconButton(onClick = { open(Page.Settings) }) {
                                 Icon(Icons.Default.Settings, contentDescription = "设置")
@@ -295,7 +442,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         NavigationBarItem(
                             selected = target == page,
                             onClick = { root(target) },
-                            enabled = starting == null && inspectTarget == null,
+                            enabled = starting == null && inspectTarget == null && openingChat == null,
                             icon = { Icon(icon, contentDescription = null) },
                             label = { Text(target.title, maxLines = 1) },
                         )
@@ -365,6 +512,17 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             else if (model.inspectCharacter(entry.key)) inspectTarget = target
                         },
                     )
+                    Page.Chats -> ConversationList(model, enabled, onDirect = { entry ->
+                        if (model.openChat(entry.key)) openingChat = entry.key
+                    }, onGroup = { id ->
+                        model.groupChat.open(id)
+                        open(Page.Groups)
+                    }, onImport = choosePackage)
+                    Page.Direct -> model.conversation?.let {
+                        model.chatState?.let { chat ->
+                            ChatDrawer(model, chat, ChatSize.Full, resize = {}, onSessions = { open(Page.Sessions) }, standalone = true)
+                        }
+                    }
                     Page.Groups -> GroupChatPage(model)
                     Page.Resources -> ResourcesPage(model, enabled, choosePackage, ::showCharacter)
                     Page.Settings -> PageBody {
@@ -602,7 +760,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             }
                         }
                     }
-                    Page.Sessions -> pocket?.let { SessionsPage(model, it) {
+                    Page.Sessions -> model.chatState?.let { SessionsPage(model, it) {
                         if (drawer == ChatSize.Compact) drawer = ChatSize.Half
                         leave()
                         if (page == Page.CompanionMenu) leave()
@@ -613,7 +771,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }
@@ -1288,10 +1446,11 @@ internal fun CharacterAvatar(
     name: String,
     active: Boolean,
     size: androidx.compose.ui.unit.Dp,
+    circular: Boolean = false,
 ) {
     Surface(
         modifier = Modifier.size(size),
-        shape = RoundedCornerShape(16.dp),
+        shape = if (circular) CircleShape else RoundedCornerShape(16.dp),
         color = if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
         else MaterialTheme.colorScheme.surfaceContainerHighest,
         border = if (active) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
@@ -1307,8 +1466,333 @@ internal fun CharacterAvatar(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = name.take(1),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (size < 40.dp) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GroupAvatarMosaic(
+    members: List<Pair<String, ImageBitmap?>>,
+    size: androidx.compose.ui.unit.Dp,
+) {
+    val tiles = members.take(4)
+    val corner = if (size < 42.dp) 10.dp else 16.dp
+    Surface(
+        modifier = Modifier.size(size),
+        shape = RoundedCornerShape(corner),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        if (tiles.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    PocketIcons.Chat,
+                    contentDescription = "群聊",
+                    modifier = Modifier.size(size * 0.46f),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        } else if (tiles.size <= 2) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                tiles.forEach { (name, bitmap) ->
+                    MosaicTile(name, bitmap, Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    MosaicTile(tiles[0].first, tiles[0].second, Modifier.weight(1f).fillMaxHeight())
+                    MosaicTile(tiles[1].first, tiles[1].second, Modifier.weight(1f).fillMaxHeight())
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    MosaicTile(tiles[2].first, tiles[2].second, Modifier.weight(1f).fillMaxHeight())
+                    if (tiles.size >= 4) {
+                        MosaicTile(tiles[3].first, tiles[3].second, Modifier.weight(1f).fillMaxHeight())
+                    } else {
+                        Box(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerHigh))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MosaicTile(name: String, bitmap: ImageBitmap?, modifier: Modifier) {
+    if (bitmap != null) {
+        Image(bitmap = bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+    } else {
+        Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+            Text(
+                text = name.take(1),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+private enum class ConversationFilter(val label: String) { All("全部"), Direct("私聊"), Group("群聊") }
+
+private data class ConversationRow(
+    val id: String,
+    val name: String,
+    val preview: String,
+    val draft: String,
+    val time: Long,
+    val active: Boolean,
+    val character: CharacterEntry? = null,
+    val group: String? = null,
+    val members: List<Pair<String, ImageBitmap?>> = emptyList(),
+)
+
+internal fun formatImTimestamp(time: Long): String {
+    if (time <= 0L) return ""
+    val locale = java.util.Locale.getDefault()
+    if (android.text.format.DateUtils.isToday(time)) {
+        return java.text.SimpleDateFormat("HH:mm", locale).format(time)
+    }
+    if (android.text.format.DateUtils.isToday(time + android.text.format.DateUtils.DAY_IN_MILLIS)) {
+        return "昨天"
+    }
+    return java.text.SimpleDateFormat("M/d", locale).format(time)
+}
+
+internal fun formatImDividerTime(time: Long): String {
+    if (time <= 0L) return ""
+    val locale = java.util.Locale.getDefault()
+    val clock = java.text.SimpleDateFormat("HH:mm", locale).format(time)
+    if (android.text.format.DateUtils.isToday(time)) return clock
+    if (android.text.format.DateUtils.isToday(time + android.text.format.DateUtils.DAY_IN_MILLIS)) return "昨天 $clock"
+    return java.text.SimpleDateFormat("M月d日 HH:mm", locale).format(time)
+}
+
+@Composable
+private fun ConversationList(
+    model: PocketViewModel, enabled: Boolean, onDirect: (CharacterEntry) -> Unit,
+    onGroup: (String) -> Unit, onImport: () -> Unit,
+) {
+    val entries = remember(model.libraryEntries, model.currentCharacter) {
+        model.libraryEntries.groupBy { it.id }.values.map { versions ->
+            versions.find { it == model.currentCharacter } ?: versions.last()
+        }
+    }
+    val entriesById = remember(entries) { entries.associateBy { it.id } }
+    val previews by produceState(emptyMap<String, Pair<String, Long>>(), entries, model.busy) {
+        if (!model.busy) value = model.messagePreviews(entries)
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(ConversationFilter.All) }
+    val sessions = model.groupChat.sessions
+    val allRows = remember(entries, previews, sessions, model.currentCharacter, model.characterAvatars.size) {
+        val direct = entries.map { entry ->
+            val latest = previews[entry.id]
+            ConversationRow(
+                id = "role:" + entry.id,
+                name = entry.name,
+                preview = latest?.first ?: "开始对话",
+                draft = model.draftPreview(entry.id),
+                time = latest?.second ?: 0L,
+                active = entry.id == model.currentCharacter?.id,
+                character = entry,
+            )
+        }
+        val groups = sessions.map { record ->
+            val last = record.rows("lines").lastOrNull()
+            val participants = record.rows("participants")
+            val preview = if (last == null) participants.joinToString("、") { it.getString("name") }
+            else last.optString("name") + "：" + last.optString("text")
+            val memberVisuals = participants.map { p ->
+                val pEntry = entriesById[p.optString("characterId")]
+                p.getString("name") to pEntry?.let { model.characterAvatars[it.key] }
+            }
+            ConversationRow(
+                id = "group:" + record.getString("id"),
+                name = record.getString("topic"),
+                preview = preview,
+                draft = "",
+                time = last?.optLong("time") ?: record.optLong("started"),
+                active = record.optString("status") == "active",
+                group = record.getString("id"),
+                members = memberVisuals,
+            )
+        }
+        (direct + groups).sortedWith(compareByDescending<ConversationRow> { it.group != null && it.active }.thenByDescending { it.time })
+    }
+    val hasGroups = sessions.isNotEmpty()
+    val effectiveFilter = if (hasGroups) filter else ConversationFilter.All
+    val trimmed = query.trim()
+    val rows = remember(allRows, trimmed, effectiveFilter) {
+        allRows.filter { row ->
+            val kindMatch = when (effectiveFilter) {
+                ConversationFilter.All -> true
+                ConversationFilter.Direct -> row.character != null
+                ConversationFilter.Group -> row.group != null
+            }
+            val textMatch = trimmed.isEmpty() ||
+                row.name.contains(trimmed, ignoreCase = true) ||
+                row.preview.contains(trimmed, ignoreCase = true) ||
+                row.draft.contains(trimmed, ignoreCase = true)
+            kindMatch && textMatch
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        if (entries.isEmpty()) {
+            item(key = "import", contentType = "prompt") {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    ImportPrompt(enabled, onImport)
+                }
+            }
+        } else {
+            item(key = "search", contentType = "search") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "搜索联系人或群聊…",
+                    )
+                    if (hasGroups) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ConversationFilter.entries.forEach { option ->
+                                FilterChip(
+                                    selected = effectiveFilter == option,
+                                    onClick = { filter = option },
+                                    label = { Text(option.label) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (entries.isNotEmpty() && rows.isEmpty()) {
+            item(key = "empty-filter", contentType = "empty") {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                    EmptyStateCard(
+                        icon = PocketIcons.Chat,
+                        title = "没有找到匹配的会话",
+                        detail = "换个关键词试试，或清除筛选查看全部聊天。",
+                        action = {
+                            OutlinedButton(onClick = { query = ""; filter = ConversationFilter.All }) {
+                                Text("清除筛选")
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        items(rows, key = { it.id }, contentType = { if (it.character != null) "direct" else "group" }) { row ->
+            val entry = row.character
+            val rowEnabled = enabled && (entry != null || !model.groupChat.generating)
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = rowEnabled) {
+                            if (entry != null) onDirect(entry) else onGroup(checkNotNull(row.group))
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box {
+                        if (entry != null) {
+                            CharacterAvatar(
+                                bitmap = model.characterAvatars[entry.key],
+                                name = entry.name,
+                                active = false,
+                                size = 52.dp,
+                                circular = true,
+                            )
+                        } else {
+                            GroupAvatarMosaic(row.members, 52.dp)
+                        }
+                        if (row.active) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = row.name,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (row.group != null) {
+                                StatusPill(
+                                    text = if (row.active) "进行中" else "群聊",
+                                    containerColor = if (row.active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = if (row.active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (row.active) {
+                                StatusPill(
+                                    text = "陪伴中",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            if (row.time > 0L) {
+                                Text(
+                                    text = formatImTimestamp(row.time),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (row.draft.isNotEmpty()) {
+                                Text(
+                                    text = "[草稿]",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            Text(
+                                text = row.draft.ifEmpty { row.preview },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 82.dp, end = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f),
                 )
             }
         }
