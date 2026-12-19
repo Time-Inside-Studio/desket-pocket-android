@@ -154,11 +154,20 @@ private val destinations = listOf(
 )
 private val topLevelPages = destinations.map { it.first }.toSet()
 
+private sealed interface NavMotion {
+    data object Forward : NavMotion
+    data object Back : NavMotion
+    data class Tab(val direction: Int) : NavMotion
+    data object StageEnter : NavMotion
+    data object StageExit : NavMotion
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PocketWorkspace(model: PocketViewModel) {
     OverlayLifecycle(model)
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var navMotion by remember { mutableStateOf<NavMotion>(NavMotion.Forward) }
     var drawer by rememberSaveable(model.currentCharacter?.key) { mutableStateOf(ChatSize.Compact) }
     var trail by rememberSaveable { mutableStateOf(emptyArray<String>()) }
     var starting by rememberSaveable { mutableStateOf<String?>(null) }
@@ -178,6 +187,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     fun open(target: Page) {
         if (page == target) return
         if (target == Page.Wardrobe && !model.command("wardrobe.open")) return
+        navMotion = if (target == Page.Companion && pocket != null) NavMotion.StageEnter else NavMotion.Forward
         trail += page.name
         page = target
     }
@@ -186,6 +196,20 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         if (page == Page.Direct || Page.Direct.name in trail) model.leaveChat()
         model.clearInspection()
         if (target == Page.Companion) drawer = ChatSize.Compact
+        if (page != target) {
+            val wasStage = page == Page.Companion && pocket != null
+            val willStage = target == Page.Companion && pocket != null
+            navMotion = when {
+                willStage && !wasStage -> NavMotion.StageEnter
+                wasStage && !willStage -> NavMotion.StageExit
+                page in topLevelPages && target in topLevelPages -> {
+                    val fromIdx = destinations.indexOfFirst { it.first == page }
+                    val toIdx = destinations.indexOfFirst { it.first == target }
+                    NavMotion.Tab(toIdx.compareTo(fromIdx))
+                }
+                else -> NavMotion.Back
+            }
+        }
         trail = emptyArray()
         page = target
     }
@@ -193,7 +217,13 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     fun leave() {
         if (page == Page.Direct) model.leaveChat()
         if (page == Page.Wardrobe && !model.command("wardrobe.close")) return
-        page = trail.lastOrNull()?.let(Page::valueOf) ?: Page.Home
+        val previous = trail.lastOrNull()?.let(Page::valueOf) ?: Page.Home
+        navMotion = when {
+            page == Page.Companion && pocket != null -> NavMotion.StageExit
+            previous == Page.Companion && pocket != null -> NavMotion.StageEnter
+            else -> NavMotion.Back
+        }
+        page = previous
         trail = trail.dropLast(1).toTypedArray()
         if (page in topLevelPages) model.clearInspection()
     }
@@ -276,7 +306,11 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         snackbarHost = { SnackbarHost(messages) },
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            if (!stage) {
+            AnimatedVisibility(
+                visible = !stage,
+                enter = PocketMotion.topBarEnter(),
+                exit = PocketMotion.topBarExit(),
+            ) {
                 TopAppBar(
                     scrollBehavior = scrollBehavior,
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -284,149 +318,176 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
                     title = {
-                        when (page) {
-                            Page.Direct -> {
-                                val chat = model.chatState
-                                val entry = model.conversation
-                                val activeSession = chat?.details?.optJSONObject("session")?.optString("title").orEmpty()
-                                val replying = model.pendingChat != null && model.pendingStandalone
-                                val isCompanion = entry != null && entry.id == model.currentCharacter?.id
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box {
-                                        CharacterAvatar(
-                                            bitmap = entry?.let { model.characterAvatars[it.key] },
-                                            name = chat?.name ?: entry?.name ?: page.title,
-                                            active = false,
-                                            size = 36.dp,
-                                            circular = true,
-                                        )
-                                        if (isCompanion) {
-                                            Box(
-                                                Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary)
-                                                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
-                                            )
-                                        }
-                                    }
-                                    Column(Modifier.weight(1f, fill = false)) {
-                                        Text(
-                                            text = chat?.name ?: entry?.name ?: page.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val subtitle = when {
-                                            replying -> "正在输入…"
-                                            activeSession.isNotBlank() -> activeSession
-                                            isCompanion -> "陪伴中"
-                                            else -> ""
-                                        }
-                                        if (subtitle.isNotBlank()) {
-                                            Text(
-                                                text = subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (replying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Page.Groups -> {
-                                val groupRecord = model.groupChat.record
-                                if (groupRecord != null) {
-                                    val participants = groupRecord.rows("participants")
-                                    val running = groupRecord.optString("status") == "active"
-                                    val entriesById = remember(model.libraryEntries, model.currentCharacter) {
-                                        model.libraryEntries.groupBy { it.id }.mapValues { (_, versions) ->
-                                            versions.find { it == model.currentCharacter } ?: versions.last()
-                                        }
-                                    }
-                                    val memberVisuals = participants.map { p ->
-                                        val pName = p.getString("name")
-                                        val pEntry = entriesById[p.optString("characterId")]
-                                        pName to pEntry?.let { model.characterAvatars[it.key] }
-                                    }
+                        AnimatedContent(
+                            targetState = page,
+                            transitionSpec = { PocketMotion.fadeThrough() },
+                            label = "top-bar-title",
+                        ) { titlePage ->
+                            when (titlePage) {
+                                Page.Direct -> {
+                                    val chat = model.chatState
+                                    val entry = model.conversation
+                                    val activeSession = chat?.details?.optJSONObject("session")?.optString("title").orEmpty()
+                                    val replying = model.pendingChat != null && model.pendingStandalone
+                                    val isCompanion = entry != null && entry.id == model.currentCharacter?.id
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        GroupAvatarMosaic(memberVisuals, 36.dp)
+                                        Box {
+                                            CharacterAvatar(
+                                                bitmap = entry?.let { model.characterAvatars[it.key] },
+                                                name = chat?.name ?: entry?.name ?: titlePage.title,
+                                                active = false,
+                                                size = 36.dp,
+                                                circular = true,
+                                            )
+                                            if (isCompanion) {
+                                                Box(
+                                                    Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary)
+                                                        .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                                )
+                                            }
+                                        }
                                         Column(Modifier.weight(1f, fill = false)) {
                                             Text(
-                                                text = groupRecord.getString("topic"),
+                                                text = chat?.name ?: entry?.name ?: titlePage.title,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            val stateText = when {
-                                                model.groupChat.generating -> "正在组织对白…"
-                                                running -> "${participants.size} 位成员 · 进行中"
-                                                groupRecord.optString("status") == "completed" -> "${participants.size} 位成员 · 已结束"
-                                                else -> "${participants.size} 位成员 · 已中断"
+                                            val subtitle = when {
+                                                replying -> "正在输入…"
+                                                activeSession.isNotBlank() -> activeSession
+                                                isCompanion -> "陪伴中"
+                                                else -> ""
                                             }
-                                            Text(
-                                                text = stateText,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            if (subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (replying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
-                                } else {
-                                    Text("发起群聊", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                            }
-                            else -> {
-                                Text(page.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Page.Groups -> {
+                                    val groupRecord = model.groupChat.record
+                                    if (groupRecord != null) {
+                                        val participants = groupRecord.rows("participants")
+                                        val running = groupRecord.optString("status") == "active"
+                                        val entriesById = remember(model.libraryEntries, model.currentCharacter) {
+                                            model.libraryEntries.groupBy { it.id }.mapValues { (_, versions) ->
+                                                versions.find { it == model.currentCharacter } ?: versions.last()
+                                            }
+                                        }
+                                        val memberVisuals = participants.map { p ->
+                                            val pName = p.getString("name")
+                                            val pEntry = entriesById[p.optString("characterId")]
+                                            pName to pEntry?.let { model.characterAvatars[it.key] }
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            GroupAvatarMosaic(memberVisuals, 36.dp)
+                                            Column(Modifier.weight(1f, fill = false)) {
+                                                Text(
+                                                    text = groupRecord.getString("topic"),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                val stateText = when {
+                                                    model.groupChat.generating -> "正在组织对白…"
+                                                    running -> "${participants.size} 位成员 · 进行中"
+                                                    groupRecord.optString("status") == "completed" -> "${participants.size} 位成员 · 已结束"
+                                                    else -> "${participants.size} 位成员 · 已中断"
+                                                }
+                                                Text(
+                                                    text = stateText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Text("发起群聊", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                else -> {
+                                    Text(titlePage.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     },
                     navigationIcon = {
-                        if (trail.isNotEmpty() || !topLevel) {
-                            IconButton(onClick = ::back) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        val navIconState = when {
+                            trail.isNotEmpty() || !topLevel -> 1
+                            page == Page.Home -> 2
+                            else -> 0
+                        }
+                        AnimatedContent(
+                            targetState = navIconState,
+                            transitionSpec = { PocketMotion.fadeThrough() },
+                            label = "top-bar-nav-icon",
+                        ) { state ->
+                            when (state) {
+                                1 -> IconButton(onClick = ::back) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                                }
+                                2 -> Image(
+                                    painter = painterResource(R.drawable.desket_icon),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(start = 14.dp, end = 6.dp)
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                )
+                                else -> Spacer(Modifier.width(0.dp))
                             }
-                        } else if (page == Page.Home) {
-                            Image(
-                                painter = painterResource(R.drawable.desket_icon),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .padding(start = 14.dp, end = 6.dp)
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                            )
                         }
                     },
                     actions = {
-                        if (page == Page.Chats) {
-                            val uniqueCount = remember(model.libraryEntries) { model.libraryEntries.map { it.id }.toSet().size }
-                            if (uniqueCount >= 2) {
-                                IconButton(
-                                    onClick = {
-                                        model.groupChat.open("")
-                                        open(Page.Groups)
-                                    },
-                                    enabled = enabled && !model.groupChat.generating,
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = "发起群聊")
-                                }
+                        val uniqueCount = remember(model.libraryEntries) { model.libraryEntries.map { it.id }.toSet().size }
+                        AnimatedVisibility(
+                            visible = page == Page.Chats && uniqueCount >= 2,
+                            enter = PocketMotion.fabEnter(),
+                            exit = PocketMotion.fabExit(),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    model.groupChat.open("")
+                                    open(Page.Groups)
+                                },
+                                enabled = enabled && !model.groupChat.generating,
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "发起群聊")
                             }
                         }
-                        if (page == Page.Direct) {
+                        AnimatedVisibility(
+                            visible = page == Page.Direct,
+                            enter = PocketMotion.fabEnter(),
+                            exit = PocketMotion.fabExit(),
+                        ) {
                             IconButton(onClick = { open(Page.Sessions) }, enabled = enabled) {
                                 Icon(PocketIcons.Sessions, contentDescription = "管理会话")
                             }
                         }
-                        if (topLevel && page != Page.Settings) {
+                        AnimatedVisibility(
+                            visible = topLevel && page != Page.Settings,
+                            enter = PocketMotion.fabEnter(),
+                            exit = PocketMotion.fabExit(),
+                        ) {
                             IconButton(onClick = { open(Page.Settings) }) {
                                 Icon(Icons.Default.Settings, contentDescription = "设置")
                             }
@@ -436,7 +497,11 @@ internal fun PocketWorkspace(model: PocketViewModel) {
             }
         },
         bottomBar = {
-            if (topLevel && !stage) {
+            AnimatedVisibility(
+                visible = topLevel && !stage,
+                enter = PocketMotion.bottomBarEnter(),
+                exit = PocketMotion.bottomBarExit(),
+            ) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                     destinations.forEach { (target, icon) ->
                         NavigationBarItem(
@@ -451,43 +516,61 @@ internal fun PocketWorkspace(model: PocketViewModel) {
             }
         },
         floatingActionButton = {
-            if (page == Page.Characters && model.libraryEntries.isNotEmpty()) {
-                ExtendedFloatingActionButton(
-                    onClick = { if (enabled) choosePackage() },
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("导入角色包") },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            } else if (page == Page.Resources) {
-                ExtendedFloatingActionButton(
-                    onClick = { if (enabled) choosePackage() },
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("导入 .petpkg") },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+            val fabKind = when {
+                page == Page.Characters && model.libraryEntries.isNotEmpty() -> 1
+                page == Page.Resources -> 2
+                else -> 0
+            }
+            AnimatedContent(
+                targetState = fabKind,
+                transitionSpec = { PocketMotion.fabEnter() togetherWith PocketMotion.fabExit() },
+                label = "workspace-fab",
+            ) { kind ->
+                when (kind) {
+                    1 -> ExtendedFloatingActionButton(
+                        onClick = { if (enabled) choosePackage() },
+                        icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        text = { Text("导入角色包") },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    2 -> ExtendedFloatingActionButton(
+                        onClick = { if (enabled) choosePackage() },
+                        icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        text = { Text("导入 .petpkg") },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    else -> Spacer(Modifier.size(0.dp))
+                }
             }
         },
     ) { padding ->
-        val contentModifier = if (stage) {
-            Modifier.fillMaxSize()
-        } else {
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding()
-        }
-        Box(contentModifier) {
+        Box(Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = page,
                 transitionSpec = {
-                    fadeIn(tween(PocketMotion.Short4, easing = PocketMotion.EmphasizedDecelerate)) togetherWith
-                        fadeOut(tween(PocketMotion.Short3, easing = PocketMotion.EmphasizedAccelerate))
+                    when (val motion = navMotion) {
+                        NavMotion.Forward -> PocketMotion.sharedAxisX(forward = true)
+                        NavMotion.Back -> PocketMotion.sharedAxisX(forward = false)
+                        is NavMotion.Tab -> PocketMotion.tabSwitch(motion.direction)
+                        NavMotion.StageEnter -> PocketMotion.stageTransition(entering = true)
+                        NavMotion.StageExit -> PocketMotion.stageTransition(entering = false)
+                    }
                 },
                 label = "workspace-page",
             ) { currentPage ->
+                val isStagePage = currentPage == Page.Companion && pocket != null
+                val pageModifier = if (isStagePage) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .consumeWindowInsets(padding)
+                        .imePadding()
+                }
+                Box(pageModifier) {
                 when (currentPage) {
                     Page.Home -> HomePage(
                         model = model,
@@ -550,7 +633,11 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             GroupedDivider()
                             SwitchRow("角色短语音", "互动和聊天时播放角色包提供的声音", model.voiceEnabled,
                                 icon = PocketIcons.Chat, onCheckedChange = { model.voiceSettings(it, model.voiceVolume) })
-                            if (model.voiceEnabled) {
+                            AnimatedVisibility(
+                                visible = model.voiceEnabled,
+                                enter = PocketMotion.expandReveal(),
+                                exit = PocketMotion.shrinkConceal(),
+                            ) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text("音量 ${model.voiceVolume}%", style = MaterialTheme.typography.labelLarge)
@@ -776,6 +863,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         LibraryPrompt { root(Page.Characters) }
                     }
                 }
+                }
             }
 
             AnimatedVisibility(
@@ -976,7 +1064,11 @@ private fun HomePage(
                             }
                         }
 
-                        if (model.showMeters) {
+                        AnimatedVisibility(
+                            visible = model.showMeters,
+                            enter = PocketMotion.expandReveal(),
+                            exit = PocketMotion.shrinkConceal(),
+                        ) {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
@@ -2091,16 +2183,26 @@ private fun WardrobeChoices(
         }
 
         val sections = remember(wardrobe) { wardrobe.rows("cards").groupBy { it.getString("section") } }
-        androidx.compose.runtime.key(tab) {
+        AnimatedContent(
+            targetState = tab to sections,
+            modifier = Modifier.weight(1f),
+            contentKey = { it.first },
+            transitionSpec = {
+                val from = tabs.indexOfFirst { it.first == initialState.first }
+                val to = tabs.indexOfFirst { it.first == targetState.first }
+                PocketMotion.tabSwitch(to.compareTo(from))
+            },
+            label = "wardrobe-tab",
+        ) { (_, tabSections) ->
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(96.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 4.dp),
             ) {
-                sections.forEach { (section, cards) ->
-                    if (sections.size > 1) {
+                tabSections.forEach { (section, cards) ->
+                    if (tabSections.size > 1) {
                         item(key = "heading:$section", span = { GridItemSpan(maxLineSpan) }) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(section, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -589,9 +589,13 @@ internal fun ChatDrawer(
                                         }
                                     }
                                 }
-                                if (awayFromBottom || hasNewer) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = awayFromBottom || hasNewer,
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                                    enter = PocketMotion.fabEnter(),
+                                    exit = PocketMotion.fabExit(),
+                                ) {
                                     SmallFloatingActionButton(
-                                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
                                         onClick = {
                                             if (hasNewer) {
                                                 returnToLatest = model.command("session.history", json("offset" to 0))
@@ -641,7 +645,11 @@ private fun ChatComposer(
         model.completionReady = false
     }
     LaunchedEffect(field) { if (editor.text != field.text) editor = field }
-    if (model.suggestions.isNotEmpty()) {
+    AnimatedVisibility(
+        visible = model.suggestions.isNotEmpty(),
+        enter = PocketMotion.expandReveal(),
+        exit = PocketMotion.shrinkConceal(),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -661,7 +669,11 @@ private fun ChatComposer(
             }
         }
     }
-    if (model.completion.isNotEmpty()) {
+    AnimatedVisibility(
+        visible = model.completion.isNotEmpty(),
+        enter = PocketMotion.expandReveal(),
+        exit = PocketMotion.shrinkConceal(),
+    ) {
         TextButton(
             onClick = { model.acceptCompletion() },
             enabled = enabled,
@@ -670,7 +682,11 @@ private fun ChatComposer(
             Text("补全：${model.completion}", maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
-    if (actionVisible || draft.action.isNotEmpty()) {
+    AnimatedVisibility(
+        visible = actionVisible || draft.action.isNotEmpty(),
+        enter = PocketMotion.expandReveal(),
+        exit = PocketMotion.shrinkConceal(),
+    ) {
         OutlinedTextField(
             value = draft.action,
             onValueChange = { if (it.length <= 2000) model.draft = model.draft.copy(action = it) },

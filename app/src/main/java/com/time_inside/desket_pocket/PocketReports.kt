@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -154,7 +155,11 @@ internal fun FeedbackPage(model: PocketViewModel) {
                 }.trim()
             }) { Text(if (diagnostics.isEmpty()) "开始调查" else "重新调查") }
         }
-        if (diagnostics.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = diagnostics.isNotEmpty(),
+            enter = PocketMotion.expandReveal(),
+            exit = PocketMotion.shrinkConceal(),
+        ) {
             val report = "$topic · $frequency\n${details.trim()}\n$diagnostics"
             Section("报告预览", "请核对描述中的个人信息，确认后复制或分享给开发者。") {
                 Text(report, style = MaterialTheme.typography.bodyMedium)

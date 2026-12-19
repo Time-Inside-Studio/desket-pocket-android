@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Row
@@ -64,15 +67,25 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     }
 
     PageBody {
-        if (review) {
-            Section("确认同步范围", "已连接电脑。请核对下方选项，点击「完成配对」后生效。") {}
-        } else if (paired) {
-            Section("已配对电脑", if (model.syncRunning) "正在同步…" else model.syncLast.ifEmpty { "等待第一次同步" }) {
-                Button(onClick = { model.command("sync.now") }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
-                    Text("立即同步")
+        AnimatedContent(
+            targetState = when {
+                review -> 0
+                paired -> 1
+                else -> 2
+            },
+            transitionSpec = { PocketMotion.fadeThrough() },
+            label = "sync-header-state",
+        ) { state ->
+            when (state) {
+                0 -> Section("确认同步范围", "已连接电脑。请核对下方选项，点击「完成配对」后生效。") {}
+                1 -> Section("已配对电脑", if (model.syncRunning) "正在同步…" else model.syncLast.ifEmpty { "等待第一次同步" }) {
+                    Button(onClick = { model.command("sync.now") }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                        Text("立即同步")
+                    }
                 }
+                else -> PairComputer(model, enabled)
             }
-        } else PairComputer(model, enabled)
+        }
 
         if (model.syncMessage.isNotEmpty()) Text(model.syncMessage, style = MaterialTheme.typography.bodyMedium)
         if (model.syncPreview.isNotEmpty()) {
@@ -140,30 +153,36 @@ internal fun PocketSyncPage(model: PocketViewModel) {
         if (!review) OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
             Text(if (advanced) "收起高级设置" else "高级设置")
         }
-        if (!review && advanced) {
-            if (paired) {
-                ConnectionSettings(model, ready)
-                if ("credentials" in model.syncScopes) ShareKey(model, ready)
-                if (model.syncConflicts.isEmpty() && model.syncPreview.isEmpty() && !model.syncPending) {
-                    val choices = manualKinds.filter { it in model.syncScopes }
-                    if (choices.isNotEmpty()) {
-                        var kind by remember(choices) { mutableStateOf(choices.first()) }
-                        Section("手动替换", "仅在需要指定保留哪一份时使用。") {
-                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (item in choices) {
-                                    FilterChip(selected = kind == item, onClick = { kind = item }, label = { Text(syncScopeLabels.getValue(item)) })
+        AnimatedVisibility(
+            visible = !review && advanced,
+            enter = PocketMotion.expandReveal(),
+            exit = PocketMotion.shrinkConceal(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (paired) {
+                    ConnectionSettings(model, ready)
+                    if ("credentials" in model.syncScopes) ShareKey(model, ready)
+                    if (model.syncConflicts.isEmpty() && model.syncPreview.isEmpty() && !model.syncPending) {
+                        val choices = manualKinds.filter { it in model.syncScopes }
+                        if (choices.isNotEmpty()) {
+                            var kind by remember(choices) { mutableStateOf(choices.first()) }
+                            Section("手动替换", "仅在需要指定保留哪一份时使用。") {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (item in choices) {
+                                        FilterChip(selected = kind == item, onClick = { kind = item }, label = { Text(syncScopeLabels.getValue(item)) })
+                                    }
                                 }
+                                ChooseCopy(model, kind, ready)
                             }
-                            ChooseCopy(model, kind, ready)
                         }
                     }
-                }
-            } else {
-                var invite by remember { mutableStateOf("") }
-                Section("其他配对方式", "跨网络时，在两台设备上打开 Tailscale 后直接扫码即可自动连接，也可以粘贴电脑提供的完整邀请。") {
-                    EditorField("配对邀请", invite, { invite = it }, 256, secret = true)
-                    Button(onClick = { if (model.command("sync.pair", json("invite" to invite.trim()))) invite = "" },
-                        enabled = enabled && invite.isNotBlank()) { Text("使用邀请配对") }
+                } else {
+                    var invite by remember { mutableStateOf("") }
+                    Section("其他配对方式", "跨网络时，在两台设备上打开 Tailscale 后直接扫码即可自动连接，也可以粘贴电脑提供的完整邀请。") {
+                        EditorField("配对邀请", invite, { invite = it }, 256, secret = true)
+                        Button(onClick = { if (model.command("sync.pair", json("invite" to invite.trim()))) invite = "" },
+                            enabled = enabled && invite.isNotBlank()) { Text("使用邀请配对") }
+                    }
                 }
             }
         }
@@ -214,13 +233,19 @@ private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
                 var pin by remember { mutableStateOf("") }
                 var expanded by remember { mutableStateOf(false) }
                 TextButton(onClick = { expanded = !expanded }) { Text("附近的电脑 · ${fingerprint.take(10)}") }
-                if (expanded) {
-                    Text("请先核对电脑上的识别码，再输入配对码。")
-                    EditorField("8 位配对码", pin, { pin = it.filter(Char::isDigit) }, 8, secret = true, keyboardType = KeyboardType.NumberPassword)
-                    Button(enabled = enabled && pin.length == 8, onClick = {
-                        model.command("sync.pair", json("address" to peer.getString("address"), "fingerprint" to fingerprint, "pin" to pin))
-                        pin = ""
-                    }) { Text("配对") }
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = PocketMotion.expandReveal(),
+                    exit = PocketMotion.shrinkConceal(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("请先核对电脑上的识别码，再输入配对码。")
+                        EditorField("8 位配对码", pin, { pin = it.filter(Char::isDigit) }, 8, secret = true, keyboardType = KeyboardType.NumberPassword)
+                        Button(enabled = enabled && pin.length == 8, onClick = {
+                            model.command("sync.pair", json("address" to peer.getString("address"), "fingerprint" to fingerprint, "pin" to pin))
+                            pin = ""
+                        }) { Text("配对") }
+                    }
                 }
             }
         }

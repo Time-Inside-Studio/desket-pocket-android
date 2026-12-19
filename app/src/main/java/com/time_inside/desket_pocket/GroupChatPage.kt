@@ -1,5 +1,6 @@
 package com.time_inside.desket_pocket
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -46,10 +47,25 @@ internal fun GroupChatPage(model: PocketViewModel) {
     }
     val entriesById = remember(entries) { entries.associateBy { it.id } }
 
-    if (record == null) {
-        NewGroupPicker(model, chat, entries)
-    } else {
-        GroupConversationView(model, chat, record, entriesById)
+    AnimatedContent(
+        targetState = record,
+        contentKey = { it?.optString("id") },
+        transitionSpec = {
+            val enteringConversation = targetState != null && initialState == null
+            val leavingConversation = targetState == null && initialState != null
+            when {
+                enteringConversation -> PocketMotion.sharedAxisX(forward = true)
+                leavingConversation -> PocketMotion.sharedAxisX(forward = false)
+                else -> PocketMotion.fadeThrough()
+            }
+        },
+        label = "group-chat-screen",
+    ) { activeRecord ->
+        if (activeRecord == null) {
+            NewGroupPicker(model, chat, entries)
+        } else {
+            GroupConversationView(model, chat, activeRecord, entriesById)
+        }
     }
 }
 
@@ -91,7 +107,11 @@ private fun NewGroupPicker(
                         color = if (selection.size >= 2) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (selection.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = selection.isNotEmpty(),
+                    enter = PocketMotion.expandReveal(),
+                    exit = PocketMotion.shrinkConceal(),
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -464,11 +484,15 @@ private fun GroupConversationView(
                 }
             }
 
-            if (awayFromBottom) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = awayFromBottom,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp),
+                enter = PocketMotion.fabEnter(),
+                exit = PocketMotion.fabExit(),
+            ) {
                 SmallFloatingActionButton(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp),
                     onClick = {
                         val last = (lines.size + if (chat.generating) 1 else 0) - 1
                         if (last >= 0) scrollScope.launch { listState.animateScrollToItem(last) }
@@ -486,7 +510,11 @@ private fun GroupConversationView(
                 var text by rememberSaveable(chat.current) { mutableStateOf("") }
                 val canInterject = text.isNotBlank() && chat.waiting.isEmpty()
                 Column(Modifier.fillMaxWidth()) {
-                    if (chat.waiting.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = chat.waiting.isNotEmpty(),
+                        enter = PocketMotion.expandReveal(),
+                        exit = PocketMotion.shrinkConceal(),
+                    ) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                             modifier = Modifier

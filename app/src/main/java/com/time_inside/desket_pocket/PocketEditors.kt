@@ -7,6 +7,8 @@ package com.time_inside.desket_pocket
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -1083,18 +1085,20 @@ internal fun ArchivePage(model: PocketViewModel, pocket: PocketState, onPreferen
             }
         }
 
-        if (!source) {
-            val preferences = character.optJSONObject("preferences") ?: JSONObject()
-            val personal = listOf("称呼" to "address", "相处关系" to "relationship", "口头禅" to "catchphrase", "备注" to "notes")
-                .mapNotNull { (label, key) -> preferences.optString(key).takeIf { it.isNotBlank() }?.let { label to it } }
-            if (personal.isNotEmpty()) {
-                Section("个人设置") {
-                    personal.forEachIndexed { index, (label, value) ->
-                        if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                            Text(value, style = MaterialTheme.typography.bodyMedium)
-                        }
+        val preferences = character.optJSONObject("preferences") ?: JSONObject()
+        val personal = listOf("称呼" to "address", "相处关系" to "relationship", "口头禅" to "catchphrase", "备注" to "notes")
+            .mapNotNull { (label, key) -> preferences.optString(key).takeIf { it.isNotBlank() }?.let { label to it } }
+        AnimatedVisibility(
+            visible = !source && personal.isNotEmpty(),
+            enter = PocketMotion.expandReveal(),
+            exit = PocketMotion.shrinkConceal(),
+        ) {
+            Section("个人设置") {
+                personal.forEachIndexed { index, (label, value) ->
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(value, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -1475,12 +1479,20 @@ internal fun ModelPage(model: PocketViewModel) {
                 ) { Text("记忆总结") }
             }
 
-            if (memory) {
-                EditorField("记忆总结模型", memoryModel, { memoryModel = it }, 500, placeholder = "输入或从下方选择模型 ID")
-            } else {
-                EditorField("文字聊天模型", name, { name = it }, 500, placeholder = "输入或从下方选择模型 ID")
-                Toggle("流式回复", streaming) { streaming = it }
-                Text("边生成边显示文字。服务只支持完整回复时可关闭。", style = MaterialTheme.typography.bodySmall)
+            AnimatedContent(
+                targetState = memory,
+                transitionSpec = { PocketMotion.tabSwitch(if (targetState) 1 else -1) },
+                label = "model-purpose-tab",
+            ) { isMemory ->
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isMemory) {
+                        EditorField("记忆总结模型", memoryModel, { memoryModel = it }, 500, placeholder = "输入或从下方选择模型 ID")
+                    } else {
+                        EditorField("文字聊天模型", name, { name = it }, 500, placeholder = "输入或从下方选择模型 ID")
+                        Toggle("流式回复", streaming) { streaming = it }
+                        Text("边生成边显示文字。服务只支持完整回复时可关闭。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

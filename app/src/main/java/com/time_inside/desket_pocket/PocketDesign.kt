@@ -1,7 +1,23 @@
 package com.time_inside.desket_pocket
 
 import android.os.Build
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,10 +84,137 @@ internal object PocketMotion {
     val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
     val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
     val Emphasized = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    const val Short2 = 100
     const val Short3 = 150
     const val Short4 = 200
     const val Medium1 = 250
     const val Medium2 = 300
+    const val Medium3 = 350
+
+    /** Material 3 Shared X-Axis transition for hierarchical push/pop navigation. */
+    fun sharedAxisX(forward: Boolean): ContentTransform {
+        val enterOffset: (Int) -> Int = { width -> if (forward) (width * 0.16f).toInt() else -(width * 0.10f).toInt() }
+        val exitOffset: (Int) -> Int = { width -> if (forward) -(width * 0.08f).toInt() else (width * 0.16f).toInt() }
+        val enter = slideInHorizontally(
+            animationSpec = tween(durationMillis = Medium2, easing = EmphasizedDecelerate),
+            initialOffsetX = enterOffset,
+        ) + fadeIn(
+            animationSpec = tween(durationMillis = Medium1, delayMillis = 35, easing = EmphasizedDecelerate),
+        )
+        val exit = slideOutHorizontally(
+            animationSpec = tween(durationMillis = Short4, easing = EmphasizedAccelerate),
+            targetOffsetX = exitOffset,
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = Short3, easing = EmphasizedAccelerate),
+        )
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            targetContentZIndex = if (forward) 1f else 0f,
+            sizeTransform = SizeTransform(clip = false),
+        )
+    }
+
+    /** Material 3 lateral fade-through for bottom bar and segmented tab switches. */
+    fun tabSwitch(direction: Int): ContentTransform {
+        val sign = when {
+            direction > 0 -> 1
+            direction < 0 -> -1
+            else -> 0
+        }
+        val enter = fadeIn(
+            animationSpec = tween(durationMillis = Medium1, delayMillis = 30, easing = EmphasizedDecelerate),
+        ) + scaleIn(
+            initialScale = 0.985f,
+            animationSpec = tween(durationMillis = Medium1, easing = EmphasizedDecelerate),
+        ) + if (sign != 0) {
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = Medium1, easing = EmphasizedDecelerate),
+                initialOffsetX = { (it * 0.05f).toInt() * sign },
+            )
+        } else {
+            EnterTransition.None
+        }
+        val exit = fadeOut(
+            animationSpec = tween(durationMillis = Short3, easing = EmphasizedAccelerate),
+        ) + if (sign != 0) {
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = Short3, easing = EmphasizedAccelerate),
+                targetOffsetX = { -(it * 0.04f).toInt() * sign },
+            )
+        } else {
+            ExitTransition.None
+        }
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            sizeTransform = SizeTransform(clip = false),
+        )
+    }
+
+    /** Immersive zoom + fade transition when entering or leaving the full-screen companion stage. */
+    fun stageTransition(entering: Boolean): ContentTransform {
+        val enter = fadeIn(
+            animationSpec = tween(durationMillis = Medium2, easing = EmphasizedDecelerate),
+        ) + scaleIn(
+            initialScale = if (entering) 0.94f else 1.03f,
+            animationSpec = tween(durationMillis = Medium2, easing = EmphasizedDecelerate),
+        )
+        val exit = fadeOut(
+            animationSpec = tween(durationMillis = Short4, easing = EmphasizedAccelerate),
+        ) + scaleOut(
+            targetScale = if (entering) 1.03f else 0.94f,
+            animationSpec = tween(durationMillis = Short4, easing = EmphasizedAccelerate),
+        )
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            targetContentZIndex = if (entering) 1f else 0f,
+            sizeTransform = SizeTransform(clip = false),
+        )
+    }
+
+    /** Clean fade-through for in-place content swaps such as top bar titles and small state cards. */
+    fun fadeThrough(): ContentTransform =
+        (fadeIn(tween(durationMillis = Short4, delayMillis = 40, easing = EmphasizedDecelerate)) +
+            scaleIn(initialScale = 0.96f, animationSpec = tween(durationMillis = Short4, easing = EmphasizedDecelerate))) togetherWith
+            fadeOut(tween(durationMillis = Short2, easing = EmphasizedAccelerate))
+
+    fun fabEnter(): EnterTransition =
+        fadeIn(tween(durationMillis = Short4, easing = EmphasizedDecelerate)) +
+            scaleIn(initialScale = 0.82f, animationSpec = tween(durationMillis = Medium1, easing = EmphasizedDecelerate))
+
+    fun fabExit(): ExitTransition =
+        fadeOut(tween(durationMillis = Short3, easing = EmphasizedAccelerate)) +
+            scaleOut(targetScale = 0.82f, animationSpec = tween(durationMillis = Short3, easing = EmphasizedAccelerate))
+
+    fun topBarEnter(): EnterTransition =
+        slideInVertically(tween(durationMillis = Medium1, easing = EmphasizedDecelerate)) { -it } +
+            expandVertically(tween(durationMillis = Medium1, easing = EmphasizedDecelerate), expandFrom = Alignment.Top) +
+            fadeIn(tween(durationMillis = Short4, easing = EmphasizedDecelerate))
+
+    fun topBarExit(): ExitTransition =
+        slideOutVertically(tween(durationMillis = Short4, easing = EmphasizedAccelerate)) { -it } +
+            shrinkVertically(tween(durationMillis = Short4, easing = EmphasizedAccelerate), shrinkTowards = Alignment.Top) +
+            fadeOut(tween(durationMillis = Short3, easing = EmphasizedAccelerate))
+
+    fun bottomBarEnter(): EnterTransition =
+        slideInVertically(tween(durationMillis = Medium1, easing = EmphasizedDecelerate)) { it } +
+            expandVertically(tween(durationMillis = Medium1, easing = EmphasizedDecelerate), expandFrom = Alignment.Bottom) +
+            fadeIn(tween(durationMillis = Short4, easing = EmphasizedDecelerate))
+
+    fun bottomBarExit(): ExitTransition =
+        slideOutVertically(tween(durationMillis = Short4, easing = EmphasizedAccelerate)) { it } +
+            shrinkVertically(tween(durationMillis = Short4, easing = EmphasizedAccelerate), shrinkTowards = Alignment.Bottom) +
+            fadeOut(tween(durationMillis = Short3, easing = EmphasizedAccelerate))
+
+    fun expandReveal(): EnterTransition =
+        expandVertically(tween(durationMillis = Medium1, easing = EmphasizedDecelerate)) +
+            fadeIn(tween(durationMillis = Short4, easing = EmphasizedDecelerate))
+
+    fun shrinkConceal(): ExitTransition =
+        shrinkVertically(tween(durationMillis = Short4, easing = EmphasizedAccelerate)) +
+            fadeOut(tween(durationMillis = Short3, easing = EmphasizedAccelerate))
 }
 
 // Bespoke warm Material You fallback scheme for Android 9-11 (Android 12+ uses system dynamic color)
