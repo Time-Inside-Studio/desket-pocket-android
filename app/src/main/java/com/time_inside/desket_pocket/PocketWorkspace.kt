@@ -2,7 +2,11 @@ package com.time_inside.desket_pocket
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -183,6 +187,12 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     val profile = model.inspected ?: pocket
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(model::preview) }
     val choosePackage = { picker.launch(arrayOf("*/*")) }
+    val backgroundImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let(model::importImmersiveBackgroundImage)
+    }
+    val chooseBackgroundImage = {
+        backgroundImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
 
     fun open(target: Page) {
         if (page == target) return
@@ -301,10 +311,27 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         else -> "本地台词"
     }
 
+    val bgSettings = model.immersiveBackground
+    val bgArt = model.immersiveBackdropArt
+    val showImmersiveBackdrop = !stage && bgSettings.mode != ImmersiveBackgroundMode.Off && bgArt != null &&
+        (bgSettings.scope == ImmersiveBackgroundScope.All || page == Page.Home)
+    val dimImmersiveBackdrop = page == Page.Direct || page == Page.Groups || page == Page.Settings ||
+        page == Page.Model || page == Page.Preferences || page == Page.Power
+
+    CompositionLocalProvider(LocalImmersiveBackdropActive provides showImmersiveBackdrop) {
+    Box(Modifier.fillMaxSize()) {
+        if (!stage) {
+            ImmersiveBackdropLayer(
+                art = if (showImmersiveBackdrop) bgArt else null,
+                intensity = bgSettings.intensity,
+                dimmed = dimImmersiveBackdrop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     Scaffold(
         modifier = if (stage) Modifier else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(messages) },
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = if (showImmersiveBackdrop) Color.Transparent else MaterialTheme.colorScheme.surface,
         topBar = {
             AnimatedVisibility(
                 visible = !stage,
@@ -314,8 +341,12 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 TopAppBar(
                     scrollBehavior = scrollBehavior,
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = if (showImmersiveBackdrop) Color.Transparent else MaterialTheme.colorScheme.surface,
+                        scrolledContainerColor = if (showImmersiveBackdrop) {
+                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
                     ),
                     title = {
                         AnimatedContent(
@@ -502,15 +533,28 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 enter = PocketMotion.bottomBarEnter(),
                 exit = PocketMotion.bottomBarExit(),
             ) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    destinations.forEach { (target, icon) ->
-                        NavigationBarItem(
-                            selected = target == page,
-                            onClick = { root(target) },
-                            enabled = starting == null && inspectTarget == null && openingChat == null,
-                            icon = { Icon(icon, contentDescription = null) },
-                            label = { Text(target.title, maxLines = 1) },
+                Column {
+                    if (showImmersiveBackdrop) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                         )
+                    }
+                    NavigationBar(
+                        containerColor = if (showImmersiveBackdrop) {
+                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                    ) {
+                        destinations.forEach { (target, icon) ->
+                            NavigationBarItem(
+                                selected = target == page,
+                                onClick = { root(target) },
+                                enabled = starting == null && inspectTarget == null && openingChat == null,
+                                icon = { Icon(icon, contentDescription = null) },
+                                label = { Text(target.title, maxLines = 1) },
+                            )
+                        }
                     }
                 }
             }
@@ -626,6 +670,13 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 Slider(value = model.drawerOpacity.toFloat(), valueRange = 0f..100f, modifier = Modifier.weight(1f),
                                     onValueChange = { model.setChatOpacity(it.toInt()) })
                             }
+                        }
+                        SectionLabel("外观")
+                        GroupedSurface {
+                            ImmersiveBackgroundSettingsCard(
+                                model = model,
+                                onChooseImage = chooseBackgroundImage,
+                            )
                         }
                         SectionLabel("显示与声音")
                         GroupedSurface {
@@ -876,6 +927,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
             }
         }
     }
+    }
+    }
 
     // Package Preview Dialog
     model.packagePreview?.let { preview ->
@@ -1007,14 +1060,34 @@ private fun HomePage(
         when {
             pocket != null -> {
                 // Hero Active Companion Hub Card
+                val immersive = LocalImmersiveBackdropActive.current
+                val dark = isSystemInDarkTheme()
+                val glowTint = if (pocket.sleeping) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    color = immersiveCardContainerColor(),
+                    border = immersiveCardBorder(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))),
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
+                        modifier = Modifier
+                            .then(
+                                if (immersive) {
+                                    Modifier.background(
+                                        Brush.radialGradient(
+                                            colors = listOf(
+                                                glowTint.copy(alpha = if (dark) 0.18f else 0.13f),
+                                                Color.Transparent,
+                                            ),
+                                            center = Offset(0f, 0f),
+                                            radius = 720f,
+                                        )
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Row(
@@ -1211,7 +1284,8 @@ private fun QuickHubCard(
         enabled = enabled,
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = immersiveCardContainerColor(),
+        border = immersiveCardBorder(),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),

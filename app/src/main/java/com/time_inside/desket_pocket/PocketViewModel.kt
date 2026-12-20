@@ -76,6 +76,77 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         showBrandIntro = false
         appearance.edit { putBoolean("brandIntroSeen", true) }
     }
+
+    var immersiveBackground by mutableStateOf(
+        ImmersiveBackgroundSettings(
+            mode = ImmersiveBackgroundMode.entries.find { it.name == appearance.getString("immersiveBgMode", null) }
+                ?: ImmersiveBackgroundMode.Recent,
+            scope = ImmersiveBackgroundScope.entries.find { it.name == appearance.getString("immersiveBgScope", null) }
+                ?: ImmersiveBackgroundScope.Home,
+            intensity = ImmersiveBackgroundIntensity.entries.find { it.name == appearance.getString("immersiveBgIntensity", null) }
+                ?: ImmersiveBackgroundIntensity.Standard,
+            collectionId = appearance.getString("immersiveBgCollectionId", "").orEmpty(),
+            customImageStamp = appearance.getLong("immersiveBgImageStamp", 0L),
+        )
+    )
+        private set
+
+    var immersiveBackdropArt by mutableStateOf<ImmersiveBackdropArt?>(null)
+        private set
+
+    fun hasCustomImmersiveImage(): Boolean = immersiveCustomImageFile(getApplication()).isFile
+
+    fun updateImmersiveBackground(next: ImmersiveBackgroundSettings) {
+        immersiveBackground = next
+        appearance.edit {
+            putString("immersiveBgMode", next.mode.name)
+            putString("immersiveBgScope", next.scope.name)
+            putString("immersiveBgIntensity", next.intensity.name)
+            putString("immersiveBgCollectionId", next.collectionId)
+            putLong("immersiveBgImageStamp", next.customImageStamp)
+        }
+    }
+
+    fun importImmersiveBackgroundImage(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { saveImmersiveCustomImage(getApplication(), uri) }
+            }.onSuccess {
+                updateImmersiveBackground(
+                    immersiveBackground.copy(
+                        mode = ImmersiveBackgroundMode.Image,
+                        customImageStamp = System.currentTimeMillis(),
+                    )
+                )
+                notice = "已更新沉浸背景图片"
+            }.onFailure { failure ->
+                notice = failure.message?.takeIf { it.isNotBlank() } ?: "导入背景图片失败"
+            }
+        }
+    }
+
+    private fun resolveImmersiveBackgroundFile(
+        settings: ImmersiveBackgroundSettings,
+        current: CharacterEntry?,
+        entries: List<CharacterEntry>,
+        groups: List<CollectionEntry>,
+    ): java.io.File? = when (settings.mode) {
+        ImmersiveBackgroundMode.Off -> null
+        ImmersiveBackgroundMode.Recent -> {
+            val target = current ?: entries.firstOrNull()
+            if (target == null) null
+            else groups.resolve(target)?.let { packages.catalog.themeBackgroundFile(it) }
+                ?: packages.portraitFile(target.key)
+        }
+        ImmersiveBackgroundMode.Collection -> {
+            val group = groups.find { it.active && it.id == settings.collectionId }
+                ?: groups.firstOrNull { it.active }
+            group?.let { packages.catalog.themeBackgroundFile(it) }
+        }
+        ImmersiveBackgroundMode.Image -> {
+            immersiveCustomImageFile(getApplication()).takeIf { it.isFile }
+        }
+    }
     private val power = CompanionPower(application)
     private var device by mutableStateOf(power.current())
     val unlocked get() = device.unlocked
@@ -544,6 +615,36 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
         observeAssist("suggest")
         observeAssist("complete")
+        viewModelScope.launch {
+            snapshotFlow {
+                val bg = immersiveBackground
+                val cur = currentCharacter
+                val entries = libraryEntries
+                val groups = collections
+                listOf(bg, cur, entries, groups)
+            }.collectLatest {
+                val settings = immersiveBackground
+                val current = currentCharacter
+                val entries = libraryEntries
+                val groups = collections
+                if (settings.mode == ImmersiveBackgroundMode.Off) {
+                    immersiveBackdropArt = null
+                    return@collectLatest
+                }
+                val file = withContext(Dispatchers.IO) {
+                    resolveImmersiveBackgroundFile(settings, current, entries, groups)
+                }
+                if (file == null) {
+                    immersiveBackdropArt = null
+                    return@collectLatest
+                }
+                val key = "${file.absolutePath}:${file.lastModified()}:${settings.customImageStamp}"
+                if (immersiveBackdropArt?.sourceKey == key) return@collectLatest
+                immersiveBackdropArt = withContext(Dispatchers.Default) {
+                    buildImmersiveBackdropArt(file, key)
+                }
+            }
+        }
         viewModelScope.launch {
             for (command in queue) {
                 try {

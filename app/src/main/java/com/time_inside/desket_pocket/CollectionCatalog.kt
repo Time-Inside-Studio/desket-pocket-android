@@ -86,6 +86,20 @@ internal class CollectionCatalog(private val root: File) {
         decodeBitmap(File(root, group.key + "/" + relativePath(path)), 1_500_000L)
     }.getOrNull()
 
+    fun themeBackgroundFile(group: CollectionEntry): File? = runCatching {
+        val theme = resource(group, "theme")
+        val art = theme?.optJSONObject("scene")?.optString("background").orEmpty()
+        val themeFile = art.takeIf { it.isNotEmpty() }
+            ?.let { theme?.optJSONObject("assets")?.optJSONObject(it)?.optString("file").orEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { "payload/" + it.removePrefix("payload/") }
+        val candidate = themeFile ?: resource(group, "scenes")?.rows("scenes")?.firstOrNull()
+            ?.optJSONObject("scenery")?.optString("background")?.takeIf { it.isNotEmpty() }
+        if (candidate.isNullOrEmpty() || !candidate.startsWith("payload/")) return@runCatching null
+        val file = File(root, group.key + "/" + relativePath(candidate))
+        file.takeIf { it.isFile && it.length() in 1L..16L * 1024 * 1024 }
+    }.getOrNull()
+
     fun read(group: CollectionEntry): JSONObject {
         val members = content(group).rows("members")
         val entities = members.filter { it.has("entityId") }.groupBy { it.getString("entityId") }

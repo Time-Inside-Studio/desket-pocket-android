@@ -129,6 +129,11 @@ internal class CharacterPackages(private val root: File) {
     }.getOrNull()
 
     fun avatar(key: String): ImageBitmap? = runCatching {
+        val file = avatarFile(key) ?: return@runCatching null
+        decodeRawBitmap(file, 262_144L, 512)?.asImageBitmap()
+    }.getOrNull()
+
+    fun avatarFile(key: String): File? = runCatching {
         require(key.matches(Regex("[a-f0-9]{64}")))
         val folder = File(root, key)
         val outer = descriptor(folder)
@@ -137,10 +142,29 @@ internal class CharacterPackages(private val root: File) {
         fun scoped(name: String) = if (base.isEmpty()) relativePath(name) else "$base/${relativePath(name)}"
         val manifest = JSONObject(File(folder, "payload/$manifestPath").readText(Charsets.UTF_8))
         val avatarRelative = manifest.optJSONObject("presentation")?.optString("avatar").orEmpty()
-        if (avatarRelative.isBlank()) return null
+        if (avatarRelative.isBlank()) return@runCatching null
         val file = File(folder, "payload/${scoped(avatarRelative)}")
-        if (!file.isFile || file.length() > 2L * 1024 * 1024) return null
-        decodeRawBitmap(file, 262_144L, 512)?.asImageBitmap()
+        file.takeIf { it.isFile && it.length() in 1L..2L * 1024 * 1024 }
+    }.getOrNull()
+
+    fun portraitFile(key: String): File? = avatarFile(key) ?: runCatching {
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val folder = File(root, key)
+        val outer = descriptor(folder)
+        val manifestPath = relativePath(outer.getString("contentManifest")).substringAfter("payload/")
+        val base = manifestPath.substringBeforeLast('/', "")
+        fun scoped(name: String) = if (base.isEmpty()) relativePath(name) else "$base/${relativePath(name)}"
+        val manifest = JSONObject(File(folder, "payload/$manifestPath").readText(Charsets.UTF_8))
+        val entrypoints = manifest.getJSONObject("entrypoints")
+        val appearance = JSONObject(File(folder, "payload/${scoped(entrypoints.getString("appearance"))}").readText(Charsets.UTF_8))
+        val rules = JSONObject(File(folder, "payload/${scoped(entrypoints.getString("appearanceRules"))}").readText(Charsets.UTF_8))
+        val composition = appearance.getJSONObject("composition")
+        val defaults = rules.getJSONObject("defaults")
+        val pose = composition.getJSONObject("poses").getJSONObject(defaults.getString("pose"))
+        val bodyId = pose.getJSONObject("bodies").getJSONObject(defaults.getString("outfit")).getString("default")
+        val bodyPath = composition.getJSONObject("assets").getJSONObject(bodyId).getString("file")
+        val file = File(folder, "payload/${scoped(bodyPath)}")
+        file.takeIf { it.isFile && it.length() in 1L..16L * 1024 * 1024 }
     }.getOrNull()
 
     fun preview(source: InputStream, expectedType: String? = null, checkpoint: () -> Unit = {}, validImage: (File) -> Boolean): PackagePreview {

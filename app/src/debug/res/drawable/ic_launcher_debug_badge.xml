@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pill badge centered in the adaptive icon safe zone (radius 33dp around 54,54) -->
+    <path
+        android:fillColor="#D9480F"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.2"
+        android:pathData="M40,66 H68 A8,8 0 0 1 68,82 H40 A8,8 0 0 1 40,66 Z" />
+    <!-- Crisp "DEV" label -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.65"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M41.5,70.5 V77.5 H44.2 C46,77.5 47,76.1 47,74 C47,71.9 46,70.5 44.2,70.5 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.65"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M55.5,70.5 H51 V77.5 H55.5 M51,74 H54.8" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.65"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M59.5,70.5 L62.5,77.5 L65.5,70.5" />
+</vector>

@@ -799,10 +799,33 @@ internal fun StatusPill(
 }
 
 @Composable
+internal fun immersiveCardContainerColor(
+    defaultColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+): Color {
+    if (!LocalImmersiveBackdropActive.current) return defaultColor
+    return if (isSystemInDarkTheme()) {
+        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.74f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
+    }
+}
+
+@Composable
+internal fun immersiveCardBorder(defaultBorder: BorderStroke? = null): BorderStroke? {
+    if (!LocalImmersiveBackdropActive.current) return defaultBorder
+    val borderColor = if (isSystemInDarkTheme()) {
+        Color.White.copy(alpha = 0.09f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    return BorderStroke(1.dp, borderColor)
+}
+
+@Composable
 internal fun GroupedSurface(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border: BorderStroke? = null,
+    containerColor: Color = immersiveCardContainerColor(),
+    border: BorderStroke? = immersiveCardBorder(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -986,7 +1009,8 @@ internal fun EmptyStateCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = immersiveCardContainerColor(),
+        border = immersiveCardBorder(),
     ) {
         Column(
             modifier = Modifier
