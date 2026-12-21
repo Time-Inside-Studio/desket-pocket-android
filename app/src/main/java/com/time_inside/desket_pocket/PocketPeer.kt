@@ -77,7 +77,7 @@ internal class PocketPeer private constructor(
     fun pair(route: TailnetRoute? = null, local: List<String> = emptyList()): PocketPeer {
         val links = if (endpoints.size > 1) ipv4LanInterfaces() else emptyList()
         val ordered = if (endpoints.size > 1) orderPairingEndpoints(endpoints, route != null) { sameSubnet(it, links) } else endpoints
-        val payload = if (local.isEmpty()) JSONObject() else json("addresses" to JSONArray(local))
+        val payload = json("platform" to "Android", "addresses" to JSONArray(local))
         var lastError: IOException? = null
         for (target in ordered) {
             val invitation = at(target, route)
@@ -94,16 +94,17 @@ internal class PocketPeer private constructor(
         throw lastError ?: IOException("同步地址暂时不可达")
     }
 
-    suspend fun waitForChange(cursor: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun waitForChange(cursor: String): Boolean = changes(cursor).getString("cursor") != cursor
+
+    suspend fun changes(cursor: String): JSONObject = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { continuation ->
             continuation.resumeWith(runCatching {
-                val response = request("changes", json("cursor" to cursor)) { connection ->
+                request("changes", json("cursor" to cursor, "scoped" to true)) { connection ->
                     continuation.invokeOnCancellation {
                         Dispatchers.IO.dispatch(EmptyCoroutineContext) { connection.disconnect() }
                     }
                     check(continuation.isActive)
                 }
-                response.getString("cursor") != cursor
             })
         }
     }
@@ -314,8 +315,34 @@ internal class PocketPeer private constructor(
     }
 }
 
-internal class PeerStore(context: Context) {
-    private val settings = context.getSharedPreferences("pocket-peer", Context.MODE_PRIVATE)
+internal data class TrustedPeer(val id: String, val address: String)
+
+internal class PeerStore(private val context: Context) {
+    private val directory = context.getSharedPreferences("pocket-devices", Context.MODE_PRIVATE)
+    private fun records(id: String) = context.getSharedPreferences(
+        if (id == "legacy") "pocket-peer" else "pocket-peer.$id", Context.MODE_PRIVATE,
+    )
+    init {
+        if (!directory.contains("selection") && records("legacy").contains("peer")) {
+            select("legacy", setOf("legacy"))
+        }
+    }
+    val selection get() = directory.getString("selection", "").orEmpty()
+    private val ids get() = directory.getStringSet("devices", emptySet()).orEmpty().toSet()
+    private val settings get() = records(selection)
+    fun contains(fingerprint: String): Boolean {
+        if (fingerprint in ids) return true
+        val legacy = records("legacy").getString("peer", null) ?: return false
+        return "legacy" in ids && secret.decrypt(legacy).substringBefore('.') == fingerprint
+    }
+    fun devices() = ids.sorted().map { id -> TrustedPeer(id, records(id).getString("address", "").orEmpty()) }
+    private fun select(id: String, devices: Set<String>) {
+        check(directory.edit().putStringSet("devices", devices).putString("selection", id).commit()) { "保存设备列表失败" }
+    }
+    fun activate(id: String) {
+        require(id in ids && records(id).contains("peer")) { "请重新选择信任设备" }
+        select(id, ids)
+    }
     private val secret = PocketSecret("${context.packageName}.pairing.v1")
     val address get() = settings.getString("address", "").orEmpty()
     val scopes get() = settings.getStringSet("scopes", setOf("preferences", "worldbook", "model")).orEmpty().toSet()
@@ -356,11 +383,17 @@ internal class PeerStore(context: Context) {
 
     fun save(peer: PocketPeer) {
         val encrypted = secret.encrypt(peer.credentials())
-        check(settings.edit().putString("address", peer.address).putString("peer", encrypted)
+        val id = peer.fingerprint
+        val target = records(id)
+        check(target.edit().clear().putString("address", peer.address).putString("peer", encrypted)
             .remove("checkedAt").remove("failures").putBoolean("needsReview", true).commit()) { "配对信息保存失败" }
+        select(id, ids + id)
     }
 
     fun forget() {
-        check(settings.edit().clear().commit()) { "配对信息清除失败" }
+        val old = settings
+        val remaining = ids - selection
+        select(remaining.sorted().firstOrNull().orEmpty(), remaining)
+        check(old.edit().clear().commit()) { "配对信息清除失败" }
     }
 }

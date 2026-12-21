@@ -290,7 +290,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val archiveDocuments: List<ArchiveDocument> get() = (inspection ?: character)?.documents.orEmpty()
 
     private data class Command(val method: String, val params: JSONObject, val interactive: Boolean = false,
-                               val completion: CompletableDeferred<JSONObject>? = null, val chatTarget: String? = null)
+                               val completion: CompletableDeferred<JSONObject>? = null, val chatTarget: String? = null) {
+        var synchronized = false
+    }
     private val library = CharacterLibrary(application)
     private val packages = library.packages
     private val sandbox = CoreSandbox(application)
@@ -321,6 +323,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         recentIssues = (listOf("$time · $method · $status") + recentIssues).take(5)
     }
     private val sync = PocketSync(application)
+    val receiver = PocketListener(application, viewModelScope, { currentCharacter }, ::receivingChanged) { queued("sync.peer", it) }
+    private fun receivingChanged(receiving: Boolean) {
+        sync.receiving = receiving
+        syncSchedule.activity(active && !receiving, quietMinutes)
+    }
+    val trustedPeers get() = sync.devices
+    val selectedPeer get() = sync.selected
     val syncPeer get() = sync.address
     val syncMessage get() = sync.message
     val syncPreview get() = sync.summary
@@ -372,7 +381,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun updateDiscovery() {
-        val enabled = discoveryRequested && foreground && unlocked && sync.address.isBlank()
+        val enabled = discoveryRequested && foreground && unlocked
         if (enabled == (discovery?.isActive == true)) return
         discovery?.cancel()
         discovery = null
@@ -389,6 +398,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun backgroundSync(manual: Boolean = false): Job {
+        if (receiver.active) return Job().apply { complete() }
         syncing?.takeIf { it.isActive }?.let { return it }
         syncSchedule.pause()
         return viewModelScope.launch {
@@ -734,8 +744,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         else -> 30_000L
                     }
                     withTimeout(timeout) { execute(command) }
+                    if (receiver.active && syncDelay(command.method) != null) receiver.changed()
                     if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
-                    else if (command.interactive && (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
+                    else if (!command.synchronized && command.interactive && (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
                         syncDelay(command.method)?.let { syncSchedule.schedule(it) }
                     }
                 } catch (rejected: CommandRejected) {
@@ -829,6 +840,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun syncActivity() {
+        if (!foreground || !unlocked) receiver.stop()
         updateDiscovery()
         val wasIdle = deepIdle
         if (overlayVisible) lastInteraction = SystemClock.elapsedRealtime()
@@ -1060,6 +1072,37 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     editor.use { it.call(command.method, params) }
                 }
             }
+            "sync.peer" -> {
+                check(foreground && unlocked && receiver.accepts(command.params)) { "接收已结束" }
+                val route = command.params.optString("route")
+                val body = command.params.optJSONObject("body")
+                if (route != "groups" && body?.optJSONObject("scope")?.optString("kind") == "model") {
+                    val target = body.getJSONObject("scope")
+                    val value = readSync(target)
+                    val revision = syncHash(value)
+                    if (route == "apply") {
+                        check(body.getString("revision") == revision) { "模型设置已变化，请重新同步" }
+                        writeSync(target, body.getJSONObject("value"))
+                        return json("state" to "applied")
+                    }
+                    check(route == "read" || route == "revision")
+                    if (body.optString("knownRevision") == revision) return json("unchanged" to true, "revision" to revision)
+                    return json("revision" to revision, "value" to value)
+                }
+                if (route == "groups") return sync.groups.receive(command.params.getJSONObject("body"))
+                if (command.params.optBoolean("refresh")) {
+                    refreshLibrary()
+                    return JSONObject()
+                }
+                val bridge = checkNotNull(engine) { "请先打开目标角色" }
+                val result = bridge.call("sync.peer", command.params)
+                val view = checkNotNull(result.view)
+                if (view.has("session")) {
+                    applyResult(bridge, result)
+                    syncSchedule.schedule(0L)
+                }
+                return view.getJSONObject("peerResponse")
+            }
             "sync.snapshot" -> return readSync(command.params.getJSONObject("scope"))
             "sync.receive" -> {
                 val scope = command.params.getJSONObject("scope")
@@ -1067,6 +1110,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
                 }
                 writeSync(scope, command.params.getJSONObject("value"))
+                if (receiver.active) receiver.changed()
             }
             "sync.library" -> refreshLibrary()
         }
@@ -1129,7 +1173,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             syncing?.cancelAndJoin()
             try {
                 sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
-                if (command.method in setOf("sync.pair", "sync.options", "sync.forget")) {
+                if (command.method in setOf("sync.pair", "sync.select", "sync.options", "sync.forget")) {
                     PocketSyncWorker.schedule(getApplication(), sync.automaticReady)
                 }
             } finally {
@@ -1257,8 +1301,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 else null
                 if (direct) command.params.put("textOnly", true)
                 val activeBridge = bridge ?: return
+                if (command.method == "role.action" && !direct) {
+                    currentCharacter?.let { sync.settleCare(it, command.params, ::readSync) }
+                }
                 val isChatSend = command.method == "chat.send"
                 val liveTarget = if (isChatSend) (if (direct) conversation else currentCharacter) else null
+                val turn = liveTarget?.let { sync.reserve(it, before?.details?.optJSONObject("session")?.optString("id").orEmpty()) }
                 if (liveTarget != null) {
                     chatLiveTarget = liveTarget
                     chatLivePosted = false
@@ -1301,6 +1349,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         }
                     }
                 } catch (failure: Throwable) {
+                    turn?.finish()
                     if (liveTarget != null) {
                         chatLiveTimer?.cancel()
                         chatLiveTimer = null
@@ -1314,6 +1363,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 val after = if (direct) chatState else state
                 if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
                 val replied = isChatSend && after?.messages?.lastOrNull()?.id != previousMessage
+                if (turn != null) {
+                    val data = if (replied) runCatching {
+                        activeBridge.call("sync.read", json("scope" to turn.target)).view?.getJSONObject("value")
+                    }.getOrNull() else null
+                    command.synchronized = turn.finish(data)
+                }
+                if (command.method == "role.action" && command.params.has("settledRevision")) {
+                    currentCharacter?.let { sync.rememberCare(it, command.params) }
+                    command.synchronized = true
+                }
                 if (liveTarget != null) {
                     chatLiveTimer?.cancel()
                     chatLiveTimer = null
@@ -1579,6 +1638,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     override fun onCleared() {
+        receiver.stop()
         power.stop()
         CompanionStats.idle(false)
         syncSchedule.activity(false)

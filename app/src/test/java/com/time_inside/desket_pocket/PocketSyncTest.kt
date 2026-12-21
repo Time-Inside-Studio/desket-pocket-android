@@ -35,7 +35,8 @@ class PocketSyncTest {
 
     @Test fun syncTimingOnlyDebouncesChangesToSharedData() {
         assertEquals(0L, syncDelay("package.install"))
-        for (method in listOf("model.save", "character.preferences", "book.save", "book.settings", "book.delete", "chat.send")) {
+        for (method in listOf("chat.send", "role.action")) assertEquals(0L, syncDelay(method))
+        for (method in listOf("model.save", "character.preferences", "book.save", "book.settings", "book.delete")) {
             assertEquals(3000L, syncDelay(method))
         }
         for (method in listOf("role.touch", "session.select", "book.entry", "sync.apply", "role.refresh")) assertEquals(null, syncDelay(method))
@@ -89,6 +90,21 @@ class PocketSyncTest {
         assertFalse(value.toString().contains("local-only"))
         assertThrows(IllegalArgumentException::class.java) { syncSummary(json("kind" to "model"), value, local) }
         assertThrows(IllegalArgumentException::class.java) { portableModel(local.put("baseUrl", "https://llm.example/v1?key=local-only")) }
+    }
+
+    @Test fun immediateReceiptTracksOnlySharedRowsAndSeparatesVersions() {
+        val scope = json("characterId" to "test.role", "version" to "1.0.0")
+        val key = messageBaselineKey(scope, "default")
+        assertFalse(key == messageBaselineKey(scope.put("version", "2.0.0"), "default"))
+        val rows = JSONArray((1..4).map { json("id" to "row$it") })
+        val data = json("revision" to "4:row4", "rows" to rows)
+        val partial = JSONObject(messageReceipt(null, data, "second"))
+        assertEquals("", partial.getString("local"))
+        assertEquals(listOf("row3", "row4"), partial.getJSONArray("ids").strings())
+        val previous = json("ids" to JSONArray(listOf("row1", "row2")))
+        val complete = JSONObject(messageReceipt(previous, data, "second"))
+        assertEquals("second", complete.getString("remote"))
+        assertEquals("4:row4", complete.getString("local"))
     }
 
     @Test(timeout = 30000) fun kotlinClientPinsDesktopCertificateAndRoundTripsModelsAndMessages() {
@@ -173,6 +189,19 @@ class PocketSyncTest {
             assertEquals(1, applies)
             assertEquals(26, messages.size)
             assertEquals("电脑0", messages.first().getString("text"))
+            val base = JSONObject(ledger.getValue(messageBaselineKey(chat, "default")))
+            var remoteRevision = base.getString("remote")
+            repeat(2) { round ->
+                val turn = json("scope" to chat, "op" to "reserve", "id" to "default", "revision" to remoteRevision,
+                    "turnId" to "android-test-turn-$round")
+                assertEquals(turn.getString("turnId"), peer.request("messages", turn).getString("turnId"))
+                val pair = listOf("user", "assistant").mapIndexed { index, role ->
+                    json("id" to "turn$round-$index", "role" to role, "time" to 30 + round * 2 + index, "text" to role)
+                }
+                val receipt = peer.request("messages", turn.put("op", "append").put("info", info).put("rows", JSONArray(pair)))
+                assertEquals(2, receipt.getInt("added"))
+                remoteRevision = receipt.getString("revision")
+            }
             input.write("clear\n")
             input.flush()
             assertEquals("cleared", output.readLine())

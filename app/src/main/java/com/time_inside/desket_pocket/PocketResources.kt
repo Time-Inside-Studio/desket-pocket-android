@@ -12,6 +12,8 @@ import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -104,7 +106,8 @@ private fun localResources(root: File, enabled: Set<String>): List<LocalResource
 
 private suspend fun archiveResource(resource: LocalResource, target: File) {
     val tmp = File(target.parentFile, "${target.name}.tmp")
-    ZipOutputStream(tmp.outputStream().buffered()).use { zip ->
+    ZipOutputStream(tmp.outputStream().buffered(256 * 1024)).use { zip ->
+        zip.setLevel(java.util.zip.Deflater.BEST_SPEED)
         val files = resource.folder.walkTopDown().filter { it.isFile }.toList()
         check(files.size <= 10_003)
         var total = 0L
@@ -165,7 +168,7 @@ internal suspend fun syncResources(
     val localKeys = local.map { resourceKey(it.type, it.id, it.version) }.toMutableSet()
     val remoteKeys = mutableSetOf<String>()
     val previews = mutableListOf<PackagePreview>()
-    val resumeDir = File(context.cacheDir, "pocket-resources-resume").apply { mkdirs(); pruneStaleCache(this) }
+    val resumeDir = File(context.cacheDir, "pocket-resources-resume/" + peer.fingerprint).apply { mkdirs(); pruneStaleCache(this) }
     var added = 0
     val coroutine = currentCoroutineContext()
 
@@ -182,7 +185,10 @@ internal suspend fun syncResources(
             val packageId = item.getString("id")
             val version = item.getString("version")
             val contentHash = item.getString("hash")
+            require(contentHash.matches(Regex("[a-f0-9]{64}"))) { "资源摘要无效" }
             val itemKey = resourceKey(type, packageId, version)
+            val installed = local.firstOrNull { resourceKey(it.type, it.id, it.version) == itemKey }
+            if (installed != null) check(packageContentHash(installed.folder) == contentHash) { "同版本资源内容不同，请核对 $packageId" }
             remoteKeys.add(itemKey)
             if (itemKey in localKeys || packages.removed(type, packageId, version)) continue
 
@@ -351,5 +357,135 @@ internal suspend fun syncResources(
         added
     } finally {
         previews.forEach(packages::discard)
+    }
+}
+
+internal class ReceivingPackages(context: Context) {
+    private data class Transfer(val file: File, val type: String, val size: Long, val sha: String, var preview: PackagePreview? = null)
+    private val mutex = Mutex()
+    private val root = File(context.filesDir, "character-library").apply { mkdirs() }
+    private val library = CharacterPackages(root)
+    private val directory = File(context.cacheDir, "receiving-" + java.util.UUID.randomUUID()).apply { mkdirs() }
+    private val uploads = mutableMapOf<String, Transfer>()
+    private val downloads = mutableMapOf<String, Transfer>()
+
+    suspend fun close() = mutex.withLock {
+        uploads.values.forEach { it.preview?.let(library::discard) }
+        directory.deleteRecursively()
+    }
+
+    suspend fun request(body: JSONObject, allowed: Set<String>): JSONObject = mutex.withLock {
+        currentCoroutineContext().ensureActive()
+        val scopes = allowed.intersect(body.getJSONArray("categories").strings().toSet())
+        val id = body.optString("id")
+        when (body.getString("op")) {
+            "list" -> {
+                val items = localResources(root, scopes).sortedBy { it.folder.name }
+                val offset = body.getInt("offset")
+                require(offset in 0..2048)
+                val revision = items.joinToString { it.folder.name }.toByteArray().sha256()
+                val result = json("categories" to JSONArray(scopes.toList()), "revision" to revision)
+                if (offset == 0 && revision == body.optString("knownRevision")) return@withLock result.put("unchanged", true)
+                items.getOrNull(offset)?.let { item ->
+                    result.put("item", json("id" to item.id, "type" to item.type, "version" to item.version, "hash" to packageContentHash(item.folder)))
+                    result.put("next", offset + 1)
+                }
+                result
+            }
+            "download" -> {
+                val item = localResources(root, scopes).first { packageContentHash(it.folder) == body.getString("hash") }
+                val key = java.util.UUID.randomUUID().toString()
+                val file = File(directory, key)
+                downloads.values.forEach { it.file.delete() }
+                downloads.clear()
+                archiveResource(item, file)
+                val sha = fileSha256(file)
+                downloads[key] = Transfer(file, item.type, file.length(), sha)
+                json("id" to key, "size" to file.length(), "stream" to true, "archiveSha256" to sha)
+            }
+            "release" -> { downloads.remove(id)?.file?.delete(); json("ok" to true) }
+            "begin" -> {
+                val size = body.getLong("size")
+                val type = body.getString("type")
+                val sha = body.getString("sha256")
+                require(category(type) in scopes && size in 1..resourceLimit && sha.matches(Regex("[a-f0-9]{64}")))
+                val previous = uploads.entries.firstOrNull { it.value.sha == sha && it.value.size == size && it.value.type == type }
+                val key = previous?.key ?: java.util.UUID.randomUUID().toString()
+                if (previous == null) {
+                    require(uploads.size < 64 && uploads.values.sumOf { it.size } + size <= resourceLimit)
+                    uploads[key] = Transfer(File(directory, key), type, size, sha)
+                }
+                json("id" to key, "written" to uploads.getValue(key).file.length(), "size" to size, "stream" to true)
+            }
+            "finish" -> {
+                val item = uploads.getValue(id)
+                require(category(item.type) in scopes && item.file.length() == item.size)
+                if (fileSha256(item.file) != item.sha) {
+                    item.file.delete()
+                    error("资源校验失败")
+                }
+                val job = currentCoroutineContext()
+                if (item.preview == null) item.preview = item.file.inputStream().use { input ->
+                    library.preview(input, item.type, { job.ensureActive() }) { image ->
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(image.path, bounds)
+                        bounds.outWidth > 0 && bounds.outHeight > 0
+                    }
+                }
+                json("ok" to true)
+            }
+            "commit" -> {
+                val batch = uploads.filterValues { category(it.type) in scopes && it.preview != null }
+                val stages = batch.values.map { checkNotNull(it.preview).stage }
+                validateDependencies(localResources(root, setOf("characters", "collections")).map { it.folder } + stages, stages)
+                var added = 0
+                for ((key, item) in batch) {
+                    val preview = checkNotNull(item.preview)
+                    val manifest = JSONObject(File(preview.stage, "manifest.json").readText(Charsets.UTF_8))
+                    currentCoroutineContext().ensureActive()
+                    if (library.removed(item.type, manifest.getString("packageId"), manifest.getString("version"))) library.discard(preview)
+                    else { library.install(preview); added++ }
+                    item.file.delete()
+                    uploads.remove(key)
+                }
+                json("added" to added)
+            }
+            else -> error("无效的资源操作")
+        }
+    }
+
+    suspend fun stream(id: String, method: String, headers: Map<String, String>, input: java.io.InputStream,
+        output: java.io.OutputStream): JSONObject? = mutex.withLock {
+        if (method == "GET") {
+            val item = downloads.getValue(id)
+            val offset = headers["range"]?.removePrefix("bytes=")?.removeSuffix("-")?.toLong() ?: 0L
+            require(offset in 0 until item.size)
+            val response = if (offset > 0) "206 Partial Content\r\nContent-Range: bytes $offset-" + (item.size - 1) + "/" + item.size else "200 OK"
+            val head = "HTTP/1.1 $response\r\nContent-Type: application/octet-stream\r\nContent-Length: " + (item.size - offset) +
+                "\r\nConnection: close\r\nAccept-Ranges: bytes\r\nETag: \"" + item.sha + "\"\r\n\r\n"
+            output.write(head.toByteArray())
+            item.file.inputStream().use { file ->
+                file.channel.position(offset)
+                file.copyTo(output, 256 * 1024)
+            }
+            output.flush()
+            return@withLock null
+        }
+        val item = uploads.getValue(id)
+        val offset = headers.getValue("x-upload-offset").toLong()
+        require(method == "PUT" && headers["content-type"] == "application/octet-stream" && item.preview == null)
+        require(offset == item.file.length() && headers.getValue("content-length").toLong() == item.size - offset)
+        FileOutputStream(item.file, true).buffered(256 * 1024).use { file ->
+            val buffer = ByteArray(128 * 1024)
+            var remaining = item.size - offset
+            while (remaining > 0) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                check(count > 0)
+                file.write(buffer, 0, count)
+                remaining -= count
+            }
+        }
+        json("written" to item.file.length(), "complete" to true)
     }
 }

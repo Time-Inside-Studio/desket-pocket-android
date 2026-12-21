@@ -515,6 +515,35 @@ test('message sync merges offline turns without re-playing them or switching ses
   await expect(reopened('sync.read', { scope: { ...scope, characterId: 'wrong.role' } })).rejects.toThrow();
 });
 
+test('foreground peers serialize chat turns, merge complete pairs and reject stale snapshots', async () => {
+  const call = boot();
+  await call('runtime.start', { pack, instanceId: 'peer', assetRevision: 'peer' });
+  const { characterId, packageVersion: version } = pack.manifest;
+  const scope = { kind: 'messages', characterId, version };
+  const post = async (route, body, owner = 'one') => (await call('sync.peer', { route, owner, body: { scope, ...body } })).view.peerResponse;
+  const { id, revision } = (await post('messages', { op: 'index' })).sessions[0];
+  const turn = { op: 'reserve', id, revision, turnId: 'first-round-0001' };
+  await post('messages', turn);
+  await expect(post('messages', turn, 'two')).rejects.toThrow();
+  await expect(call('chat.send', { text: 'test' })).rejects.toThrow();
+  const rows = ['user', 'assistant'].map((role, i) => ({ id: 'turn' + i, role, text: role, time: Date.now() }));
+  const result = await post('messages', { ...turn, op: 'append', rows });
+  expect(result.added).toBe(2);
+  expect((await post('messages', { id, revision: result.revision, op: 'read', known: [] })).rows).toEqual(rows);
+  const care = { ...scope, kind: 'care' };
+  const before = await post('read', { scope: care });
+  const action = { scope: care, actionId: 'rest-action-0001', action: 'rest', revision: before.revision };
+  const settled = await post('care', action);
+  expect(settled.value.actionId).toBe(action.actionId);
+  expect(await post('care', action)).toEqual(settled);
+  expect(await post('care', { ...action, actionId: 'rest-action-0002' })).toEqual(settled);
+  const preferences = { ...scope, kind: 'preferences' };
+  const saved = await post('read', { scope: preferences });
+  const apply = { scope: preferences, revision: saved.revision, value: { ...saved.value, address: '同步' } };
+  await post('apply', apply);
+  await expect(post('apply', apply)).rejects.toThrow();
+});
+
 test('sync exchanges full personal data only for the selected role and retains conversations', async () => {
   const call = boot();
   const params = { pack, instanceId: 'peer', assetRevision: 'peer' };

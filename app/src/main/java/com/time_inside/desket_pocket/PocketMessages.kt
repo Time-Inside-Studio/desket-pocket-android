@@ -8,6 +8,18 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun messageBaselineKey(scope: JSONObject, id: String): String =
+    "messages.v2." + JSONArray(listOf(scope.getString("characterId"), scope.getString("version"), id))
+
+internal fun messageReceipt(previous: JSONObject?, data: JSONObject, remote: String): String {
+    val known = previous?.optJSONArray("ids")?.strings()?.toMutableSet() ?: mutableSetOf()
+    val ids = data.rows("rows").map { it.getString("id") }
+    known.addAll(ids.takeLast(2))
+    val shared = ids.filter { it in known }
+    val local = if (ids.size == shared.size) data.getString("revision") else ""
+    return json("local" to local, "remote" to remote, "ids" to JSONArray(shared)).toString()
+}
+
 internal suspend fun syncMessages(
     peer: PocketPeer,
     scope: JSONObject,
@@ -19,10 +31,9 @@ internal suspend fun syncMessages(
     fun index(data: JSONObject) = data.rows("sessions").associate { it.getString("id") to it.getString("revision") }
     val phone = index(read(scope))
     val desktop = index(peer.request("messages", json("scope" to scope, "op" to "index")))
-    val prefix = "messages." + scope.getString("characterId") + "."
     suspend fun reconcile(id: String) {
         currentCoroutineContext().ensureActive()
-        val key = prefix + id
+        val key = messageBaselineKey(scope, id)
         val previous = load(key)?.let(::JSONObject)
         var remote = desktop[id].orEmpty()
         if (previous != null) {
@@ -59,7 +70,6 @@ internal suspend fun syncMessages(
             offset = next
         } while (true)
         val ordered = page.getJSONArray("ids").strings()
-        if (ordered.isEmpty() && localIds.isEmpty()) return
         val retained = (localIds.filter { it !in ordered } + ordered).takeLast(500)
         var revision = expected
         if (retained != localIds) {

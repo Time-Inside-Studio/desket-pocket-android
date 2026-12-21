@@ -12,10 +12,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun syncDelay(method: String): Long? = when (method) {
-    "package.install" -> 0L
+    "package.install", "role.action", "chat.send" -> 0L
     "memory.add", "memory.update", "memory.delete", "memory.extract", "memory.remember", "session.update",
-    "event.save", "event.delete", "wardrobe.confirm", "role.action",
-    "model.save", "character.preferences", "book.save", "book.delete", "book.settings", "chat.send" -> 3000L
+    "event.save", "event.delete", "wardrobe.confirm",
+    "model.save", "character.preferences", "book.save", "book.delete", "book.settings" -> 3000L
     else -> null
 }
 
@@ -134,7 +134,7 @@ internal class PocketSyncSchedule(
             try {
                 sync.awaitChange()
                 watchFailures = 0
-                schedule(1500L)
+                schedule(150L)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 if (!urgent && quietMinutes == 0) schedule(retryDelay(++watchFailures), immediate = false)

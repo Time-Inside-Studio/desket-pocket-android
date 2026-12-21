@@ -541,6 +541,7 @@
   }
 
   function chat(text, signal, textOnly) {
+    if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
     const request = core.admitDialogue(text, { name: manifest.name });
     if (request.error) return { ...view(), notice: request.error };
     if (companion.proactiveConfig.enabled) care.noteUser(careContext);
@@ -837,7 +838,10 @@
       return { value: portable(kind, source) };
     }
     const value = portable(kind, incoming);
-    if (kind === 'care') Object.assign(state, value, { lastUpdated: clock.wall });
+    if (kind === 'care') {
+      Object.assign(state, core.portableProfile.carePatch(value, clock.wall, state.settings));
+      roles.advance(state, clock.wall, true);
+    }
     else if (kind === 'wardrobe') {
       if (tryingOn) throw Error('请先完成试穿');
       const next = roles.validateSettings({ ...state.settings, ...value }, roles.defaultSettings());
@@ -852,7 +856,106 @@
     return update();
   }
 
+  // Both native listeners authenticate the caller and pass only the explicitly shared categories.
+  const revisions = new Map();
+  const reservations = new Map();
+  function activeReservation(id) {
+    const current = reservations.get(id);
+    if (current?.until > clock.wall) return current;
+    reservations.delete(id);
+  }
+
+  function servePeer({ route, owner, body }) {
+    const { scope: target, op, id, turnId } = body;
+    if (!owner || !target || target.characterId !== manifest.characterId || target.version !== manifest.packageVersion) {
+      throw Error('请在两台设备打开同版本角色');
+    }
+    if (route === 'messages' && target.kind === 'messages') {
+      if (op === 'care') return { peerResponse: { handled: false } };
+      if (op === 'index') return { peerResponse: messageSync('sync.read', {}).value };
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) throw Error('会话标识无效');
+      const held = activeReservation(id);
+      const owns = held && held.owner === owner && held.turnId === turnId;
+      if (op === 'release') {
+        if (owns) reservations.delete(id);
+        return { peerResponse: { released: !!owns } };
+      }
+      const sessionTarget = { sessionId: id };
+      const current = messageSync('sync.read', sessionTarget).value;
+      const { rows, revision, info } = current;
+      if (revision !== body.revision) throw Error('对话刚刚更新，请先同步');
+      if (op === 'read') {
+        const { offset = 0, known } = body;
+        if (!Array.isArray(known) || known.length > 500 || !Number.isInteger(offset) || offset < 0 || offset > rows.length) throw Error('分页无效');
+        const skip = new Set(known);
+        const page = [];
+        let next = offset, size = 0;
+        for (; next < rows.length; next++) {
+          const row = rows[next];
+          if (skip.has(row.id)) continue;
+          size += bytes(JSON.stringify(row));
+          if (size > 1024 * 1024) break;
+          page.push(row);
+        }
+        return { peerResponse: { revision, info, ids: rows.map(row => row.id), rows: page, next: next < rows.length ? next : null } };
+      }
+      if (held && !owns) throw Error('另一台设备正在回复，请稍后发送');
+      if (op === 'reserve') {
+        if (typeof turnId !== 'string' || !/^[a-zA-Z0-9_-]{16,64}$/.test(turnId)) throw Error('轮次标识无效');
+        for (const key of reservations.keys()) if (activeReservation(key)?.owner === owner && key !== id) throw Error('请先完成当前回复');
+        const until = clock.wall + 180000;
+        reservations.set(id, { owner, turnId, until });
+        return { peerResponse: { turnId, until } };
+      }
+      if (op !== 'append' || (turnId != null && !owns) || !Array.isArray(body.rows) || !body.rows.length ||
+          body.rows.length > 20 || body.rows.length % 2 || body.rows.some((row, i) => row.role !== (i % 2 ? 'assistant' : 'user'))) throw Error('请重新同步完整问答');
+      const ids = body.rows.map(row => row.id);
+      if (new Set(ids).size !== ids.length) throw Error('消息标识重复');
+      const known = new Map(rows.map(row => [row.id, row]));
+      for (const row of body.rows) {
+        const existing = known.get(row.id);
+        if (existing && (row.role !== existing.role || row.text !== existing.text || row.time !== existing.time)) throw Error('同一消息内容不同');
+      }
+      for (let i = 0; i < ids.length; i += 2) if (known.has(ids[i]) !== known.has(ids[i + 1])) throw Error('问答部分重叠');
+      const added = body.rows.filter(row => !known.has(row.id));
+      let result = {};
+      if (added.length) {
+        const ordered = [...known.keys(), ...added.map(row => row.id)].slice(-transcriptLimit);
+        result = messageSync('sync.apply', sessionTarget, { info: info ?? body.info, rows: added, ids: ordered, expected: revision });
+      }
+      if (owns) reservations.delete(id);
+      return { ...result, peerResponse: { revision: messageRevision(sessions.get(id)), added: added.length } };
+    }
+    if (route === 'care' && target.kind === 'care') {
+      if (!actions.has(body.action) || typeof body.actionId !== 'string' || !/^[a-zA-Z0-9_-]{16,64}$/.test(body.actionId)) throw Error('养成动作无效');
+      const previous = servePeer({ route: 'read', body: { scope: target }, owner });
+      if (previous.peerResponse.revision !== body.revision || state.careAnchor?.actionId === body.actionId) return previous;
+      const before = state.careAnchor;
+      const result = roles.interact(state, body.action);
+      if (state.careAnchor === before) return previous;
+      state.careAnchor.actionId = body.actionId;
+      return { ...update(result), ...servePeer({ route: 'read', body: { scope: target }, owner }) };
+    }
+    if (!['read', 'revision', 'apply'].includes(route) || target.kind === 'messages') throw Error('同步操作无效');
+    const value = manage('sync.read', { scope: target }).value;
+    const snapshot = JSON.stringify(value);
+    let previous = revisions.get(target.kind);
+    if (!previous || previous.snapshot !== snapshot) {
+      previous = { revision: scope.platform.newId(), snapshot };
+      revisions.set(target.kind, previous);
+    }
+    const { revision } = previous;
+    if (route === 'apply') {
+      if (revision !== body.revision) throw Error('本机资料已变化，请重新同步');
+      const result = manage('sync.apply', { scope: target, value: body.value });
+      return { ...result, peerResponse: { state: 'applied' } };
+    }
+    if (body.knownRevision === revision) return { peerResponse: { revision, unchanged: true } };
+    return { peerResponse: route === 'read' ? { value, revision } : { revision } };
+  }
+
   function manage(method, params, signal) {
+    if (method === 'sync.peer') return servePeer(params);
     if (method === 'sync.read' || method === 'sync.apply') {
       const target = params.scope;
       if (target?.characterId !== manifest.characterId || target.version !== manifest.packageVersion) throw Error('请先启动同步目标角色及对应版本');
@@ -1075,6 +1178,13 @@
         case 'overlay.edge': return overlayEdge(params.pose);
         case 'role.action':
           if (!actions.has(params.action)) throw Error('pocket-invalid-action');
+          if (params.settled) {
+            const patch = core.portableProfile.carePatch(params.settled, clock.wall, state.settings);
+            const result = params.settled.actionId === params.actionId ? roles.interact(state, params.action) : null;
+            Object.assign(state, patch);
+            roles.advance(state, clock.wall, true);
+            return update(result);
+          }
           return update(roles.interact(state, params.action));
         case 'role.touch': {
           const requested = renderPose(state.settings, false);

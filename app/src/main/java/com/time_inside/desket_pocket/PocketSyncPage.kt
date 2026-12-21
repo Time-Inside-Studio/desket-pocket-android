@@ -6,7 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -61,24 +64,40 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     val dirty = scopes != model.syncScopes || automatic != model.syncAutomatic
     var confirmForget by remember { mutableStateOf(false) }
 
-    DisposableEffect(model, paired) {
-        model.discoverPeers(!paired)
+    var adding by remember(model.selectedPeer) { mutableStateOf(false) }
+    DisposableEffect(model, paired, adding, model.receiver.active) {
+        model.discoverPeers(!model.receiver.active && (!paired || adding))
         onDispose { model.discoverPeers(false) }
     }
 
     PageBody {
+        ReceivePocket(model.receiver, ready && !dirty)
+        if (model.receiver.active) return@PageBody
+        if (paired && !review) Section("信任设备", "切换后按所选设备的共享范围同步当前档案。") {
+            for (peer in model.trustedPeers) key(peer.id) {
+                FilterChip(
+                    selected = peer.id == model.selectedPeer,
+                    onClick = { model.command("sync.select", json("id" to peer.id)) },
+                    enabled = ready && !dirty,
+                    label = { Text("${peer.address} · ${peer.id.take(6)}") },
+                )
+            }
+            OutlinedButton(onClick = { adding = !adding }, enabled = ready && !dirty) {
+                Text(if (adding) "取消添加" else "添加设备")
+            }
+        }
         AnimatedContent(
             targetState = when {
                 review -> 0
-                paired -> 1
+                paired && !adding -> 1
                 else -> 2
             },
             transitionSpec = { PocketMotion.fadeThrough() },
             label = "sync-header-state",
         ) { state ->
             when (state) {
-                0 -> Section("确认同步范围", "已连接电脑。请核对下方选项，点击「完成配对」后生效。") {}
-                1 -> Section("已配对电脑", if (model.syncRunning) "正在同步…" else model.syncLast.ifEmpty { "等待第一次同步" }) {
+                0 -> Section("确认同步范围", "已连接设备。请核对下方选项，点击「完成配对」后生效。") {}
+                1 -> Section("当前设备 · ${model.syncPeer}", if (model.syncRunning) "正在同步…" else model.syncLast.ifEmpty { "等待第一次同步" }) {
                     Button(onClick = { model.command("sync.now") }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
                         Text("立即同步")
                     }
@@ -89,7 +108,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
 
         if (model.syncMessage.isNotEmpty()) Text(model.syncMessage, style = MaterialTheme.typography.bodyMedium)
         if (model.syncPreview.isNotEmpty()) {
-            Section("使用电脑上的内容？", "确认后会替换手机上的这份内容。") {
+            Section("使用对方设备上的内容？", "确认后会替换手机上的这份内容。") {
                 Text(model.syncPreview)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { model.command("sync.apply") }, enabled = enabled) { Text("确认替换") }
@@ -97,7 +116,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 }
             }
         } else if (model.syncPending) {
-            Section("等待电脑确认", "请在电脑的「设备同步」中确认，再回来查看结果。") {
+            Section("等待对方确认", "请在对方的「设备同步」中确认，再回来查看结果。") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { model.command("sync.status") }, enabled = enabled) { Text("查看结果") }
                     OutlinedButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("撤回") }
@@ -116,7 +135,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 checked = automatic, enabled = ready) {
                 automatic = it
             }
-            Text("只同步手机和电脑都选中的内容。角色资料跟随手机当前陪伴的角色。", style = MaterialTheme.typography.bodySmall)
+            Text("双方选中相同的类别后，同步当前角色的资料。", style = MaterialTheme.typography.bodySmall)
             for ((kind, label) in syncScopeLabels) {
                 val detail = when (kind) {
                     "memories", "events", "summaries" -> "按当前角色整组同步，双方修改时选择保留的版本。摘要需对应会话已同步。"
@@ -145,7 +164,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             }
         }
         if (paired) {
-            Button(onClick = { confirmForget = true }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+            Button(onClick = { confirmForget = true }, enabled = ready, modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {
                 Text("解除配对")
             }
@@ -159,7 +178,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             exit = PocketMotion.shrinkConceal(),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (paired) {
+                if (paired && !adding) {
                     ConnectionSettings(model, ready)
                     if ("credentials" in model.syncScopes) ShareKey(model, ready)
                     if (model.syncConflicts.isEmpty() && model.syncPreview.isEmpty() && !model.syncPending) {
@@ -178,7 +197,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                     }
                 } else {
                     var invite by remember { mutableStateOf("") }
-                    Section("其他配对方式", "跨网络时，在两台设备上打开 Tailscale 后直接扫码即可自动连接，也可以粘贴电脑提供的完整邀请。") {
+                    Section("其他配对方式", "跨网络时，在两台设备上打开 Tailscale 后直接扫码即可自动连接，也可以粘贴对方提供的完整邀请。") {
                         EditorField("配对邀请", invite, { invite = it }, 256, secret = true)
                         Button(onClick = { if (model.command("sync.pair", json("invite" to invite.trim()))) invite = "" },
                             enabled = enabled && invite.isNotBlank()) { Text("使用邀请配对") }
@@ -190,10 +209,53 @@ internal fun PocketSyncPage(model: PocketViewModel) {
     if (confirmForget) AlertDialog(
         onDismissRequest = { confirmForget = false },
         title = { Text("解除配对？") },
-        text = { Text("手机将停止同步并清除配对信息。请同时在电脑上解除配对，以后可以重新扫码连接。") },
+        text = { Text("本机会移除所选设备的配对信息，并保留角色和聊天记录。") },
         confirmButton = { TextButton(onClick = { model.command("sync.forget"); confirmForget = false }, enabled = enabled) { Text("解除配对", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } },
     )
+}
+
+@Composable
+private fun ReceivePocket(receiver: PocketListener, ready: Boolean) {
+    var expanded by remember { mutableStateOf(receiver.active) }
+    var allowed by remember { mutableStateOf(setOf("messages", "care")) }
+    Section("接收其他设备", "在前台与对方双向同步当前角色。") {
+        if (receiver.status.isNotBlank()) Text(receiver.status)
+        if (receiver.active) {
+            if (receiver.preview.isNotBlank()) {
+                Text(receiver.preview)
+                Row {
+                    Button(onClick = { receiver.decide(true) }) { Text("确认替换") }
+                    TextButton(onClick = { receiver.decide(false) }) { Text("保留本机") }
+                }
+            }
+            val invite = receiver.invitation
+            if (invite.isNotBlank()) {
+                val code = remember(invite) {
+                    val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(invite, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512)
+                    val pixels = IntArray(512 * 512) { if (matrix[it % 512, it / 512]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+                    android.graphics.Bitmap.createBitmap(pixels, 512, 512, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+                }
+                Image(code, "配对二维码", Modifier.size(228.dp))
+                androidx.compose.foundation.text.selection.SelectionContainer { Text(invite) }
+            }
+            OutlinedButton(onClick = { receiver.stop() }) { Text("停止接收") }
+        } else {
+            OutlinedButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "选择接收范围") }
+            if (expanded) {
+                for ((kind, label) in syncScopeLabels.filterKeys { it != "credentials" }) {
+                    FilterChip(selected = kind in allowed, label = { Text(label) }, onClick = {
+                        allowed = if (kind in allowed) allowed - kind else allowed + kind
+                    })
+                }
+                for (id in receiver.devices) Row {
+                    OutlinedButton(onClick = { receiver.start(id, allowed) }, enabled = ready && allowed.isNotEmpty()) { Text("接收 $id") }
+                    TextButton(onClick = { receiver.forget(id) }) { Text("解除配对") }
+                }
+                Button(onClick = { receiver.start(null, allowed) }, enabled = ready && allowed.isNotEmpty()) { Text("邀请新设备") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -209,7 +271,7 @@ private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
             permissionDenied = true
         }
     }
-    Section("连接电脑", "让两台设备连上同一个 Wi-Fi。在电脑的「设备同步」中开启同步，再扫描 Desket Bound Code 或兼容二维码。") {
+    Section("连接其他设备", "两台设备连接同一 Wi-Fi 后，在电脑上开启同步，或在另一台 Pocket 上选择「接收其他设备 → 邀请新设备」，然后扫码。") {
         Button(onClick = {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 permissionDenied = false
@@ -217,7 +279,7 @@ private fun PairComputer(model: PocketViewModel, enabled: Boolean) {
             } else {
                 cameraPermission.launch(Manifest.permission.CAMERA)
             }
-        }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("扫码连接电脑") }
+        }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("扫码连接设备") }
         if (permissionDenied) {
             Text(
                 "需要相机权限才能扫码，请授予权限或在高级设置中粘贴完整邀请。",
@@ -267,7 +329,7 @@ private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
         else -> "局域网"
     }
     Section("连接方式", "上次连接：$link。配对后会自动交换局域网、Tailscale 和 IPv6 地址并择优连接，换网络后也可手动验证新地址。") {
-        EditorField("电脑地址", address, { address = it }, 96, placeholder = "192.168.1.2:39761")
+        EditorField("设备地址", address, { address = it }, 96, placeholder = "192.168.1.2:39761")
         OutlinedButton(onClick = { model.command("sync.endpoint", json("address" to address.trim())) },
             enabled = ready && address.isNotBlank()) { Text("验证并保存地址") }
     }
@@ -281,13 +343,13 @@ private fun ChooseCopy(model: PocketViewModel, kind: String, ready: Boolean) {
     if (kind != "model") Text(model.currentCharacter?.let { "当前角色：${it.name} · ${it.version}" } ?: "请先在手机上启动角色")
     if (kind == "worldbook") Text("确认后会替换整本个人世界书。", style = MaterialTheme.typography.bodySmall)
     fun execute(method: String) = model.command(method, json("address" to model.syncPeer, "kind" to kind))
-    Button(onClick = { execute("sync.pull") }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("先看看电脑上的内容") }
+    Button(onClick = { execute("sync.pull") }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("先看看对方设备上的内容") }
     OutlinedButton(onClick = { confirm = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("保留手机上的内容") }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("使用手机上的$label？") },
-        text = { Text("电脑确认后，将用手机上的内容替换电脑上的$label。请先在电脑上保存并停止角色。") },
-        confirmButton = { TextButton(onClick = { execute("sync.push"); confirm = false }, enabled = enabled) { Text("发送到电脑") } },
+        text = { Text("对方确认后，将用本机内容替换对方设备上的$label。") },
+        confirmButton = { TextButton(onClick = { execute("sync.push"); confirm = false }, enabled = enabled) { Text("发送到对方设备") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
     )
 }

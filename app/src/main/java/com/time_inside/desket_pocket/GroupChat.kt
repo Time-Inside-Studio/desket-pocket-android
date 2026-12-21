@@ -75,6 +75,31 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
         }
     }
 
+    suspend fun receive(body: JSONObject): JSONObject {
+        load()
+        val local = records.filter { it.optString("status") != "active" && it.rows("lines").isNotEmpty() }.associateBy { it.getString("id") }
+        return when (body.getString("op")) {
+            "index" -> json("ids" to JSONArray(local.keys.toList()))
+            "read" -> {
+                val record = JSONObject(local.getValue(body.getString("id")).toString())
+                record.remove("candidate")
+                record.remove("confirmed")
+                json("record" to record)
+            }
+            "append" -> {
+                val record = body.getJSONObject("record")
+                record.remove("candidate")
+                record.remove("confirmed")
+                validateGroup(record)
+                val id = record.getString("id")
+                val added = id !in hidden && id !in local
+                if (added) save(record)
+                json("added" to added)
+            }
+            else -> error("无效的共同记录操作")
+        }
+    }
+
     suspend fun sync(peer: PocketPeer) {
         load()
         val local = records.filter { it.optString("status") != "active" && it.rows("lines").isNotEmpty() }.associateBy { it.getString("id") }
