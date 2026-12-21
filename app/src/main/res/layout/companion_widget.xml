@@ -1,17 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
-    android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:gravity="center_vertical"
-    android:padding="16dp" android:background="@drawable/widget_surface">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="horizontal" android:gravity="center_vertical">
-        <ImageView android:layout_width="32dp" android:layout_height="32dp"
-            android:src="@drawable/desket_icon" android:contentDescription="@string/app_name" />
-        <TextView android:id="@+id/widget_name" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:layout_marginStart="10dp"
+    android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:background="@drawable/widget_surface" android:clipToOutline="true">
+    <ImageView android:id="@+id/widget_avatar" android:layout_width="128dp" android:layout_height="match_parent"
+        android:scaleType="centerCrop" android:visibility="gone"
+        android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/widget_avatar_cutout" android:layout_width="128dp" android:layout_height="wrap_content"
+        android:layout_gravity="bottom" android:adjustViewBounds="true" android:scaleType="fitStart"
+        android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/widget_avatar_fallback" android:layout_width="64dp" android:layout_height="64dp"
+        android:layout_marginStart="14dp" android:scaleType="fitCenter" android:src="@drawable/widget_heart"
+        android:visibility="gone" android:importantForAccessibility="no" />
+    <LinearLayout android:id="@+id/widget_body" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="wrap_content" android:orientation="vertical"
+        android:paddingStart="12dp" android:paddingEnd="14dp" android:paddingVertical="8dp">
+        <TextView android:id="@+id/widget_name" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:fallbackLineSpacing="false" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:text="@string/widget_brand"
             android:textColor="@color/widget_content" android:textSize="16sp" android:textStyle="bold" />
+        <TextView android:id="@+id/widget_empty" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" android:textColor="@color/widget_content" android:textSize="12sp"
+            android:text="@string/widget_empty" />
+        <LinearLayout android:id="@+id/widget_meters" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:orientation="vertical" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView style="@style/WidgetCaption" android:text="@string/widget_hunger" />
+                <ProgressBar android:id="@+id/widget_hunger" style="@android:style/Widget.ProgressBar.Horizontal"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="6dp"
+                    android:layout_marginHorizontal="5dp" android:importantForAccessibility="no"
+                    android:progressTint="#EF9127" android:progressBackgroundTint="@color/widget_content"
+                    android:progressBackgroundTintMode="src_atop" />
+                <TextView android:id="@+id/widget_hunger_value" style="@style/WidgetCaption"
+                    android:minWidth="22dp" android:gravity="end" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView style="@style/WidgetCaption" android:text="@string/widget_energy" />
+                <ProgressBar android:id="@+id/widget_energy" style="@android:style/Widget.ProgressBar.Horizontal"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="6dp"
+                    android:layout_marginHorizontal="5dp" android:importantForAccessibility="no"
+                    android:progressTint="#24AF74" android:progressBackgroundTint="@color/widget_content"
+                    android:progressBackgroundTintMode="src_atop" />
+                <TextView android:id="@+id/widget_energy_value" style="@style/WidgetCaption"
+                    android:minWidth="22dp" android:gravity="end" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView style="@style/WidgetCaption" android:text="@string/widget_clean" />
+                <ProgressBar android:id="@+id/widget_clean" style="@android:style/Widget.ProgressBar.Horizontal"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="6dp"
+                    android:layout_marginHorizontal="5dp" android:importantForAccessibility="no"
+                    android:progressTint="#4596E7" android:progressBackgroundTint="@color/widget_content"
+                    android:progressBackgroundTintMode="src_atop" />
+                <TextView android:id="@+id/widget_clean_value" style="@style/WidgetCaption"
+                    android:minWidth="22dp" android:gravity="end" />
+            </LinearLayout>
+            <TextView android:id="@+id/widget_updated" style="@style/WidgetCaption" android:layout_marginTop="2dp"
+                android:alpha="0.76" android:ellipsize="end" />
+        </LinearLayout>
     </LinearLayout>
-    <TextView android:id="@+id/widget_status" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="4dp" android:textColor="@color/widget_content" android:textSize="13sp" />
+    <ImageView android:id="@+id/widget_avatar_end" android:layout_width="128dp" android:layout_height="wrap_content"
+        android:layout_gravity="bottom" android:adjustViewBounds="true" android:scaleType="fitEnd"
+        android:visibility="gone" android:importantForAccessibility="no" />
 </LinearLayout>

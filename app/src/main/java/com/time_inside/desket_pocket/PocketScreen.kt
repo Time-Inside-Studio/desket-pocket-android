@@ -1004,7 +1004,7 @@ internal fun LiveCharacter(model: PocketViewModel, modifier: Modifier, interacti
 internal fun MeterSwitch(model: PocketViewModel) {
     SwitchRow(
         title = "显示状态条",
-        subtitle = "在陪伴页、悬浮菜单与桌面小组件显示饱腹、精力与洁净",
+        subtitle = "在首页、陪伴页与悬浮菜单显示饱腹、精力与洁净",
         checked = model.showMeters,
         icon = PocketIcons.Tune,
         onCheckedChange = model::displayMeters,

@@ -178,11 +178,18 @@ internal class PocketSync(private val context: Context) {
         }
     }
 
-    suspend fun reconcile(entry: CharacterEntry?, manual: Boolean, read: suspend (JSONObject) -> JSONObject,
-                          apply: suspend (JSONObject, JSONObject, String) -> Unit, refresh: suspend () -> Unit) {
+    suspend fun reconcile(
+        entry: CharacterEntry?,
+        manual: Boolean,
+        read: suspend (JSONObject) -> JSONObject,
+        apply: suspend (JSONObject, JSONObject, String) -> Unit,
+        refresh: suspend () -> Unit,
+        onProgress: (subtitle: String, detail: String, percent: Int?, indeterminate: Boolean) -> Unit = { _, _, _, _ -> },
+    ) {
         if (needsReview || address.isEmpty() || pending || preview != null || !manual && !automatic) return
         message = ""
         monitor = null
+        if (manual) onProgress("正在连接电脑", "", null, true)
         val (peer, remote) = connect()
         remote.optString("cursor").takeIf { it.isNotBlank() }?.let { monitor = peer to it }
         val enabled = scopes.intersect(remote.getJSONArray("scopes").strings().toSet())
@@ -196,12 +203,28 @@ internal class PocketSync(private val context: Context) {
             catch (failure: java.io.IOException) { throw failure }
             catch (failure: Exception) { notes.add("$label：" + (failure.message?.takeIf { it.firstOrNull()?.code in 0x4e00..0x9fff }?.take(80) ?: "等待重试")) }
         }
-        if (entry != null && "messages" in enabled) attempt("对话记录") {
-            val scope = json("kind" to "messages", "characterId" to entry.id, "version" to entry.version)
-            syncMessages(peer, scope, read, apply, store::baseline) { key, value -> store.remember(key, value) }
+        val activeSteps = buildList {
+            if (entry != null && "messages" in enabled) add("messages")
+            for (kind in labels.keys) if (kind in enabled && (kind == "model" || entry != null)) add(kind)
+            if (enabled.any { it in setOf("characters", "collections") }) add("resources")
+            if ("groups" in enabled) add("groups")
+        }
+        val totalSteps = activeSteps.size.coerceAtLeast(1)
+        var doneSteps = 0
+        fun reportStep(label: String) {
+            if (manual) onProgress("正在同步", label, ((doneSteps * 100) / totalSteps).coerceIn(5, 95), false)
+        }
+        if (entry != null && "messages" in enabled) {
+            reportStep("对话记录")
+            attempt("对话记录") {
+                val scope = json("kind" to "messages", "characterId" to entry.id, "version" to entry.version)
+                syncMessages(peer, scope, read, apply, store::baseline) { key, value -> store.remember(key, value) }
+            }
+            doneSteps++
         }
         for ((kind, label) in labels) {
             if (kind !in enabled || kind != "model" && entry == null) continue
+            reportStep(label)
             attempt(label) {
                 val scope = json("kind" to kind)
                 if (kind != "model") scope.put("characterId", entry!!.id).put("version", entry.version)
@@ -235,16 +258,27 @@ internal class PocketSync(private val context: Context) {
                     }
                 }
             }
+            doneSteps++
         }
 
         val resources = enabled.intersect(setOf("characters", "collections"))
-        if (resources.isNotEmpty()) attempt("资源包") {
-            try {
-                val count = syncResources(context, peer, resources, store, manual)
-                if (count > 0) { refresh(); notes.add("新增 $count 个资源包") }
-            } catch (failure: Exception) { currentCoroutineContext().ensureActive(); refresh(); throw failure }
+        if (resources.isNotEmpty()) {
+            reportStep("检查资源包")
+            attempt("资源包") {
+                try {
+                    val count = syncResources(context, peer, resources, store, manual) { detail, pct ->
+                        onProgress("资源包同步", detail, pct, false)
+                    }
+                    if (count > 0) { refresh(); notes.add("新增 $count 个资源包") }
+                } catch (failure: Exception) { currentCoroutineContext().ensureActive(); refresh(); throw failure }
+            }
+            doneSteps++
         }
-        if ("groups" in enabled) attempt("多人文字记录") { groups.sync(peer) }
+        if ("groups" in enabled) {
+            reportStep("多人文字记录")
+            attempt("多人文字记录") { groups.sync(peer) }
+            doneSteps++
+        }
         report(notes.joinToString("\n").ifBlank {
             when {
                 enabled.none { it != "credentials" } -> "请在两台设备上选中相同的同步内容"

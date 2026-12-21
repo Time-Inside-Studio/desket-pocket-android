@@ -111,7 +111,14 @@ private suspend fun archiveResource(resource: LocalResource, target: File) {
     check(target.length() in 1..resourceLimit)
 }
 
-internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: Set<String>, store: PeerStore, manual: Boolean): Int = withContext(Dispatchers.IO) {
+internal suspend fun syncResources(
+    context: Context,
+    peer: PocketPeer,
+    enabled: Set<String>,
+    store: PeerStore,
+    manual: Boolean,
+    onProgress: (label: String, percent: Int) -> Unit = { _, _ -> },
+): Int = withContext(Dispatchers.IO) {
     require(enabled.isNotEmpty() && enabled.all { it in setOf("characters", "collections") })
     val root = File(context.filesDir, "character-library").apply { mkdirs() }
     fun request(body: JSONObject) = peer.request("resources", body.put("categories", JSONArray(enabled.toList())))
@@ -154,11 +161,13 @@ internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: 
             try {
                 file.outputStream().buffered().use { output ->
                     var position = 0L
+                    onProgress("下载资源包 · $packageId", 0)
                     while (position < size) {
                         currentCoroutineContext().ensureActive()
                         val data = Base64.getDecoder().decode(request(json("op" to "read", "id" to transferId, "offset" to position)).getString("data"))
                         check(data.size.toLong() == minOf(resourceChunk.toLong(), size - position))
                         output.write(data); position += data.size
+                        onProgress("下载资源包 · $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
                     }
                 }
             } finally { request(json("op" to "release", "id" to transferId)) }
@@ -180,16 +189,19 @@ internal suspend fun syncResources(context: Context, peer: PocketPeer, enabled: 
             if (resourceKey(resource.type, resource.id, resource.version) in remoteKeys) continue
             val file = File(temporary, "upload-${UUID.randomUUID()}.petpkg")
             archiveResource(resource, file)
-            val transfer = request(json("op" to "begin", "type" to resource.type, "size" to file.length()))
+            val totalSize = file.length().coerceAtLeast(1L)
+            val transfer = request(json("op" to "begin", "type" to resource.type, "size" to totalSize))
             val id = transfer.getString("id")
             file.inputStream().buffered().use { input ->
                 val buffer = ByteArray(resourceChunk); var position = 0L
+                onProgress("上传资源包 · ${resource.id}", 0)
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val count = input.read(buffer); if (count < 0) break
                     val data = Base64.getEncoder().encodeToString(buffer.copyOf(count))
                     val response = request(json("op" to "write", "id" to id, "offset" to position, "data" to data))
                     position += count; check(response.getLong("written") == position)
+                    onProgress("上传资源包 · ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
                 }
             }
             request(json("op" to "finish", "id" to id)); file.delete()

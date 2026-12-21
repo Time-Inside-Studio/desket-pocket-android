@@ -6,16 +6,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.widget.RemoteViews
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -102,41 +98,6 @@ class ImportantEventReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) PocketNotices.restored(context)
         else intent.data?.pathSegments?.takeIf { it.size == 2 }?.let { PocketNotices.deliver(context, it[0], it[1]) }
-    }
-}
-
-class CompanionWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) { render(context, manager, ids) }
-
-    companion object {
-        internal fun clear(context: Context) {
-            context.getSharedPreferences("pocket-widget", Context.MODE_PRIVATE).edit().clear().apply()
-            val manager = AppWidgetManager.getInstance(context)
-            render(context, manager, manager.getAppWidgetIds(ComponentName(context, CompanionWidget::class.java)))
-        }
-
-        internal fun update(context: Context, state: PocketState, showMeters: Boolean) {
-            val prefs = context.getSharedPreferences("pocket-widget", Context.MODE_PRIVATE)
-            val status = when {
-                state.sleeping -> "休息中"
-                showMeters -> "饱腹 ${state.hunger} · 精力 ${state.energy} · 洁净 ${state.cleanliness}"
-                else -> "正在陪伴"
-            }
-            if (prefs.getString("name", null) == state.name && prefs.getString("status", null) == status) return
-            prefs.edit().putString("name", state.name).putString("status", status).apply()
-            val manager = AppWidgetManager.getInstance(context)
-            render(context, manager, manager.getAppWidgetIds(ComponentName(context, CompanionWidget::class.java)))
-        }
-
-        private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
-            if (ids.isEmpty()) return
-            val prefs = context.getSharedPreferences("pocket-widget", Context.MODE_PRIVATE)
-            val views = RemoteViews(context.packageName, R.layout.companion_widget)
-            views.setTextViewText(R.id.widget_name, prefs.getString("name", "Desket Pocket"))
-            views.setTextViewText(R.id.widget_status, prefs.getString("status", "打开我的空间"))
-            views.setOnClickPendingIntent(R.id.widget_root, openPocket(context))
-            manager.updateAppWidget(ids, views)
-        }
     }
 }
 

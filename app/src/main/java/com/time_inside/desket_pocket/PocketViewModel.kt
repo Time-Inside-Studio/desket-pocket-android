@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -22,6 +23,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
@@ -335,8 +337,32 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private var discoveryRequested = false
     private var syncing: Job? = null
     private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }) { backgroundSync() }
-    val groupChat = GroupChat(viewModelScope, sync.groups, connection::view, connection::requestAssist,
-        ::queued, ::overlayError) { syncSchedule.schedule(3000L) }
+    val groupChat = GroupChat(
+        viewModelScope, sync.groups, connection::view, connection::requestAssist,
+        ::queued, ::overlayError, { syncSchedule.schedule(3000L) },
+    ) { progress ->
+        if (progress.dismissed) {
+            liveUpdates.dismiss(LiveActivityKind.GROUP)
+        } else {
+            val speakerEntry = libraryEntries.find {
+                it.id == progress.speakerId && it.version == progress.speakerVersion
+            } ?: libraryEntries.find { it.id == progress.speakerId }
+            val subtitle = if (progress.completed) "一起聊天已完成" else "${progress.speakerName} 发言中 (${progress.turn}/${progress.total})"
+            liveUpdates.update(
+                LiveProgressPayload(
+                    kind = LiveActivityKind.GROUP,
+                    title = progress.topic.ifBlank { "一起聊天" },
+                    subtitle = subtitle,
+                    detail = progress.lastLine,
+                    step = progress.turn,
+                    totalSteps = progress.total,
+                    completed = progress.completed,
+                    accentColor = conversationPalette?.accent?.toArgb(),
+                    avatarKey = speakerEntry?.key ?: currentCharacter?.key,
+                ),
+            )
+        }
+    }
     val needsWorkerSync get() = !active && sync.automaticReady && !syncRunning
     val needsWorkerCare get() = !active && !checkingCare
 
@@ -367,16 +393,53 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         syncSchedule.pause()
         return viewModelScope.launch {
             syncRunning = true
+            var syncLiveShown = false
             try {
                 queued("sync.ready")
                 CompanionStats.syncAttempts++
-                sync.reconcile(currentCharacter, manual,
+                sync.reconcile(
+                    currentCharacter,
+                    manual,
                     read = { queued("sync.snapshot", json("scope" to it)) },
                     apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
-                    refresh = { queued("sync.library") })
+                    refresh = { queued("sync.library") },
+                    onProgress = { subtitle, detail, percent, indeterminate ->
+                        syncLiveShown = true
+                        liveUpdates.update(
+                            LiveProgressPayload(
+                                kind = LiveActivityKind.SYNC,
+                                title = "设备同步",
+                                subtitle = subtitle,
+                                detail = detail,
+                                percent = percent,
+                                indeterminate = indeterminate,
+                                accentColor = conversationPalette?.accent?.toArgb(),
+                                avatarKey = currentCharacter?.key,
+                            ),
+                            throttleMs = if (percent != null && percent in 1..99) 700L else 0L,
+                        )
+                    },
+                )
+                if (syncLiveShown) {
+                    val summary = sync.message.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: "同步完成"
+                    liveUpdates.update(
+                        LiveProgressPayload(
+                            kind = LiveActivityKind.SYNC,
+                            title = "设备同步",
+                            subtitle = summary,
+                            percent = 100,
+                            completed = true,
+                            accentColor = conversationPalette?.accent?.toArgb(),
+                            avatarKey = currentCharacter?.key,
+                        ),
+                    )
+                }
                 syncSchedule.completed(true)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
+            } catch (cancelled: CancellationException) {
+                if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
+                throw cancelled
+            } catch (_: Exception) {
+                if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
                 CompanionStats.syncFailures++
                 sync.report(if (sync.automatic) "暂时联系不上电脑，稍后会自动重试" else "暂时联系不上电脑，请检查电脑是否开启同步")
                 syncSchedule.completed(false)
@@ -393,6 +456,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private var refresh: Job? = null
     var careStage = false
     var careOverlayBusy = false
+    var openCompanion by mutableStateOf(false)
+    var openGroups by mutableStateOf(false)
+    var openSync by mutableStateOf(false)
+    val companionTimer = (application as PocketApplication).companionTimer
+    val liveUpdates = (application as PocketApplication).liveUpdates
+    private var chatLiveTarget: CharacterEntry? = null
+    private var chatLivePosted = false
+    private var chatLiveTimer: Job? = null
+    var widgetSharing by mutableStateOf(appearance.getBoolean("widgetSharing", false))
+        private set
     var openCare by mutableStateOf<String?>(null)
     var careNotifications by mutableStateOf(appearance.getBoolean("careNotifications", false))
         private set
@@ -603,6 +676,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     init {
+        if (!widgetSharing) CompanionWidget.clear(application)
         power.start { next, clockChanged ->
             val previous = device
             device = next
@@ -683,6 +757,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         pendingChat = null
                         pendingReply = ""
                     }
+                    if (command.method == "runtime.start" && isActive && currentCharacter == null) {
+                        companionTimer.end()
+                        updateWidget()
+                    }
                     opening = null
                     if (command.interactive) busy = false
                 }
@@ -695,7 +773,19 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun displayMeters(show: Boolean) {
         showMeters = show
         appearance.edit().putBoolean("showMeters", show).apply()
-        state?.let { CompanionWidget.update(getApplication(), it, show) }
+    }
+
+    fun shareWidget(enabled: Boolean) {
+        widgetSharing = enabled
+        appearance.edit { putBoolean("widgetSharing", enabled) }
+        updateWidget()
+    }
+
+    private fun updateWidget() {
+        val entry = currentCharacter
+        val snapshot = state
+        if (widgetSharing && entry != null && snapshot != null) CompanionWidget.update(getApplication(), entry, snapshot)
+        else CompanionWidget.clear(getApplication())
     }
 
     fun overlayError(message: String) { error = message }
@@ -716,7 +806,25 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun activity(visible: Boolean) {
         if (foreground == visible) return
         foreground = visible
-        if (visible) refreshAvatars(libraryEntries)
+        if (visible) {
+            refreshAvatars(libraryEntries)
+            if (chatLiveTarget == null) liveUpdates.dismiss(LiveActivityKind.CHAT)
+        } else {
+            chatLiveTarget?.let { target ->
+                chatLivePosted = true
+                liveUpdates.update(
+                    LiveProgressPayload(
+                        kind = LiveActivityKind.CHAT,
+                        title = target.name,
+                        subtitle = if (pendingReply.isBlank()) "正在思考回复…" else "正在回复…",
+                        detail = pendingReply,
+                        indeterminate = true,
+                        accentColor = conversationPalette?.accent?.toArgb(),
+                        avatarKey = target.key,
+                    ),
+                )
+            }
+        }
         syncActivity()
     }
 
@@ -874,7 +982,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         textureBudgets = emptyMap()
         overlayVisibleBounds = OverlayVisibleBounds()
         player.activity(false, SystemClock.elapsedRealtime())
-        CompanionWidget.clear(getApplication())
+        companionTimer.end()
+        updateWidget()
     }
 
     private suspend fun readSync(scope: JSONObject): JSONObject = if (scope.getString("kind") == "model") portableModel(modelSettings)
@@ -1038,7 +1147,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 }
                 val key = withContext(Dispatchers.IO) { library.selected() }
                 if (libraryEntries.any { it.key == key }) changeCharacter(checkNotNull(key))
-                else CompanionWidget.clear(getApplication())
             }
             "character.chat" -> {
                 releaseChat()
@@ -1148,11 +1256,88 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     before?.details?.getJSONObject("session")?.takeIf { !it.isNull("automaticTitle") }
                 else null
                 if (direct) command.params.put("textOnly", true)
-                val result = bridge?.call(command.method, command.params) { pendingReply = it } ?: return
-                if (direct) acceptChat(result) else applyResult(bridge, result)
+                val activeBridge = bridge ?: return
+                val isChatSend = command.method == "chat.send"
+                val liveTarget = if (isChatSend) (if (direct) conversation else currentCharacter) else null
+                if (liveTarget != null) {
+                    chatLiveTarget = liveTarget
+                    chatLivePosted = false
+                    chatLiveTimer?.cancel()
+                    chatLiveTimer = viewModelScope.launch {
+                        if (foreground) delay(1200L)
+                        if (chatLiveTarget?.key == liveTarget.key && !chatLivePosted) {
+                            chatLivePosted = true
+                            liveUpdates.update(
+                                LiveProgressPayload(
+                                    kind = LiveActivityKind.CHAT,
+                                    title = liveTarget.name,
+                                    subtitle = if (pendingReply.isBlank()) "正在思考回复…" else "正在回复…",
+                                    detail = pendingReply,
+                                    indeterminate = true,
+                                    accentColor = conversationPalette?.accent?.toArgb(),
+                                    avatarKey = liveTarget.key,
+                                ),
+                            )
+                        }
+                    }
+                }
+                val result = try {
+                    activeBridge.call(command.method, command.params) { partial ->
+                        pendingReply = partial
+                        if (liveTarget != null && (chatLivePosted || !foreground)) {
+                            chatLivePosted = true
+                            liveUpdates.update(
+                                LiveProgressPayload(
+                                    kind = LiveActivityKind.CHAT,
+                                    title = liveTarget.name,
+                                    subtitle = "正在回复…",
+                                    detail = partial,
+                                    indeterminate = true,
+                                    accentColor = conversationPalette?.accent?.toArgb(),
+                                    avatarKey = liveTarget.key,
+                                ),
+                                throttleMs = 900L,
+                            )
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    if (liveTarget != null) {
+                        chatLiveTimer?.cancel()
+                        chatLiveTimer = null
+                        chatLiveTarget = null
+                        if (chatLivePosted) liveUpdates.dismiss(LiveActivityKind.CHAT)
+                        chatLivePosted = false
+                    }
+                    throw failure
+                }
+                if (direct) acceptChat(result) else applyResult(activeBridge, result)
                 val after = if (direct) chatState else state
                 if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
-                if (command.method == "chat.send" && after?.messages?.lastOrNull()?.id != previousMessage) {
+                val replied = isChatSend && after?.messages?.lastOrNull()?.id != previousMessage
+                if (liveTarget != null) {
+                    chatLiveTimer?.cancel()
+                    chatLiveTimer = null
+                    val shouldNotifyDone = chatLivePosted || !foreground
+                    chatLiveTarget = null
+                    chatLivePosted = false
+                    if (replied && shouldNotifyDone) {
+                        val replyText = after?.messages?.lastOrNull()?.text.orEmpty()
+                        liveUpdates.update(
+                            LiveProgressPayload(
+                                kind = LiveActivityKind.CHAT,
+                                title = liveTarget.name,
+                                subtitle = "已回复",
+                                detail = replyText,
+                                completed = true,
+                                accentColor = conversationPalette?.accent?.toArgb(),
+                                avatarKey = liveTarget.key,
+                            ),
+                        )
+                    } else if (shouldNotifyDone) {
+                        liveUpdates.dismiss(LiveActivityKind.CHAT)
+                    }
+                }
+                if (replied) {
                     pendingChat = null
                     if (firstTurn != null) regenerateTitle(firstTurn.getString("id"), automatic = true)
                     if (active && after?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
@@ -1225,6 +1410,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             throw failure
         }
         previous?.close()
+        companionTimer.restore(key)
         publishSystemState(checkNotNull(state))
     }
 
@@ -1388,7 +1574,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         scheduleCare()
         val context = getApplication<Application>()
         val id = value.details.optJSONObject("character")?.optString("id").orEmpty()
-        CompanionWidget.update(context, value, showMeters)
+        if (widgetSharing) updateWidget()
         PocketNotices.update(context, id, value.details.rows("reminders"))
     }
 

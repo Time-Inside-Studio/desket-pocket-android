@@ -294,14 +294,27 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     val topLevel = page in topLevelPages
     val stage = page == Page.Companion && pocket != null
     LaunchedEffect(stage) { model.careStage = stage }
-    LaunchedEffect(model.openCare, enabled) {
-        val character = model.openCare ?: return@LaunchedEffect
-        if (!enabled) return@LaunchedEffect
-        if (character == model.currentCharacter?.id) {
-            root(Page.Companion)
-            drawer = ChatSize.Half
+    LaunchedEffect(model.openCare, model.openCompanion, model.openGroups, model.openSync, enabled) {
+        if (!enabled || (!model.openCompanion && !model.openGroups && !model.openSync && model.openCare == null)) return@LaunchedEffect
+        when {
+            model.openGroups -> {
+                root(Page.Groups)
+                if (!model.groupChat.generating) model.liveUpdates.dismiss(LiveActivityKind.GROUP)
+            }
+            model.openSync -> {
+                root(Page.Sync)
+                if (!model.syncRunning) model.liveUpdates.dismiss(LiveActivityKind.SYNC)
+            }
+            model.openCompanion && pocket == null -> root(Page.Home)
+            model.openCompanion || model.openCare == model.currentCharacter?.id -> {
+                root(Page.Companion)
+                drawer = ChatSize.Half
+            }
         }
         model.openCare = null
+        model.openCompanion = false
+        model.openGroups = false
+        model.openSync = false
     }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val modelSaved = model.modelSettings
@@ -671,6 +684,12 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                     onValueChange = { model.setChatOpacity(it.toInt()) })
                             }
                         }
+                        SectionLabel("桌面小组件")
+                        GroupedSurface {
+                            SwitchRow("共享陪伴状态", "长按桌面添加「陪伴状态」，显示角色名、头像、饱腹、精力、洁净和更新时间。",
+                                model.widgetSharing, icon = Icons.Default.Home, onCheckedChange = model::shareWidget)
+                        }
+                        CompanionTimerControls(model)
                         SectionLabel("外观")
                         GroupedSurface {
                             ImmersiveBackgroundSettingsCard(
@@ -840,6 +859,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.CompanionMenu -> if (pocket != null) {
                         PageBody(scroll = menuScroll) {
                             CompanionControls(model, pocket, ::leave)
+                            CompanionTimerControls(model)
                             CollectionScenePicker(model)
                             SectionLabel("互动与装扮")
                             GroupedSurface {

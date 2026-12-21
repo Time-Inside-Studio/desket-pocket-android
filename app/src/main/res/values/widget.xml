@@ -1,0 +1,18 @@
+<resources>
+    <string name="widget_name">陪伴状态</string>
+    <string name="widget_description">查看角色最近一次更新的状态，轻点回到对话。</string>
+    <string name="widget_brand">Desket</string>
+    <string name="widget_empty">在设置中开启共享并启动角色</string>
+    <string name="widget_hunger">饱腹</string>
+    <string name="widget_energy">精力</string>
+    <string name="widget_clean">洁净</string>
+    <style name="WidgetCaption">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/widget_content</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:fallbackLineSpacing">false</item>
+        <item name="android:maxLines">1</item>
+    </style>
+</resources>

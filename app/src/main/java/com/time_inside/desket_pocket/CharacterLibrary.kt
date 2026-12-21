@@ -128,9 +128,11 @@ internal class CharacterPackages(private val root: File) {
         decodeBitmap(File(manifest.parentFile, path), 500_000L)
     }.getOrNull()
 
-    fun avatar(key: String): ImageBitmap? = runCatching {
+    fun avatar(key: String): ImageBitmap? = avatarBitmap(key, 512)?.asImageBitmap()
+
+    fun avatarBitmap(key: String, maxDimension: Int): Bitmap? = runCatching {
         val file = avatarFile(key) ?: return@runCatching null
-        decodeRawBitmap(file, 262_144L, 512)?.asImageBitmap()
+        decodeRawBitmap(file, maxDimension.toLong() * maxDimension, maxDimension)
     }.getOrNull()
 
     fun avatarFile(key: String): File? = runCatching {

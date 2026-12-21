@@ -97,12 +97,25 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
     }
 }
 
+internal data class GroupChatProgress(
+    val topic: String,
+    val speakerName: String,
+    val speakerId: String,
+    val speakerVersion: String,
+    val turn: Int,
+    val total: Int,
+    val lastLine: String = "",
+    val completed: Boolean = false,
+    val dismissed: Boolean = false,
+)
+
 internal class GroupChat(
     private val scope: CoroutineScope, private val history: GroupHistory,
     private val settings: () -> JSONObject,
     private val complete: suspend (JSONObject, String, String, String) -> JSONObject,
     private val command: suspend (String, JSONObject) -> JSONObject, private val report: (String) -> Unit,
     private val changed: () -> Unit,
+    private val onProgress: (GroupChatProgress) -> Unit = {},
 ) {
     val sessions get() = history.records
     var current by mutableStateOf("")
@@ -154,6 +167,8 @@ internal class GroupChat(
         val chat = json("id" to uuid(), "topic" to topic.trim(), "started" to System.currentTimeMillis(),
             "participants" to JSONArray(speakers), "lines" to lines, "status" to "active")
         var outcome = "interrupted"
+        var lastSpeaker = speakers.first()
+        var lastLine = ""
         try {
             withContext(NonCancellable) {
                 history.save(chat)
@@ -162,8 +177,19 @@ internal class GroupChat(
             repeat(8) { turn ->
                 currentCoroutineContext().ensureActive()
                 val speaker = speakers[turn % speakers.size]
+                lastSpeaker = speaker
+                onProgress(GroupChatProgress(
+                    topic = topic.trim(),
+                    speakerName = speaker.getString("name"),
+                    speakerId = speaker.getString("characterId"),
+                    speakerVersion = speaker.getString("version"),
+                    turn = turn + 1,
+                    total = 8,
+                    lastLine = lastLine,
+                ))
                 val text = generate(chat, speaker).take(240)
                 currentCoroutineContext().ensureActive()
+                lastLine = text
                 lines.put(json("id" to uuid(), "kind" to "assistant", "name" to speaker.getString("name"),
                     "speaker" to speaker.getString("characterId"), "text" to text, "time" to System.currentTimeMillis()))
                 if (waiting.isNotBlank()) {
@@ -172,6 +198,15 @@ internal class GroupChat(
                     waiting = ""
                 }
                 history.save(chat, true)
+                onProgress(GroupChatProgress(
+                    topic = topic.trim(),
+                    speakerName = speaker.getString("name"),
+                    speakerId = speaker.getString("characterId"),
+                    speakerVersion = speaker.getString("version"),
+                    turn = turn + 1,
+                    total = 8,
+                    lastLine = text,
+                ))
             }
             outcome = "completed"
         } finally {
@@ -182,6 +217,28 @@ internal class GroupChat(
                 } else {
                     history.save(chat, true)
                     changed()
+                }
+                if (outcome == "completed") {
+                    onProgress(GroupChatProgress(
+                        topic = topic.trim(),
+                        speakerName = lastSpeaker.getString("name"),
+                        speakerId = lastSpeaker.getString("characterId"),
+                        speakerVersion = lastSpeaker.getString("version"),
+                        turn = 8,
+                        total = 8,
+                        lastLine = lastLine,
+                        completed = true,
+                    ))
+                } else {
+                    onProgress(GroupChatProgress(
+                        topic = topic.trim(),
+                        speakerName = lastSpeaker.getString("name"),
+                        speakerId = lastSpeaker.getString("characterId"),
+                        speakerVersion = lastSpeaker.getString("version"),
+                        turn = 0,
+                        total = 8,
+                        dismissed = true,
+                    ))
                 }
             }
         }

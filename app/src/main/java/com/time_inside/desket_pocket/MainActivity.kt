@@ -12,6 +12,8 @@ import androidx.lifecycle.ViewModelStoreOwner
 
 class PocketApplication : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
+    internal val companionTimer by lazy { CompanionTimer(this) }
+    internal val liveUpdates by lazy { CompanionLiveUpdates(this) }
     private val clients = mutableSetOf<Any>()
 
     internal fun acquire(client: Any): PocketViewModel {
@@ -31,14 +33,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pocket = (application as PocketApplication).acquire(this)
-        if (savedInstanceState == null) pocket.openCare = intent.getStringExtra("careCharacter")
+        if (savedInstanceState == null) handleIntent(intent)
         enableEdgeToEdge()
         setContent { PocketScreen(pocket) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent) {
         pocket.openCare = intent.getStringExtra("careCharacter")
+        pocket.openCompanion = intent.action == OPEN_COMPANION
+        pocket.openGroups = intent.action == OPEN_GROUPS
+        pocket.openSync = intent.action == OPEN_SYNC
+    }
+
+    override fun onResume() {
+        super.onResume()
+        pocket.currentCharacter?.let { pocket.companionTimer.restore(it.key) }
     }
 
     override fun onStart() {
