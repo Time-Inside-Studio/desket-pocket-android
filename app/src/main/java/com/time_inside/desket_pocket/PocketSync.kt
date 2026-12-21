@@ -7,6 +7,9 @@ import androidx.compose.runtime.setValue
 import java.net.URI
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -69,6 +72,139 @@ private fun canonical(value: Any): String = when (value) {
 
 internal fun syncHash(value: JSONObject) = canonical(value).toByteArray().sha256()
 
+private fun fields(value: JSONObject) = buildMap<String, Any> {
+    for (key in value.keys()) {
+        if (key == "rows" || key == "entries") {
+            val rows = value.getJSONArray(key)
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                val id = row.getString("id")
+                require(id.isNotEmpty() && put(":" + id, row) == null)
+            }
+        } else put(key, value.get(key))
+    }
+}
+
+private fun fieldHash(value: Any) = canonical(value).toByteArray().sha256()
+internal fun fieldHashes(value: JSONObject) = JSONObject(fields(value).mapValues { fieldHash(it.value) })
+
+private fun itemTime(value: Any?): Long {
+    val obj = value as? JSONObject ?: return 0L
+    for (key in listOf("updatedAt", "updated_at", "at", "time", "createdAt", "created_at")) {
+        val raw = obj.opt(key) ?: continue
+        if (raw is Number && raw.toLong() > 0L) return raw.toLong()
+        if (raw is String && raw.isNotBlank()) {
+            val parsed = runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+    }
+    return 0L
+}
+
+private fun pickWinner(left: Any, right: Any, leftTime: Long = 0L, rightTime: Long = 0L): Any {
+    val lt = itemTime(left).takeIf { it > 0L } ?: leftTime
+    val rt = itemTime(right).takeIf { it > 0L } ?: rightTime
+    if (lt != rt) return if (lt > rt) left else right
+    return if (fieldHash(left) >= fieldHash(right)) left else right
+}
+
+internal fun mergeSnapshot(
+    kind: String,
+    local: JSONObject,
+    remote: JSONObject,
+    previous: JSONObject?,
+    initial: Boolean,
+    localTime: Long = 0L,
+    remoteTime: Long = 0L,
+): JSONObject? {
+    if (kind == "care") {
+        val nowCap = System.currentTimeMillis() + 300_000
+        val a = local.optLong("at").takeIf { it in 1..nowCap } ?: 0L
+        val b = remote.optLong("at").takeIf { it in 1..nowCap } ?: 0L
+        if (a != b) return if (a > b) local else remote
+        return if (syncHash(local) >= syncHash(remote)) local else remote
+    }
+    if (kind == "model") {
+        fun blank(v: JSONObject) = v.optString("baseUrl").isEmpty() && v.optString("model").isEmpty() &&
+            v.optString("memoryModel").isEmpty() && !v.optBoolean("enabled")
+        if (blank(local)) return remote
+        if (blank(remote)) return local
+        val lBase = local.optString("baseUrl").trimEnd('/')
+        val rBase = remote.optString("baseUrl").trimEnd('/')
+        if (lBase != rBase) {
+            val baseHash = previous?.optString("baseUrl").orEmpty()
+            if (baseHash.isNotEmpty() && fieldHash(local.optString("baseUrl")) == baseHash) return remote
+            if (baseHash.isNotEmpty() && fieldHash(remote.optString("baseUrl")) == baseHash) return local
+            return pickWinner(local, remote, localTime, remoteTime) as JSONObject
+        }
+        val result = JSONObject().put("baseUrl", local.optString("baseUrl").ifEmpty { remote.optString("baseUrl") })
+        for (key in listOf("model", "memoryModel", "enabled")) {
+            val a = local.opt(key)
+            val b = remote.opt(key)
+            val ah = a?.let(::fieldHash)
+            val bh = b?.let(::fieldHash)
+            val base = previous?.opt(key)
+            val next = when {
+                ah == bh -> a
+                previous != null && ah == base -> b
+                previous != null && bh == base -> a
+                initial && (a == "" || a == false) -> b
+                initial && (b == "" || b == false) -> a
+                a != null && b != null -> pickWinner(a, b, localTime, remoteTime)
+                else -> a ?: b
+            }
+            if (next != null) result.put(key, next)
+        }
+        if (result.optBoolean("enabled") && (result.optString("baseUrl").isBlank() || result.optString("model").isBlank())) {
+            result.put("enabled", false)
+        }
+        return result
+    }
+    if (kind !in setOf("preferences", "wardrobe", "events", "memories", "summaries", "worldbook")) return null
+    val left = fields(local)
+    val right = fields(remote)
+    val result = JSONObject()
+    val rows = mutableListOf<JSONObject>()
+    for (key in left.keys + right.keys) {
+        val a = left[key]
+        val b = right[key]
+        val ah = a?.let(::fieldHash)
+        val bh = b?.let(::fieldHash)
+        val base = previous?.opt(key)
+        val next = when {
+            ah == bh -> a
+            previous != null && ah == base -> b
+            previous != null && bh == base -> a
+            key.startsWith(":") -> when {
+                a == null || b == null -> a ?: b
+                else -> pickWinner(a, b, localTime, remoteTime)
+            }
+            initial && kind == "preferences" && a == "" -> b
+            initial && kind == "preferences" && b == "" -> a
+            a == null || b == null -> a ?: b
+            else -> pickWinner(a, b, localTime, remoteTime)
+        } ?: continue
+        if (key.startsWith(":")) rows.add(next as JSONObject) else result.put(key, next)
+    }
+    val limit = if (kind == "events") 200 else 1000
+    val trimmed = if (rows.size > limit) rows.sortedByDescending { itemTime(it) }.take(limit) else rows
+    if (local.has("rows")) result.put("rows", JSONArray(trimmed.sortedBy { it.getString("id") }))
+    if (local.has("entries")) {
+        val order = buildMap<String, Int> {
+            var idx = 0
+            for (src in listOf(local, remote)) {
+                val arr = src.optJSONArray("entries") ?: continue
+                for (i in 0 until arr.length()) {
+                    val id = arr.getJSONObject(i).optString("id")
+                    if (id.isNotEmpty() && !containsKey(id)) put(id, idx++)
+                }
+            }
+        }
+        result.put("entries", JSONArray(trimmed.sortedBy { order[it.optString("id")] ?: 0 }))
+    }
+    return result
+}
+
 internal enum class SyncDirection { SAME, PULL, PUSH, CONFLICT }
 
 internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, baseline: String?): SyncDirection {
@@ -79,6 +215,11 @@ internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, 
         "model" -> value.getString("baseUrl").isEmpty() && value.getString("model").isEmpty() && value.getString("memoryModel").isEmpty() && !value.getBoolean("enabled")
         else -> false
     }
+    if (kind == "model") {
+        fun normalized(v: JSONObject) = JSONObject(v.toString()).put("baseUrl", v.getString("baseUrl").trimEnd('/'))
+        if (syncHash(normalized(local)) == syncHash(normalized(remote))) return SyncDirection.SAME
+    }
+    if (kind == "care" && !local.has("at") && !remote.has("at")) return SyncDirection.SAME
     val here = syncHash(local)
     val there = syncHash(remote)
     return when {
@@ -91,14 +232,174 @@ internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, 
     }
 }
 
-internal class PocketSync(private val context: Context) {
-    val groups = GroupHistory(context)
-    private val store = PeerStore(context)
+internal val scopeSections = linkedMapOf(
+    "角色与集合" to listOf("characters", "collections"),
+    "相处与养成" to listOf("preferences", "wardrobe", "care", "events"),
+    "聊天与记忆" to listOf("messages", "groups", "summaries", "memories", "worldbook"),
+    "模型与服务" to listOf("model", "credentials"),
+)
+internal val allSyncScopes = scopeSections.values.flatten().toSet()
+internal fun sharedSyncScopes(previous: List<Set<String>>) = previous.fold(allSyncScopes) { a, b -> a.intersect(b) }
+
+internal class PocketSync(private val context: Context, private val store: PeerStore = PeerStore(context),
+                          val groups: GroupHistory = GroupHistory(context)) {
+    private val group = PocketGroup(context)
+    val groupId get() = group.id
+    val hasUnlinkedPeers get() = group.hasUnlinkedPeers(store)
+    suspend fun connectMesh(onError: ((Exception) -> Unit)? = null): Boolean {
+        if (!automatic || needsReview || group.id.isEmpty()) return false
+        val added = withContext(Dispatchers.IO) { group.connect(store, activeTailnet(context), onError) }
+        if (added) {
+            val live = store.devices()
+            if (live.isNotEmpty() && live.none { it.id == store.selection }) store.activate(live.first().id)
+            if (store.selection != selected || address.isEmpty()) reloadDevice() else devices = live
+        }
+        return added
+    }
+    private val members = mutableMapOf<String, PocketSync>()
+    private var lastFailedAt = 0L
+    fun detail(id: String): String {
+        val member = if (id == selected) this else members[id] ?: return ""
+        return when {
+            member.wsConnected -> "实时在线"
+            member.monitor != null -> "已连接"
+            else -> ""
+        }
+    }
+    fun memberOnline(id: String): Boolean {
+        val member = if (id == selected) this else members[id] ?: return false
+        return member.wsConnected || member.monitor != null
+    }
+    fun memberRealtime(id: String): Boolean {
+        val member = if (id == selected) this else members[id] ?: return false
+        return member.wsConnected
+    }
+    fun memberPlatform(id: String): String {
+        val member = if (id == selected) this else members[id] ?: return ""
+        return member.remotePlatform
+    }
+    val onlineCount get() = devices.count { memberOnline(it.id) }
+    val realtimeCount get() = devices.count { memberRealtime(it.id) }
+    var wsConnected by mutableStateOf(false)
+        private set
+    private var remotePlatform by mutableStateOf("")
+    private var supportsWs = false
+    private var liveSocket: PocketPeer.RealtimeSocket? = null
+    private var watchJob: kotlinx.coroutines.Job? = null
+    private var watchedAddress = ""
+    fun stopWatching() {
+        for (member in listOf(this) + members.values) {
+            member.watchJob?.cancel()
+            member.watchJob = null
+            member.liveSocket?.close()
+            member.liveSocket = null
+            member.wsConnected = false
+            member.watchedAddress = ""
+        }
+    }
+    fun ensureWatching(
+        scope: kotlinx.coroutines.CoroutineScope,
+        onRemoteChange: () -> Unit,
+        onDisconnect: () -> Unit,
+    ) {
+        for (member in listOf(this) + members.values) {
+            val pair = member.monitor ?: continue
+            val (peer, cursor) = pair
+            if (member.supportsWs) {
+                // Keep an already healthy live WebSocket open across syncs instead of tearing it down.
+                if (member.wsConnected && member.liveSocket != null && member.watchJob?.isActive == true && member.watchedAddress == peer.address) {
+                    continue
+                }
+                member.watchJob?.cancel()
+                member.liveSocket?.close()
+                member.liveSocket = null
+                member.wsConnected = false
+                member.watchedAddress = peer.address
+                member.watchJob = scope.launch {
+                    try {
+                        peer.watchSocket(
+                            onOpen = { sock ->
+                                scope.launch {
+                                    member.liveSocket = sock
+                                    member.wsConnected = true
+                                }
+                            },
+                            onEvent = { event ->
+                                if (event.optString("type") == "change") {
+                                    scope.launch {
+                                        member.changeHint = event
+                                        onRemoteChange()
+                                    }
+                                }
+                            },
+                            onClose = {
+                                scope.launch {
+                                    member.liveSocket = null
+                                    member.wsConnected = false
+                                }
+                            },
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Handled below after cleanup
+                    } finally {
+                        member.liveSocket = null
+                        member.wsConnected = false
+                        member.watchedAddress = ""
+                    }
+                    if (currentCoroutineContext()[kotlinx.coroutines.Job]?.isCancelled != true) {
+                        member.monitor = null
+                        onDisconnect()
+                    }
+                }
+            } else {
+                if (member.watchJob?.isActive == true) continue
+                member.watchJob = scope.launch {
+                    try {
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val start = System.nanoTime()
+                            val cur = member.monitor?.second ?: cursor
+                            val event = peer.changes(cur)
+                            currentCoroutineContext().ensureActive()
+                            val next = event.optString("cursor")
+                            if (next.isNotEmpty() && next != cur) {
+                                member.changeHint = event
+                                member.monitor = peer to next
+                                onRemoteChange()
+                            } else if (System.nanoTime() - start < 2_000_000_000L) {
+                                delay(5_000L)
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        member.monitor = null
+                        onDisconnect()
+                    }
+                }
+            }
+        }
+    }
+    fun notifyLiveChange(scope: kotlinx.coroutines.CoroutineScope, kind: String? = null) {
+        val body = if (kind != null) json("type" to "change", "kind" to kind) else json("type" to "change")
+        val sockets = (listOf(this) + members.values).mapNotNull { it.liveSocket }
+        if (sockets.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            for (sock in sockets) {
+                runCatching { sock.sendJson(body) }
+            }
+        }
+    }
     var devices by mutableStateOf(store.devices())
         private set
     var selected by mutableStateOf(store.selection)
         private set
     private fun reloadDevice() {
+        stopWatching()
+        members.clear()
+        supportsWs = false
         monitor = null
         changeHint = null
         turnPeer = null
@@ -116,8 +417,6 @@ internal class PocketSync(private val context: Context) {
         needsReview = store.needsReview
     }
     private val discovery = PocketDiscovery(context)
-    var discovered by mutableStateOf(JSONArray())
-        private set
     var scopes by mutableStateOf(store.scopes)
         private set
     var automatic by mutableStateOf(store.automatic)
@@ -137,8 +436,7 @@ internal class PocketSync(private val context: Context) {
     }
     var needsReview by mutableStateOf(store.needsReview)
         private set
-    var receiving = false
-    val automaticReady get() = !receiving && !needsReview && automatic && address.isNotEmpty() && !pending && preview == null
+    val automaticReady get() = scopes.isNotEmpty() && !needsReview && automatic && address.isNotEmpty() && !pending && preview == null
     private var monitor: Pair<PocketPeer, String>? = null
     private var changeHint: JSONObject? = null
     private var carePeer: PocketPeer? = null
@@ -205,7 +503,7 @@ internal class PocketSync(private val context: Context) {
         catch (failure: Exception) { throw CommandRejected(failure.message ?: "请先同步会话") }
     }
 
-    val supportsChanges get() = monitor != null
+    val supportsChanges get() = monitor != null || members.values.any { it.monitor != null }
     suspend fun desktopHandlesCare(entry: CharacterEntry): Boolean {
         if (!automaticReady || "messages" !in scopes) return false
         val savedPeer = monitor?.first
@@ -218,8 +516,53 @@ internal class PocketSync(private val context: Context) {
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { false }
     }
-    suspend fun awaitChange() {
+    suspend fun awaitChange() = coroutineScope {
+        val active = (listOf(this@PocketSync) + members.values).filter { it.monitor != null }
+        if (active.isEmpty()) return@coroutineScope
+        val changed = CompletableDeferred<Unit>()
+        var remaining = active.size
+        val watchers = active.map { member -> launch {
+            try {
+                member.watchMember()
+                changed.complete(Unit)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                member.monitor = null
+                if (--remaining == 0) changed.completeExceptionally(failure)
+            }
+        } }
+        try { changed.await() } finally { watchers.forEach { it.cancel() } }
+    }
+    private suspend fun watchMember() {
         val (peer, cursor) = monitor ?: return
+        if (supportsWs) {
+            val trigger = CompletableDeferred<Unit>()
+            try {
+                peer.watchSocket(
+                    onOpen = { sock ->
+                        liveSocket = sock
+                        wsConnected = true
+                    },
+                    onEvent = { event ->
+                        if (event.optString("type") == "change") {
+                            changeHint = event
+                            trigger.complete(Unit)
+                            liveSocket?.close()
+                        }
+                    },
+                    onClose = {
+                        liveSocket = null
+                        wsConnected = false
+                        if (!trigger.isCompleted) trigger.completeExceptionally(java.io.IOException("实时连接已断开"))
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!trigger.isCompleted) throw failure
+            }
+            if (trigger.isCompleted) return
+        }
         while (true) {
             currentCoroutineContext().ensureActive()
             val start = System.nanoTime()
@@ -230,19 +573,9 @@ internal class PocketSync(private val context: Context) {
                 return
             }
             if (System.nanoTime() - start < 2_000_000_000L) delay(5_000L)
+            if (group.id.isNotEmpty()) return
         }
     }
-    private var watching = false
-    private var searching = false
-
-    fun watch(enabled: Boolean) {
-        watching = enabled
-        if (enabled) runCatching { discovery.start() } else if (!searching) discovery.stop()
-        discovered = discovery.devices()
-    }
-
-    fun refreshDiscovery() { discovered = discovery.devices() }
-
     fun report(text: String) {
         last = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date()) + " · " + text
         store.report(last)
@@ -250,7 +583,9 @@ internal class PocketSync(private val context: Context) {
 
     private suspend fun handshake(peer: PocketPeer, tailnet: TailnetRoute?): JSONObject {
         val local = withContext(Dispatchers.IO) { localAddresses(tailnet) }
-        val result = withContext(Dispatchers.IO) { peer.request("hello", json("addresses" to JSONArray(local))) }
+        check(!group.removed(peer.fingerprint)) { "设备已移出组" }
+        val result = withContext(Dispatchers.IO) { peer.request("hello", json("platform" to "Android", "addresses" to JSONArray(local), "mesh" to group.packet())) }
+        if (automatic && result.optBoolean("automatic")) group.receive(result.optJSONObject("mesh"), peer.fingerprint, established = true)
         store.route(peer, result.getJSONArray("addresses").strings(), local)
         address = peer.address
         return result
@@ -258,40 +593,114 @@ internal class PocketSync(private val context: Context) {
 
     private suspend fun connect(): Pair<PocketPeer, JSONObject> {
         val previous = withContext(Dispatchers.IO) { store.load() }
+        check(!group.removed(previous.fingerprint)) { "设备已移出组" }
         fun nearby() = json("rows" to discovery.devices()).rows("rows").filter { it.optString("fingerprint") == previous.fingerprint }.map { it.getString("address") }
-        suspend fun locate(): Pair<PocketPeer, JSONObject> {
+        suspend fun locate(extra: List<String> = emptyList()): Pair<PocketPeer, JSONObject> {
             val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
-            val peer = bestPeer(previous, store.endpoints + nearby(), tailnet)
+            val candidates = store.endpoints + group.nearby(previous.fingerprint) + group.routes(previous.fingerprint) + nearby() + extra
+            val peer = bestPeer(previous, candidates, tailnet)
             return peer to handshake(peer, tailnet)
         }
-        return try { locate() } catch (_: java.io.IOException) {
-            searching = true
+        return try { locate() } catch (failure: java.io.IOException) {
+            if (group.id.isNotEmpty()) {
+                val discovered = withContext(Dispatchers.IO) { group.discoverPin(previous.fingerprint, timeoutMs = 1500L) }
+                if (discovered.isNotEmpty()) return locate(discovered)
+                throw failure
+            }
             try {
                 discovery.start()
                 delay(5500)
                 locate()
             } finally {
-                searching = false
-                if (!watching) discovery.stop()
+                discovery.stop()
             }
         }
     }
 
+    // Pin each exchange to its member. Only manual actions use the selected device.
     suspend fun reconcile(
+        entry: CharacterEntry?, manual: Boolean,
+        read: suspend (JSONObject) -> JSONObject,
+        apply: suspend (JSONObject, JSONObject, String) -> Unit,
+        refresh: suspend () -> Unit,
+        onChange: () -> Unit,
+        onProgress: (String, String, Int?, Boolean) -> Unit,
+        onMeshError: ((Exception) -> Unit)? = null,
+    ) {
+        if (needsReview || pending || preview != null || scopes.isEmpty() || !manual && !automatic) return
+        var failure: Exception? = null
+        if (automatic && group.id.isNotEmpty()) {
+            if (devices.isEmpty()) withContext(Dispatchers.IO) { group.connect(store, activeTailnet(context), onMeshError) }
+            val live = store.devices()
+            if (live.isNotEmpty() && live.none { it.id == store.selection }) store.activate(live.first().id)
+            if (store.selection != selected) reloadDevice()
+            devices = live
+            members.keys.retainAll(devices.map { it.id }.toSet())
+        }
+        val ordered = devices.sortedWith(compareByDescending<TrustedPeer> { memberOnline(it.id) }.thenByDescending { it.id == selected })
+        val now = android.os.SystemClock.elapsedRealtime()
+        val hasOnlinePeer = ordered.any { memberOnline(it.id) }
+        for (device in ordered) {
+            val member = if (device.id == selected) this else members.getOrPut(device.id) {
+                PocketSync(context, PeerStore(context, device.id), groups)
+            }
+            if (!manual && hasOnlinePeer && !memberOnline(device.id) && member.lastFailedAt > 0L && now - member.lastFailedAt < 15_000L) {
+                continue
+            }
+            if (member.characterKey != entry?.key) member.characterChanged(entry)
+            try {
+                member.reconcileMember(entry, manual, read, apply, refresh, onChange, onProgress)
+                member.lastFailedAt = 0L
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                member.monitor = null
+                member.wsConnected = false
+                member.lastFailedAt = android.os.SystemClock.elapsedRealtime()
+                failure = error
+            }
+        }
+        if (automatic && group.id.isNotEmpty() && withContext(Dispatchers.IO) { group.connect(store, activeTailnet(context), onMeshError) }) {
+            val live = store.devices()
+            if (live.isNotEmpty() && live.none { it.id == store.selection }) store.activate(live.first().id)
+            if (store.selection != selected || address.isEmpty()) reloadDevice() else devices = live
+            onChange()
+        }
+        devices = store.devices()
+        members.keys.retainAll(devices.map { it.id }.toSet())
+        if (group.removed(selected)) {
+            monitor = null
+            wsConnected = false
+            turnPeer = null
+            carePeer = null
+            if (devices.isNotEmpty()) { store.activate(devices.first().id); reloadDevice() }
+            else address = ""
+        }
+        if (!supportsChanges) failure?.let { throw it }
+    }
+
+    private suspend fun reconcileMember(
         entry: CharacterEntry?,
         manual: Boolean,
         read: suspend (JSONObject) -> JSONObject,
         apply: suspend (JSONObject, JSONObject, String) -> Unit,
         refresh: suspend () -> Unit,
+        onChange: () -> Unit,
         onProgress: (subtitle: String, detail: String, percent: Int?, indeterminate: Boolean) -> Unit = { _, _, _, _ -> },
     ) {
         if (needsReview || address.isEmpty() || pending || preview != null || !manual && !automatic) return
         message = ""
-        monitor = null
         if (manual) onProgress("正在连接对方设备", "", null, true)
         val (peer, remote) = connect()
         remote.optString("cursor").takeIf { it.isNotBlank() }?.let { monitor = peer to it }
-        val shared = scopes.intersect(remote.getJSONArray("scopes").strings().toSet())
+        remotePlatform = remote.optString("platform").takeIf { it in setOf("PC", "Android", "iOS") }.orEmpty()
+        supportsWs = remote.optJSONArray("capabilities")?.strings()?.contains("ws") == true
+        val shared = scopes.intersect(remote.getJSONArray("scopes").strings().toSet()).toMutableSet()
+        val current = remote.optJSONObject("activeCharacter")
+        if (remote.optString("platform") in setOf("Android", "iOS") &&
+            (entry == null || current?.optString("id") != entry.id || current.optString("version") != entry.version)) {
+            shared.removeAll(profileScopes.keys + setOf("preferences", "worldbook", "messages"))
+        }
         carePeer = peer.takeIf { "care" in shared && remote.optBoolean("automatic") &&
             remote.optJSONArray("capabilities")?.strings()?.contains("careAction") == true }
         turnPeer = peer.takeIf { "messages" in shared && remote.optBoolean("automatic") &&
@@ -299,8 +708,8 @@ internal class PocketSync(private val context: Context) {
         val hint = changeHint
         changeHint = null
         val kind = hint?.optString("kind")?.takeIf {
-            !manual && entry?.key == characterKey && it in setOf("care", "messages") && it in shared &&
-                hint.optString("cursor") == monitor?.second
+            !manual && entry?.key == characterKey && it in setOf("care", "messages", "wardrobe") && it in shared &&
+                (hint.optString("cursor").isEmpty() || hint.optString("cursor") == monitor?.second)
         }
         val enabled = if (kind == null) shared else setOf(kind)
         conflicts = if (kind == null) emptySet() else conflicts - kind
@@ -350,21 +759,34 @@ internal class PocketSync(private val context: Context) {
                 syncSummary(scope, local, value)
                 val direction = syncDirection(kind, local, value, store.baseline(key))
                 when (direction) {
-                    SyncDirection.SAME -> store.remember(key, localHash, revision)
+                    SyncDirection.SAME -> store.remember(key, localHash, revision, local)
                     SyncDirection.CONFLICT -> if (kind == "model" || entry?.key == characterKey) {
-                        conflicts = conflicts + kind
-                        notes.add("$label：手机和对方设备都改过，请选择保留哪一份")
+                        val merged = mergeSnapshot(kind, local, value, store.fields(key), store.baseline(key) == null,
+                            remoteTime = result.optLong("updatedAt"))
+                        if (merged == null || !remote.optBoolean("automatic")) {
+                            notes.add("$label：对方设备未开启自动同步，稍后再试")
+                        } else {
+                            val hash = syncHash(merged)
+                            check(syncHash(read(scope)) == localHash) { "手机内容刚刚更新，稍后再同步" }
+                            val unchanged = hash == syncHash(value)
+                            if (!unchanged) withContext(Dispatchers.IO) {
+                                val response = peer.request("apply", json("scope" to scope, "value" to merged, "revision" to revision))
+                                check(response.optString("state") == "applied") { "对方未完成合并" }
+                            }
+                            if (hash != localHash) apply(scope, merged, localHash)
+                            store.remember(key, hash, revision.takeIf { unchanged }, merged)
+                        }
                     }
                     SyncDirection.PULL -> {
                         apply(scope, value, localHash)
-                        store.remember(key, syncHash(value), revision)
+                        store.remember(key, syncHash(value), revision, value)
                     }
                     SyncDirection.PUSH -> {
                         check(syncHash(read(scope)) == localHash) { "手机内容刚刚更新，稍后再同步" }
                         withContext(Dispatchers.IO) {
                             peer.request("apply", request.put("value", local).put("revision", revision))
                         }
-                        store.remember(key, localHash)
+                        store.remember(key, localHash, value = local)
                     }
                 }
             }
@@ -386,7 +808,7 @@ internal class PocketSync(private val context: Context) {
         }
         if ("groups" in enabled) {
             reportStep("多人文字记录")
-            attempt("多人文字记录") { groups.sync(peer) }
+            attempt("多人文字记录") { if (groups.sync(peer)) onChange() }
             doneSteps++
         }
         report(notes.joinToString("\n").ifBlank {
@@ -445,35 +867,52 @@ internal class PocketSync(private val context: Context) {
                     check(!pending && preview == null)
                     val invite = if (params.has("pin")) PocketPeer.discovered(params.getString("address"), params.getString("fingerprint"), params.getString("pin"))
                         else PocketPeer.parse(params.getString("invite"))
-                    check(!store.contains(invite.fingerprint)) { "此设备已配对，请从列表选择" }
+                    check(!store.contains(invite.fingerprint)) { "此设备已在设备组中" }
                     val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
                     val local = withContext(Dispatchers.IO) { localAddresses(tailnet) }
                     val paired = withContext(Dispatchers.IO) {
-                        invite.pair(tailnet, local).also { peer ->
-                            store.save(peer)
-                            store.route(peer, invite.endpoints + peer.advertised, local)
+                        group.keys()
+                        val direct = invite.endpoints.filterNot { it.startsWith("0.0.0.0:") }
+                        val peer = if (direct.isNotEmpty()) {
+                            runCatching { invite.pair(tailnet, local, group) }.getOrElse { firstErr ->
+                                val discovered = group.discoverPin(invite.fingerprint)
+                                if (discovered.isNotEmpty()) invite.pair(tailnet, local, group, discovered)
+                                else throw firstErr
+                            }
+                        } else {
+                            val discovered = group.discoverPin(invite.fingerprint)
+                            invite.pair(tailnet, local, group, discovered)
                         }
+                        store.save(peer)
+                        store.route(peer, direct + peer.advertised, local)
+                        peer
                     }
                     reloadDevice()
-                    message = "已连接对方设备"
-                    try { handshake(paired, tailnet) } catch (_: java.io.IOException) { message = "已配对，稍后可同步更新对方设备地址" }
+                    message = "已加入设备组"
+                    try { handshake(paired, tailnet) } catch (_: java.io.IOException) { message = "已加入设备组，稍后更新连接地址" }
                 }
                 "sync.endpoint" -> {
                     val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
                     val peer = withContext(Dispatchers.IO) { store.load().at(params.getString("address"), tailnet) }
                     handshake(peer, tailnet)
-                    message = "已验证配对设备，连接地址已更新"
+                    message = "已验证组内设备，连接地址已更新"
                 }
                 "sync.options" -> {
                     val selected = params.getJSONArray("scopes").strings().toSet()
                     val enabled = params.getBoolean("automatic")
-                    withContext(Dispatchers.IO) { store.options(selected, enabled) }
-                    scopes = selected
+                    withContext(Dispatchers.IO) { store.options(selected, enabled, params.optBoolean("confirm")) }
+                    stopWatching()
+                    members.clear()
+                    monitor = null
+                    changeHint = null
+                    turnPeer = null
+                    carePeer = null
+                    scopes = store.scopes
                     conflicts = conflicts.intersect(scopes)
                     automatic = enabled
-                    needsReview = false
+                    needsReview = store.needsReview
                     preview = null
-                    message = "同步设置已保存"
+                    message = ""
                 }
                 "sync.credentials" -> {
                     check(!pending && preview == null && "credentials" in scopes) { "请先开启凭据同步并处理待确认事项" }
@@ -487,9 +926,17 @@ internal class PocketSync(private val context: Context) {
                     message = "手机密钥已保存，请在电脑上核对地址并确认替换"
                 }
                 "sync.forget" -> {
-                    withContext(Dispatchers.IO) { store.forget() }
+                    val targetId = params.optString("id").takeIf { it.isNotBlank() }
+                    withContext(Dispatchers.IO) {
+                        if (targetId != null && targetId != store.selection) {
+                            store.activate(targetId)
+                        }
+                        group.forget(store.load().fingerprint)
+                        store.forget()
+                        group.resetIfEmpty()
+                    }
                     reloadDevice()
-                    message = "已清除本机配对，请在对方设备上解除配对以撤销授权和待处理的写入"
+                    message = "设备已从组中移除"
                 }
                 "sync.cancel", "sync.status" -> {
                     val id = pendingId
@@ -525,7 +972,7 @@ internal class PocketSync(private val context: Context) {
                         error("预览后内容又有变化，请重新查看再确认")
                     }
                     write(selected.scope, selected.value)
-                    store.remember(syncHash(selected.scope), syncHash(selected.value), selected.remoteRevision)
+                    store.remember(syncHash(selected.scope), syncHash(selected.value), selected.remoteRevision, selected.value)
                     conflicts = conflicts - selected.scope.getString("kind")
                     preview = null
                     message = "已接收对方设备上的设置"

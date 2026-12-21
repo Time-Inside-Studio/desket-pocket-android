@@ -142,9 +142,9 @@ internal fun BoundCodeScannerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("扫码连接电脑", style = MaterialTheme.typography.titleLarge)
+                    Text("扫码加入设备组", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = if (matched) "已识别，正在配对…" else "将电脑上的 Desket Bound Code 或兼容二维码对准圆框",
+                        text = if (matched) "已识别，正在配对…" else "将另一台设备上的配对码对准圆框",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

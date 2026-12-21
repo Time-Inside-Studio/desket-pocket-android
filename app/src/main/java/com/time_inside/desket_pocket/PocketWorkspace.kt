@@ -732,9 +732,20 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                         SectionLabel("设备")
                         GroupedSurface {
-                            DestinationRow("设备同步", "与电脑配对并同步设置", PocketIcons.Link) {
-                                open(Page.Sync)
-                            }
+                            DestinationRow(
+                                title = "设备同步",
+                                detail = if (model.hasSyncGroup) "管理我的设备组与实时同步" else "扫码或展示配对码加入设备组",
+                                icon = PocketIcons.Link,
+                                badge = if (!model.hasSyncGroup) "" else when {
+                                    model.syncPending -> "待确认"
+                                    model.syncRunning -> "同步中"
+                                    model.syncRealtime -> "实时在线"
+                                    model.syncOnlineCount > 0 -> "${model.syncOnlineCount} 台在线"
+                                    !model.syncAutomatic -> "已暂停"
+                                    else -> "等待上线"
+                                },
+                                onClick = { open(Page.Sync) },
+                            )
                         }
                         SectionLabel("应用")
                         GroupedSurface {
@@ -834,8 +845,16 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             GroupedDivider()
                             DestinationRow(
                                 title = "设备同步",
-                                detail = "与电脑配对并同步设置",
+                                detail = if (model.hasSyncGroup) "管理我的设备组与实时同步" else "扫码或展示配对码加入设备组",
                                 icon = PocketIcons.Link,
+                                badge = if (!model.hasSyncGroup) "" else when {
+                                    model.syncPending -> "待确认"
+                                    model.syncRunning -> "同步中"
+                                    model.syncRealtime -> "实时在线"
+                                    model.syncOnlineCount > 0 -> "${model.syncOnlineCount} 台在线"
+                                    !model.syncAutomatic -> "已暂停"
+                                    else -> "等待上线"
+                                },
                                 onClick = { open(Page.Sync) },
                             )
                         }
@@ -1254,6 +1273,61 @@ private fun HomePage(
             }
             !model.busy -> {
                 ImportPrompt(enabled, onImport)
+            }
+        }
+
+        if (model.hasSyncGroup) {
+            val statusColor = when {
+                model.syncPending || model.syncNeedsReview -> MaterialTheme.colorScheme.tertiary
+                model.syncRunning -> MaterialTheme.colorScheme.primary
+                model.syncRealtime || model.syncOnlineCount > 0 -> Color(0xFF10B981)
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+            val badgeText = when {
+                model.syncPending || model.syncNeedsReview -> "待确认"
+                model.syncRunning -> "同步中…"
+                model.syncRealtime -> "实时在线"
+                model.syncOnlineCount > 0 -> "${model.syncOnlineCount} 台在线"
+                !model.syncAutomatic -> "已暂停"
+                else -> "等待上线"
+            }
+            Surface(
+                onClick = { onOpen(Page.Sync) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = immersiveCardContainerColor(),
+                border = immersiveCardBorder(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "设备组 · ${model.syncOnlineCount}/${model.syncTotalCount} 台在线",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = if (model.syncRunning) "正在同步设备组数据…"
+                            else if (model.syncRealtime) "实时长连接已建立，修改自动合并"
+                            else model.syncLast.ifEmpty { "点击查看设备组与同步设置" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    StatusPill(text = badgeText)
+                }
             }
         }
 

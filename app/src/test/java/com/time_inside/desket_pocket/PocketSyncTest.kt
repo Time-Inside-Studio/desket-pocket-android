@@ -19,6 +19,26 @@ import org.junit.rules.TemporaryFolder
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun desktopProofBindsTheTargetAndNonce() {
+        val vector = JSONObject(javaClass.getResourceAsStream("/group-proof.json")!!.bufferedReader().use { it.readText() })
+        val caller = vector.getString("caller")
+        val target = vector.getString("target")
+        val nonce = vector.getString("nonce")
+        verifyGroupProof(target, caller, target, nonce, vector)
+        assertThrows(IllegalArgumentException::class.java) { verifyGroupProof(target, caller, caller, nonce, vector) }
+        assertThrows(IllegalArgumentException::class.java) { verifyGroupProof(target, caller, target, nonce.reversed(), vector) }
+    }
+
+    @Test fun listenerUsesLanEvenWhenCellularAndVpnAreListedFirst() {
+        val other = listOf("rmnet_data1" to "10.3.77.150", "tun0" to "10.8.0.1")
+        val links = other + listOf("wlan0" to "10.31.0.62", "eth0" to "192.168.1.4")
+        assertEquals(listOf("10.31.0.62", "192.168.1.4"), listenerAddresses(links, null))
+        assertEquals(null, listenerAddress(other, null))
+        assertEquals("10.31.0.62", listenerAddress(links, null))
+        assertEquals("192.168.1.4", listenerAddress(links, "eth0"))
+        assertEquals("172.20.10.1", listenerAddress(other + ("ap0" to "172.20.10.1"), null))
+    }
+
     @Test fun standbyAndWorkersShareFreshnessAndOfflineBackoff() {
         val now = 10_000_000L
         val minute = 60_000L
@@ -37,10 +57,25 @@ class PocketSyncTest {
         assertEquals(0L, syncDelay("package.install"))
         for (method in listOf("chat.send", "role.action")) assertEquals(0L, syncDelay(method))
         for (method in listOf("model.save", "character.preferences", "book.save", "book.settings", "book.delete")) {
-            assertEquals(3000L, syncDelay(method))
+            assertEquals(150L, syncDelay(method))
         }
         for (method in listOf("role.touch", "session.select", "book.entry", "sync.apply", "role.refresh")) assertEquals(null, syncDelay(method))
         assertEquals(listOf(5L, 15L, 30L, 60L, 300L, 300L), (1..6).map { retryDelay(it) / 1000 })
+    }
+
+    @Test fun mergeHandlesIndependentEditsAndAutoResolvesConflicts() {
+        val before = fieldHashes(json("headwear" to "", "pose" to "sit"))
+        val a = json("headwear" to "cap", "pose" to "sit")
+        val b = json("headwear" to "", "pose" to "stand")
+        val merged = mergeSnapshot("wardrobe", a, b, before, false)!!
+        assertEquals("cap", merged.getString("headwear"))
+        assertEquals("stand", merged.getString("pose"))
+        val autoMerged = mergeSnapshot("wardrobe", a, b.put("headwear", "hat"), before, false, localTime = 100L, remoteTime = 200L)!!
+        assertEquals("hat", autoMerged.getString("headwear"))
+        assertEquals("stand", autoMerged.getString("pose"))
+        fun rows(vararg ids: String) = json("rows" to org.json.JSONArray(ids.map { json("id" to it) }))
+        assertEquals(syncHash(rows("b", "c")), syncHash(mergeSnapshot("events", rows("b"), rows("a", "c"), fieldHashes(rows("a")), false)!!))
+        assertEquals(20, mergeSnapshot("care", json("at" to 10), json("at" to 20), null, true)!!.getInt("at"))
     }
 
     @Test fun backgroundReconcilePreservesConflictsAcrossRestartsAndJsonOrdering() {
@@ -107,6 +142,15 @@ class PocketSyncTest {
         assertEquals("4:row4", complete.getString("local"))
     }
 
+    @Test fun groupOptionsAreSharedAndDoNotExpandLegacyAccess() {
+        assertEquals(13, scopeSections.values.flatten().size)
+        assertEquals(13, sharedSyncScopes(emptyList()).size)
+        assertEquals(setOf("care"), sharedSyncScopes(listOf(setOf("messages", "care"), setOf("care", "model"))))
+        assertEquals(emptySet<String>(), sharedSyncScopes(listOf(emptySet())))
+        val token = "a".repeat(43)
+        assertEquals("192.168.1.2:39763", PocketPeer.parse("192.168.1.2:39763#$token.$token").address)
+    }
+
     @Test(timeout = 30000) fun kotlinClientPinsDesktopCertificateAndRoundTripsModelsAndMessages() {
         val desktop = System.getenv("DESKET_TEST_DESKTOP")
         assumeNotNull(desktop)
@@ -123,8 +167,9 @@ class PocketSyncTest {
             val invitation = PocketPeer.parse(invite, loopback = true)
             val peer = invitation.pair()
             val waiting = peer.request("hello", JSONObject())
-            assertEquals(true, waiting.getBoolean("needsReview"))
-            assertEquals(0, waiting.getJSONArray("scopes").length())
+            assertEquals(false, waiting.getBoolean("needsReview"))
+            assertEquals(true, waiting.getBoolean("group"))
+            assertEquals(allSyncScopes, waiting.getJSONArray("scopes").strings().toSet())
             input.write("confirm\n")
             input.flush()
             assertEquals("confirmed", output.readLine())

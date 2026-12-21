@@ -4,6 +4,7 @@ import com.google.zxing.LuminanceSource
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.common.reedsolomon.GenericGF
 import com.google.zxing.common.reedsolomon.ReedSolomonDecoder
+import com.google.zxing.common.reedsolomon.ReedSolomonEncoder
 import com.google.zxing.common.reedsolomon.ReedSolomonException
 import java.nio.ByteBuffer
 import java.util.Base64
@@ -47,6 +48,71 @@ internal object DesketBoundCode {
         }
     }
 
+    internal data class ArcMark(val radius: Float, val startRad: Float, val endRad: Float)
+    internal val ringRadii = FloatArray(10) { 50f + it * 10f }
+
+    private fun parseIpv4(endpoint: String): Pair<IntArray, Int>? {
+        val m = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3}):(\\d{1,5})$").matchEntire(endpoint.trim()) ?: return null
+        val ip = IntArray(4) { m.groupValues[it + 1].toInt() }
+        val port = m.groupValues[5].toInt()
+        if (ip.any { it !in 0..255 } || port !in 1..65535) return null
+        return ip to port
+    }
+
+    private fun isTailscaleIpv4(ip: IntArray): Boolean {
+        val (first, second, third) = ip
+        return first == 100 && second in 64..127 &&
+            !(second == 100 && (third == 0 || third == 100)) && !(second == 115 && third in 92..93)
+    }
+
+    internal fun encodeMarks(invite: String): List<ArcMark>? {
+        val m = Regex("^([^#]+)#([A-Za-z0-9_-]{43})\\.([A-Za-z0-9_-]{43})$").matchEntire(invite.trim()) ?: return null
+        val rawEndpoints = m.groupValues[1].split(',').map(String::trim).filter(String::isNotEmpty)
+        val ipv4 = rawEndpoints.mapNotNull(::parseIpv4)
+        val fallbackPort = rawEndpoints.firstNotNullOfOrNull { splitEndpoint(it)?.second }
+        val primary = ipv4.firstOrNull() ?: fallbackPort?.let { intArrayOf(0, 0, 0, 0) to it } ?: return null
+        val samePort = ipv4.filter { it.second == primary.second && !it.first.contentEquals(primary.first) }
+        val secondary = (if (!isTailscaleIpv4(primary.first)) samePort.firstOrNull { isTailscaleIpv4(it.first) }
+            else samePort.firstOrNull { !isTailscaleIpv4(it.first) }) ?: samePort.firstOrNull()
+        val fp = runCatching { Base64.getUrlDecoder().decode(m.groupValues[2]) }.getOrNull()?.takeIf { it.size == 32 } ?: return null
+        val tok = runCatching { Base64.getUrlDecoder().decode(m.groupValues[3]) }.getOrNull()?.takeIf { it.size == 32 } ?: return null
+
+        val payload = ByteArray(79)
+        payload[0] = 0xd2.toByte()
+        for (i in 0 until 4) payload[1 + i] = primary.first[i].toByte()
+        if (secondary != null) for (i in 0 until 4) payload[5 + i] = secondary.first[i].toByte()
+        payload[9] = ((primary.second shr 8) and 0xff).toByte()
+        payload[10] = (primary.second and 0xff).toByte()
+        System.arraycopy(fp, 0, payload, 11, 32)
+        System.arraycopy(tok, 0, payload, 43, 32)
+        val crc = CRC32().apply { update(payload, 0, 75) }.value.toInt()
+        payload[75] = ((crc ushr 24) and 0xff).toByte()
+        payload[76] = ((crc ushr 16) and 0xff).toByte()
+        payload[77] = ((crc ushr 8) and 0xff).toByte()
+        payload[78] = (crc and 0xff).toByte()
+
+        val words = IntArray(105) { if (it < 79) payload[it].toInt() and 0xff else 0 }
+        ReedSolomonEncoder(GenericGF.QR_CODE_FIELD_256).encode(words, parityV2)
+
+        val marks = mutableListOf<ArcMark>()
+        var offset = 0
+        for (ring in 0 until 10) {
+            val radius = ringRadii[ring]
+            val slots = ringSlots[ring]
+            fun marked(slot: Int) = (words[offset + (slot shr 3)] and (128 shr (slot and 7))) != 0
+            var slot = 0
+            while (slot < slots) {
+                if (!marked(slot)) { slot++; continue }
+                val start = slot
+                while (slot + 1 < slots && slot - start < 2 && marked(slot + 1)) slot++
+                marks.add(ArcMark(radius, (start * 2.0 * PI / slots).toFloat(), (slot * 2.0 * PI / slots).toFloat()))
+                slot++
+            }
+            offset += slots / 8
+        }
+        return marks
+    }
+
     private fun unpackV2(code: IntArray): String? {
         val work = code.copyOf()
         try { decoder.decode(work, parityV2) } catch (_: ReedSolomonException) { return null }
@@ -56,13 +122,15 @@ internal object DesketBoundCode {
         if (checksum.value.toInt() != ByteBuffer.wrap(bytes).getInt(75)) return null
         val port = work[9] * 256 + work[10]
         if (port !in 1..65535) return null
-        val primary = work.slice(1..4).joinToString(".")
+        val primaryParts = work.slice(1..4)
         val secondary = work.slice(5..8)
-        val endpoints = mutableListOf("$primary:$port")
+        val endpoints = mutableListOf<String>()
+        if (primaryParts.any { it != 0 }) endpoints.add("${primaryParts.joinToString(".")}:$port")
         if (secondary.any { it != 0 }) {
             val second = "${secondary.joinToString(".")}:$port"
-            if (second != endpoints[0]) endpoints.add(second)
+            if (second !in endpoints) endpoints.add(second)
         }
+        if (endpoints.isEmpty()) endpoints.add("0.0.0.0:$port")
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val fingerprint = encoder.encodeToString(bytes.copyOfRange(11, 43))
         val invitation = encoder.encodeToString(bytes.copyOfRange(43, 75))

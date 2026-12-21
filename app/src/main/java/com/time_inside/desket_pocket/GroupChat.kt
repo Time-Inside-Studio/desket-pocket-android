@@ -100,13 +100,14 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
         }
     }
 
-    suspend fun sync(peer: PocketPeer) {
+    suspend fun sync(peer: PocketPeer): Boolean {
         load()
         val local = records.filter { it.optString("status") != "active" && it.rows("lines").isNotEmpty() }.associateBy { it.getString("id") }
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val ids = peer.request("groups", json("op" to "index")).getJSONArray("ids").strings().toSet()
             check(ids.size <= 100)
-            for (id in ids - local.keys - hidden) {
+            val missing = ids - local.keys - hidden
+            for (id in missing) {
                 val record = peer.request("groups", json("op" to "read", "id" to id)).getJSONObject("record")
                 validateGroup(record)
                 check(record.getString("id") == id)
@@ -118,6 +119,7 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
                 record.remove("confirmed")
                 peer.request("groups", json("op" to "append", "record" to record))
             }
+            missing.isNotEmpty()
         }
     }
 }

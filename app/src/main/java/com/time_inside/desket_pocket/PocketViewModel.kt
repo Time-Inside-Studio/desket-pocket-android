@@ -331,13 +331,78 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         recentIssues = (listOf("$time · $method · $status") + recentIssues).take(5)
     }
     private val sync = PocketSync(application)
-    val receiver = PocketListener(application, viewModelScope, { currentCharacter }, ::receivingChanged) { queued("sync.peer", it) }
-    private fun receivingChanged(receiving: Boolean) {
-        sync.receiving = receiving
-        syncSchedule.activity(active && !receiving, quietMinutes)
+    val receiver = PocketListener(application, viewModelScope, { currentCharacter }, { sync.devices.size }, ::relayChange) {
+        queued("sync.peer", it)
     }
+    private var meshRetryJob: Job? = null
+    private fun startMeshLoop() {
+        if (meshRetryJob?.isActive == true) return
+        if (!foreground || !unlocked || !sync.automatic || sync.needsReview || !hasSyncGroup) return
+        meshRetryJob = viewModelScope.launch {
+            while (isActive && foreground && unlocked && sync.automatic && !sync.needsReview && hasSyncGroup) {
+                if (sync.hasUnlinkedPeers && syncing?.isActive != true) {
+                    val added = runCatching { sync.connectMesh { err -> viewModelScope.launch { recordIssue("mesh.connect", err) } } }.getOrDefault(false)
+                    if (added) {
+                        syncSchedule.activity(active, quietMinutes)
+                        syncSchedule.schedule(50L)
+                    }
+                }
+                delay(8_000L)
+            }
+        }
+    }
+    private fun stopMeshLoop() {
+        meshRetryJob?.cancel()
+        meshRetryJob = null
+    }
+    private fun relayChange() {
+        if (foreground && unlocked && sync.automatic && !sync.needsReview && sync.hasUnlinkedPeers) {
+            viewModelScope.launch {
+                val added = runCatching { sync.connectMesh { err -> viewModelScope.launch { recordIssue("mesh.connect", err) } } }.getOrDefault(false)
+                if (added) {
+                    syncSchedule.activity(active, quietMinutes)
+                    syncSchedule.schedule(50L)
+                }
+            }
+        }
+        if (foreground && unlocked && sync.automatic && !sync.needsReview && sync.devices.isEmpty() && sync.groupId.isNotEmpty()) {
+            backgroundSync()
+        } else syncSchedule.schedule(250L)
+    }
+    private fun receivedChanges() {
+        if (receiver.active) receiver.changed()
+        // A later member can supply data that earlier members have not seen yet.
+        if (sync.devices.size > 1) relayChange()
+    }
+    private fun resumeReceiver() {
+        if (foreground && unlocked && sync.automatic && !sync.needsReview) {
+            receiver.start(sync.scopes)
+            startMeshLoop()
+        } else {
+            stopMeshLoop()
+        }
+    }
+    fun memberDetail(id: String) = sync.detail(id)
+    fun memberOnline(id: String): Boolean {
+        if (sync.memberOnline(id)) return true
+        return receiver.connectedDevices.any { receiver.linkedPin(it) == id }
+    }
+    fun memberRealtime(id: String): Boolean {
+        if (sync.memberRealtime(id)) return true
+        return receiver.connectedDevices.any { receiver.linkedPin(it) == id }
+    }
+    fun memberPlatform(id: String) = sync.memberPlatform(id)
+    val groupId get() = sync.groupId
     val trustedPeers get() = sync.devices
+    val uniqueIncomingDevices get() = receiver.devices.filter { id ->
+        val pin = receiver.linkedPin(id)
+        pin.isEmpty() || trustedPeers.none { it.id == pin }
+    }
     val selectedPeer get() = sync.selected
+    val hasSyncGroup get() = trustedPeers.isNotEmpty() || receiver.devices.isNotEmpty()
+    val syncTotalCount get() = trustedPeers.size + uniqueIncomingDevices.size
+    val syncOnlineCount get() = trustedPeers.count { memberOnline(it.id) } + uniqueIncomingDevices.count { it in receiver.connectedDevices }
+    val syncRealtime get() = sync.realtimeCount > 0 || receiver.connectedDevices.isNotEmpty()
     val syncPeer get() = sync.address
     val syncMessage get() = sync.message
     val syncPreview get() = sync.summary
@@ -349,14 +414,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val syncConflicts get() = sync.conflicts
     var syncRunning by mutableStateOf(false)
         private set
-    val syncDiscovered get() = sync.discovered
-    private var discovery: Job? = null
-    private var discoveryRequested = false
     private var syncing: Job? = null
-    private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }) { backgroundSync() }
+    private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }, receiver::networkChanged) { backgroundSync() }
     val groupChat = GroupChat(
         viewModelScope, sync.groups, connection::view, connection::requestAssist,
-        ::queued, ::overlayError, { syncSchedule.schedule(3000L) },
+        ::queued, ::overlayError, { receiver.changed("groups"); sync.notifyLiveChange(viewModelScope, "groups"); syncSchedule.schedule(150L) },
     ) { progress ->
         if (progress.dismissed) {
             liveUpdates.dismiss(LiveActivityKind.GROUP)
@@ -383,22 +445,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val needsWorkerSync get() = !active && sync.automaticReady && !syncRunning
     val needsWorkerCare get() = !active && !checkingCare
 
-    fun discoverPeers(enabled: Boolean) {
-        discoveryRequested = enabled
-        updateDiscovery()
-    }
-
-    private fun updateDiscovery() {
-        val enabled = discoveryRequested && foreground && unlocked
-        if (enabled == (discovery?.isActive == true)) return
-        discovery?.cancel()
-        discovery = null
-        sync.watch(enabled)
-        if (enabled) discovery = viewModelScope.launch {
-            while (true) { delay(1500); sync.refreshDiscovery() }
-        }
-    }
-
     private suspend fun queued(method: String, params: JSONObject = JSONObject()): JSONObject {
         val completion = CompletableDeferred<JSONObject>()
         queue.send(Command(method, params, completion = completion))
@@ -406,9 +452,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun backgroundSync(manual: Boolean = false): Job {
-        if (receiver.active) return Job().apply { complete() }
         syncing?.takeIf { it.isActive }?.let { return it }
-        syncSchedule.pause()
+        syncSchedule.pauseTimer()
         return viewModelScope.launch {
             syncRunning = true
             var syncLiveShown = false
@@ -420,7 +465,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     manual,
                     read = { queued("sync.snapshot", json("scope" to it)) },
                     apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
-                    refresh = { queued("sync.library") },
+                    refresh = { queued("sync.library"); receivedChanges() },
+                    onChange = ::receivedChanges,
                     onProgress = { subtitle, detail, percent, indeterminate ->
                         syncLiveShown = true
                         liveUpdates.update(
@@ -437,6 +483,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                             throttleMs = if (percent != null && percent in 1..99) 700L else 0L,
                         )
                     },
+                    onMeshError = { err -> viewModelScope.launch { recordIssue("mesh.connect", err) } },
                 )
                 if (syncLiveShown) {
                     val summary = sync.message.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: "同步完成"
@@ -459,7 +506,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             } catch (_: Exception) {
                 if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
                 CompanionStats.syncFailures++
-                sync.report(if (sync.automatic) "暂时联系不上电脑，稍后会自动重试" else "暂时联系不上电脑，请检查电脑是否开启同步")
+                if (syncOnlineCount == 0) {
+                    sync.report(if (sync.automatic) "部分设备暂时无法连接，稍后会自动重试" else "暂时联系不上组内设备，请检查对方是否开启同步")
+                }
                 syncSchedule.completed(false)
             } finally { syncRunning = false }
         }.also { syncing = it }
@@ -752,7 +801,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         else -> 30_000L
                     }
                     withTimeout(timeout) { execute(command) }
-                    if (receiver.active && syncDelay(command.method) != null) receiver.changed()
+                    if (syncDelay(command.method) != null || command.method in setOf("character.select", "character.stop")) {
+                        val hintKind = when (command.method) {
+                            "role.action" -> "care"
+                            "wardrobe.confirm" -> "wardrobe"
+                            "chat.send" -> "messages"
+                            else -> null
+                        }
+                        if (receiver.active) receiver.changed(hintKind)
+                        sync.notifyLiveChange(viewModelScope, hintKind)
+                    }
                     if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
                     else if (!command.synchronized && command.interactive && (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
                         syncDelay(command.method)?.let { syncSchedule.schedule(it) }
@@ -848,8 +906,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun syncActivity() {
-        if (!foreground || !unlocked) receiver.stop()
-        updateDiscovery()
+        if (!foreground || !unlocked) { stopMeshLoop(); receiver.stop() } else resumeReceiver()
         val wasIdle = deepIdle
         if (overlayVisible) lastInteraction = SystemClock.elapsedRealtime()
         if (!active) syncSchedule.activity(false)
@@ -1118,7 +1175,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
                 }
                 writeSync(scope, command.params.getJSONObject("value"))
-                if (receiver.active) receiver.changed()
+                receivedChanges()
             }
             "sync.library" -> refreshLibrary()
         }
@@ -1182,11 +1239,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             try {
                 sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
                 if (command.method in setOf("sync.pair", "sync.select", "sync.options", "sync.forget")) {
+                    if (command.method != "sync.select") { receiver.stop(); resumeReceiver() }
+                    if (receiver.active) receiver.changed()
                     PocketSyncWorker.schedule(getApplication(), sync.automaticReady)
                 }
             } finally {
-                updateDiscovery()
                 syncSchedule.activity(active, quietMinutes)
+                if (command.method == "sync.pair") syncSchedule.schedule(50L)
             }
             return
         }
@@ -1646,12 +1705,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     override fun onCleared() {
+        stopMeshLoop()
         receiver.stop()
         power.stop()
         CompanionStats.idle(false)
         syncSchedule.activity(false)
         voice.release()
-        sync.watch(false)
         queue.close()
         releaseChat()
         engine?.close()

@@ -13,15 +13,17 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val discoveryPort = 39762
 internal const val servicePort = 39761
+internal const val alternateServicePort = 39763
+internal fun isServicePort(port: Int) = port == servicePort || port == alternateServicePort
 private val fingerprintPattern = Regex("[A-Za-z0-9_-]{43}")
 private val ipv6LiteralPattern = Regex("[0-9a-fA-F:]{2,39}")
 
@@ -110,6 +112,29 @@ internal fun discoveryAnnouncement(address: String, payload: String): Pair<Strin
     }.getOrNull()
 }
 
+// Mobile data and VPNs also use private addresses. Prefer the active physical
+// LAN, keeping hotspot interfaces available even when Android has no default Wi-Fi route.
+internal fun listenerAddresses(links: List<Pair<String, String>>, preferred: String?): List<String> = links
+    .filter { (name, ip) -> syncNetwork(ip) == SyncNetwork.LAN && (name == preferred ||
+        listOf("wlan", "wifi", "eth", "ap", "swlan").any(name::startsWith)) }
+    .sortedWith(compareBy({ ':' in it.second }, { it.first != preferred }, { !it.first.startsWith("wlan") }))
+    .map { it.second }.distinct()
+
+internal fun listenerAddress(links: List<Pair<String, String>>, preferred: String?) = listenerAddresses(links, preferred).firstOrNull()
+
+internal fun listenerAddresses(context: Context): List<InetAddress> {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val preferred = manager.activeNetwork?.let { network ->
+        val caps = manager.getNetworkCapabilities(network) ?: return@let null
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            !(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) null
+        else manager.getLinkProperties(network)?.interfaceName
+    }
+    val links = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+        .flatMap { link -> link.inetAddresses.toList().map { link.name to stripZone(it.hostAddress.orEmpty()) } }
+    return (listenerAddresses(links, preferred) + activeTailnet(context)?.addresses.orEmpty()).distinct().map { InetAddress.getByName(it) }
+}
+
 internal fun ipv4LanInterfaces(): List<InterfaceAddress> = runCatching {
     NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
         .flatMap { it.interfaceAddresses }
@@ -144,7 +169,7 @@ internal fun sameSubnet(endpoint: String, links: List<InterfaceAddress>): Boolea
 
 internal fun routeCandidates(addresses: List<String>, vpn: Boolean): List<String> = addresses.distinct().filter {
     val (host, port) = splitEndpoint(it) ?: return@filter false
-    port == servicePort && when (syncNetwork(host)) {
+    isServicePort(port) && when (syncNetwork(host)) {
         SyncNetwork.LAN, SyncNetwork.IPV6 -> true
         SyncNetwork.TAILSCALE -> vpn
         null -> false
@@ -183,10 +208,21 @@ internal fun orderPairingEndpoints(endpoints: List<String>, vpn: Boolean, nearby
 internal suspend fun selectRoute(candidates: List<String>, nearby: (String) -> Boolean, latency: (String) -> Long?): String = coroutineScope {
     val (direct, remote) = candidates.partition(nearby)
     for (group in listOf(direct, remote)) {
-        val fastest = group.map { endpoint ->
-            async(Dispatchers.IO) { latency(endpoint)?.let { endpoint to it } }
-        }.awaitAll().filterNotNull().minByOrNull { it.second }
-        if (fastest != null) return@coroutineScope fastest.first
+        if (group.isEmpty()) continue
+        val winner = CompletableDeferred<String?>()
+        val remaining = java.util.concurrent.atomic.AtomicInteger(group.size)
+        val probes = group.map { endpoint ->
+            launch(Dispatchers.IO) {
+                val ms = latency(endpoint)
+                if (ms != null) {
+                    winner.complete(endpoint)
+                } else if (remaining.decrementAndGet() == 0) {
+                    winner.complete(null)
+                }
+            }
+        }
+        val selected = try { winner.await() } finally { probes.forEach { it.cancel() } }
+        if (selected != null) return@coroutineScope selected
     }
     throw java.io.IOException("同步地址暂时不可达")
 }

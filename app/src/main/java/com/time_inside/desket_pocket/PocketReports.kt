@@ -134,7 +134,7 @@ internal fun FeedbackPage(model: PocketViewModel) {
                     }
                     "耗电与动作" -> "在「省电与动作表现设置」选择省电档，让悬浮窗静置一分钟后重新调查，对比深度待机帧数和同步次数。"
                     "设备同步" -> when {
-                        model.syncPeer.isBlank() -> "在电脑打开「设备同步」，用手机扫描配对码。"
+                        model.syncPeer.isBlank() && model.receiver.devices.isEmpty() -> "在「设备同步」中展码或扫码加入设备组。"
                         model.syncConflicts.isNotEmpty() -> "在「设备同步」核对冲突并选择保留的版本。"
                         else -> "核对两端的同步范围，在手机点「立即同步」。"
                     }
@@ -147,7 +147,7 @@ internal fun FeedbackPage(model: PocketViewModel) {
                     appendLine("角色：${if (model.state == null) "待启动" else "运行中"}")
                     appendLine("在线对话：${if (settings.optBoolean("enabled")) "开启" else "关闭"} · 流式：${if (settings.optBoolean("streaming")) "开启" else "关闭"}")
                     appendLine("悬浮窗：${if (model.overlayEnabled) "开启" else "关闭"} · 权限：${if (overlayPermission) "已授权" else "待授权"}")
-                    appendLine("设备同步：${if (model.syncPeer.isBlank()) "待配对" else "已配对"} · 冲突 ${model.syncConflicts.size} 项")
+                    appendLine("设备同步：${if (model.syncPeer.isBlank() && model.receiver.devices.isEmpty()) "未加入设备组" else "已加入设备组"} · 冲突 ${model.syncConflicts.size} 项")
                     appendLine("动作表现：${model.motionSettings.mode.title} · 当前生效：${model.motionMode.title}")
                     appendLine(CompanionStats.report())
                     appendLine("建议：$suggestions")
