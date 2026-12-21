@@ -2,6 +2,9 @@ package com.time_inside.desket_pocket
 
 import android.content.Context
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Proxy
 import java.net.URI
@@ -152,6 +155,145 @@ internal class PocketPeer private constructor(
             val result = JSONObject(output.toString("UTF-8"))
             check(code == 200 && !result.has("error")) { result.optString("error", "同步失败").take(180) }
             return result
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    internal class UploadOffsetMismatchException(val serverWritten: Long) :
+        IOException("上传偏移不一致，服务端已接收 $serverWritten 字节")
+
+    private fun openPeerConnection(path: String): HttpsURLConnection {
+        val url = URI("https://$address/desket/v1/$path").toURL()
+        val connection = (if (network == SyncNetwork.TAILSCALE) {
+            val vpn = checkNotNull(tailnet) { "请先连接 Tailscale，并允许 Desket Pocket 使用该 VPN" }
+            vpn.network.openConnection(url, Proxy.NO_PROXY)
+        } else url.openConnection(Proxy.NO_PROXY)) as HttpsURLConnection
+        connection.sslSocketFactory = tls
+        connection.setHostnameVerifier { name, session ->
+            name.trim('[', ']') == host && (session.peerCertificates.firstOrNull() as? X509Certificate)?.let(::matches) == true
+        }
+        connection.instanceFollowRedirects = false
+        connection.useCaches = false
+        connection.setRequestProperty("Authorization", "Bearer $bearer")
+        return connection
+    }
+
+    fun downloadFile(
+        id: String,
+        target: File,
+        offset: Long,
+        expectedEtag: String?,
+        totalSize: Long,
+        onCheckActive: () -> Unit = {},
+        onProgress: (Long) -> Unit = {},
+    ): Long {
+        val connection = openPeerConnection("resources/file?id=$id")
+        try {
+            connection.connectTimeout = if (network == SyncNetwork.TAILSCALE) 10_000 else 6_000
+            connection.readTimeout = 60_000
+            connection.requestMethod = "GET"
+            if (offset > 0L) {
+                connection.setRequestProperty("Range", "bytes=$offset-")
+                if (!expectedEtag.isNullOrBlank()) {
+                    connection.setRequestProperty("If-Range", "\"$expectedEtag\"")
+                }
+            }
+            val code = connection.responseCode
+            if (code == 403) error("邀请已失效或设备已解除配对，请核对电脑上的同步状态")
+            if (code == 416 && target.exists() && target.length() == totalSize) return totalSize
+            if (code != 200 && code != 206) {
+                val errText = runCatching { connection.errorStream?.bufferedReader()?.readText() }.getOrNull()
+                val errMsg = errText?.let { runCatching { JSONObject(it).optString("error") }.getOrNull() }.orEmpty()
+                error(errMsg.ifBlank { "下载资源包失败 (HTTP $code)" })
+            }
+            val append = code == 206 && offset > 0L
+            var position = if (append) offset else 0L
+            if (append && target.length() != offset) {
+                java.io.RandomAccessFile(target, "rw").use { it.setLength(offset) }
+            }
+            onProgress(position)
+            connection.inputStream.use { input ->
+                FileOutputStream(target, append).buffered(64 * 1024).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var lastReport = position
+                    while (true) {
+                        onCheckActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (position + read > totalSize) error("下载数据超过资源包声明大小")
+                        output.write(buffer, 0, read)
+                        position += read
+                        if (position - lastReport >= 256 * 1024 || position == totalSize) {
+                            lastReport = position
+                            onProgress(position)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            return position
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun uploadFile(
+        id: String,
+        source: File,
+        offset: Long,
+        totalSize: Long,
+        onCheckActive: () -> Unit = {},
+        onProgress: (Long) -> Unit = {},
+    ): Long {
+        require(offset in 0L..totalSize) { "上传偏移无效" }
+        val remaining = totalSize - offset
+        if (remaining == 0L) return totalSize
+        val connection = openPeerConnection("resources/file?id=$id")
+        try {
+            connection.connectTimeout = if (network == SyncNetwork.TAILSCALE) 10_000 else 6_000
+            connection.readTimeout = 60_000
+            connection.requestMethod = "PUT"
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(remaining)
+            connection.setRequestProperty("Content-Type", "application/octet-stream")
+            connection.setRequestProperty("X-Upload-Offset", offset.toString())
+
+            var sent = offset
+            onProgress(sent)
+            FileInputStream(source).use { input ->
+                if (offset > 0L) input.channel.position(offset)
+                connection.outputStream.use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var lastReport = sent
+                    while (sent < totalSize) {
+                        onCheckActive()
+                        val want = minOf(buffer.size.toLong(), totalSize - sent).toInt()
+                        val count = input.read(buffer, 0, want)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        sent += count
+                        if (sent - lastReport >= 256 * 1024 || sent == totalSize) {
+                            lastReport = sent
+                            onProgress(sent)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+
+            val code = connection.responseCode
+            val stream = if (code == 200) connection.inputStream else connection.errorStream
+            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val jsonBody = runCatching { JSONObject(bodyText) }.getOrNull()
+            if (code == 403) error("邀请已失效或设备已解除配对，请核对电脑上的同步状态")
+            if (code == 409 && jsonBody != null && jsonBody.has("written")) {
+                throw UploadOffsetMismatchException(jsonBody.getLong("written"))
+            }
+            check(code == 200 && jsonBody != null && !jsonBody.has("error")) {
+                jsonBody?.optString("error")?.takeIf { it.isNotBlank() } ?: "上传资源包失败 (HTTP $code)"
+            }
+            return jsonBody.getLong("written")
         } finally {
             connection.disconnect()
         }

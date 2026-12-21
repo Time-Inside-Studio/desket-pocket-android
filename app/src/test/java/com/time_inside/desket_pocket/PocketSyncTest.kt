@@ -181,6 +181,45 @@ class PocketSyncTest {
             val cleared = peer.request("messages", remote.put("scope", chat).put("op", "read").put("known", JSONArray()))
             assertEquals(0, cleared.getJSONArray("ids").length())
             assertEquals(26, messages.size)
+
+            // End-to-end binary streaming + HTTP Range download resume + X-Upload-Offset upload resume
+            val cats = JSONArray(listOf("characters"))
+            val resList = peer.request("resources", json("categories" to cats, "op" to "list", "offset" to 0))
+            val resItem = resList.getJSONObject("item")
+            val dl = peer.request("resources", json("categories" to cats, "op" to "download", "hash" to resItem.getString("hash")))
+            assertEquals(true, dl.getBoolean("stream"))
+            val dlSize = dl.getLong("size")
+            val dlSha = dl.getString("archiveSha256")
+            val fullFile = folder.newFile("full.petpkg")
+            assertEquals(dlSize, peer.downloadFile(dl.getString("id"), fullFile, 0L, dlSha, dlSize))
+            val fullBytes = fullFile.readBytes()
+            assertEquals(dlSha, fullBytes.sha256())
+
+            // Simulate half-downloaded .part file and resume via HTTP Range 206
+            val split = (dlSize / 2L).toInt()
+            val partFile = folder.newFile("part.petpkg")
+            partFile.writeBytes(fullBytes.copyOfRange(0, split))
+            assertEquals(dlSize, peer.downloadFile(dl.getString("id"), partFile, split.toLong(), dlSha, dlSize))
+            assertEquals(dlSha, partFile.readBytes().sha256())
+            peer.request("resources", json("categories" to cats, "op" to "release", "id" to dl.getString("id")))
+
+            // Simulate resumable binary PUT upload with X-Upload-Offset + 409 mismatch recovery
+            val upInit = peer.request("resources", json("categories" to cats, "op" to "begin", "type" to "character", "size" to dlSize, "sha256" to dlSha))
+            assertEquals(0L, upInit.getLong("written"))
+            val upId = upInit.getString("id")
+            val firstHalf = folder.newFile("up-half.bin").apply { writeBytes(fullBytes.copyOfRange(0, split)) }
+            assertEquals(split.toLong(), peer.uploadFile(upId, firstHalf, 0L, split.toLong()))
+            val resumedMeta = peer.request("resources", json("categories" to cats, "op" to "begin", "type" to "character", "size" to dlSize, "sha256" to dlSha))
+            assertEquals(upId, resumedMeta.getString("id"))
+            assertEquals(split.toLong(), resumedMeta.getLong("written"))
+            val mismatch = assertThrows(PocketPeer.UploadOffsetMismatchException::class.java) {
+                peer.uploadFile(upId, fullFile, 0L, dlSize)
+            }
+            assertEquals(split.toLong(), mismatch.serverWritten)
+            assertEquals(dlSize, peer.uploadFile(upId, fullFile, mismatch.serverWritten, dlSize))
+            peer.request("resources", json("categories" to cats, "op" to "finish", "id" to upId))
+            peer.request("resources", json("categories" to cats, "op" to "commit"))
+
             input.write("quit\n")
             input.close()
             assertEquals(0, child.waitFor())

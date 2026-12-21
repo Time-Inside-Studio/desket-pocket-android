@@ -2,22 +2,25 @@ package com.time_inside.desket_pocket
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import java.io.File
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.Base64
-import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import org.json.JSONArray
+import org.json.JSONObject
 
 private const val resourceChunk = 512 * 1024
 private const val resourceLimit = 512L * 1024 * 1024
+private const val resumeTtlMs = 24L * 60 * 60 * 1000
 private data class LocalResource(val folder: File, val type: String, val id: String, val version: String)
 private fun resourceKey(type: String, id: String, version: String) = "$type:$id:$version"
 private fun category(type: String) = when (type) { "character" -> "characters"; "collection" -> "collections"; else -> "" }
@@ -57,6 +60,19 @@ internal fun packageContentHash(folder: File): String {
     return bytes.toByteArray().sha256()
 }
 
+private fun fileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
 private fun validateDependencies(folders: List<File>, incoming: List<File>) {
     val manifests = folders.map { JSONObject(File(it, "manifest.json").readText(Charsets.UTF_8)) }
     for (manifest in incoming.map { JSONObject(File(it, "manifest.json").readText(Charsets.UTF_8)) }) {
@@ -64,13 +80,14 @@ private fun validateDependencies(folders: List<File>, incoming: List<File>) {
         for (index in 0 until dependencies.length()) {
             val dependency = dependencies.getJSONObject(index)
             if (dependency.optBoolean("optional")) continue
-            check(manifests.indices.any { index ->
-                val candidate = manifests[index]
+            check(manifests.indices.any { idx ->
+                val candidate = manifests[idx]
                 candidate.getString("packageType") == dependency.getString("packageType") &&
                 candidate.getString("packageId") == dependency.getString("packageId") &&
                 (!dependency.has("publisherId") || candidate.getString("publisherId") == dependency.getString("publisherId")) &&
                 supportsVersion(candidate.getString("version"), dependency.getString("range")) &&
-                (!dependency.has("sha256") || packageContentHash(folders[index]) == dependency.getString("sha256")) }) { "缺少资源包必需的角色依赖" }
+                (!dependency.has("sha256") || packageContentHash(folders[idx]) == dependency.getString("sha256"))
+            }) { "缺少资源包必需的角色依赖" }
         }
     }
 }
@@ -86,7 +103,8 @@ private fun localResources(root: File, enabled: Set<String>): List<LocalResource
 }
 
 private suspend fun archiveResource(resource: LocalResource, target: File) {
-    ZipOutputStream(target.outputStream().buffered()).use { zip ->
+    val tmp = File(target.parentFile, "${target.name}.tmp")
+    ZipOutputStream(tmp.outputStream().buffered()).use { zip ->
         val files = resource.folder.walkTopDown().filter { it.isFile }.toList()
         check(files.size <= 10_003)
         var total = 0L
@@ -108,7 +126,16 @@ private suspend fun archiveResource(resource: LocalResource, target: File) {
             zip.closeEntry()
         }
     }
-    check(target.length() in 1..resourceLimit)
+    check(tmp.length() in 1..resourceLimit)
+    if (target.exists()) target.delete()
+    check(tmp.renameTo(target)) { "暂存上传资源包失败" }
+}
+
+private fun pruneStaleCache(dir: File) {
+    val cutoff = System.currentTimeMillis() - resumeTtlMs
+    dir.listFiles().orEmpty().forEach { file ->
+        if (file.lastModified() < cutoff) file.deleteRecursively()
+    }
 }
 
 internal suspend fun syncResources(
@@ -133,17 +160,20 @@ internal suspend fun syncResources(
     val shared = (0 until advertised.length()).map { advertised.getString(it) }.toSet()
     check(shared.all { it in enabled })
     if (shared.isEmpty() || listing.optBoolean("unchanged")) return@withContext 0
-    request(json("op" to "abort"))
+
     val local = inventory.filter { category(it.type) in shared }
     val localKeys = local.map { resourceKey(it.type, it.id, it.version) }.toMutableSet()
     val remoteKeys = mutableSetOf<String>()
     val previews = mutableListOf<PackagePreview>()
-    val temporary = File(context.cacheDir, "pocket-resources-${UUID.randomUUID()}").apply { check(mkdir()) }
+    val resumeDir = File(context.cacheDir, "pocket-resources-resume").apply { mkdirs(); pruneStaleCache(this) }
     var added = 0
+    val coroutine = currentCoroutineContext()
+
     try {
+        // 1. Download missing packages with binary HTTP Range resume (fallback to legacy chunked read)
         var offset = 0
         while (true) {
-            currentCoroutineContext().ensureActive()
+            coroutine.ensureActive()
             val result = if (offset == 0) listing else request(json("op" to "list", "offset" to offset))
             val item = result.optJSONObject("item") ?: break
             check(result.getInt("next") == offset + 1 && offset < 2048)
@@ -151,71 +181,175 @@ internal suspend fun syncResources(
             val type = item.getString("type"); check(category(type) in shared)
             val packageId = item.getString("id")
             val version = item.getString("version")
-            val key = resourceKey(type, packageId, version)
-            remoteKeys.add(key)
-            if (key in localKeys || packages.removed(type, packageId, version)) continue
-            val transfer = request(json("op" to "download", "hash" to item.getString("hash")))
-            val transferId = transfer.getString("id"); val size = transfer.getLong("size")
+            val contentHash = item.getString("hash")
+            val itemKey = resourceKey(type, packageId, version)
+            remoteKeys.add(itemKey)
+            if (itemKey in localKeys || packages.removed(type, packageId, version)) continue
+
+            val transfer = request(json("op" to "download", "hash" to contentHash))
+            val transferId = transfer.getString("id")
+            val size = transfer.getLong("size")
+            val archiveSha = transfer.optString("archiveSha256", "").takeIf { it.length == 64 }
+            val supportsStream = transfer.optBoolean("stream", false)
             check(size in 1..resourceLimit)
-            val file = File(temporary, "download-$offset.petpkg")
-            try {
-                file.outputStream().buffered().use { output ->
-                    var position = 0L
-                    onProgress("下载资源包 · $packageId", 0)
+
+            val partFile = File(resumeDir, "dl-$contentHash.petpkg.part")
+            val metaFile = File(resumeDir, "dl-$contentHash.meta")
+            val expectedMeta = "${archiveSha.orEmpty()}:$size"
+            var resumeOffset = 0L
+            if (partFile.exists() && metaFile.exists() && metaFile.readText(Charsets.UTF_8) == expectedMeta) {
+                val existingLen = partFile.length()
+                if (existingLen in 1..size) resumeOffset = existingLen
+            }
+            if (resumeOffset == 0L) {
+                if (partFile.exists()) partFile.delete()
+                metaFile.writeText(expectedMeta, Charsets.UTF_8)
+            }
+
+            if (supportsStream) {
+                val alreadyComplete = resumeOffset == size && (archiveSha == null || fileSha256(partFile) == archiveSha)
+                if (!alreadyComplete) {
+                    if (resumeOffset == size) {
+                        partFile.delete()
+                        resumeOffset = 0L
+                    }
+                    val finalLen = peer.downloadFile(
+                        id = transferId,
+                        target = partFile,
+                        offset = resumeOffset,
+                        expectedEtag = archiveSha,
+                        totalSize = size,
+                        onCheckActive = { coroutine.ensureActive() },
+                        onProgress = { bytes ->
+                            onProgress("下载资源包 · $packageId", ((bytes * 100L) / size).toInt().coerceIn(0, 100))
+                        },
+                    )
+                    check(finalLen == size) { "资源包下载未完成，稍后将继续续传" }
+                }
+                if (archiveSha != null && fileSha256(partFile) != archiveSha) {
+                    partFile.delete()
+                    metaFile.delete()
+                    error("下载的资源包校验不匹配，请重试")
+                }
+            } else {
+                // Legacy JSON Base64 chunked download with block-aligned resume
+                val aligned = (resumeOffset / resourceChunk) * resourceChunk
+                if (partFile.exists() && partFile.length() != aligned) {
+                    RandomAccessFile(partFile, "rw").use { it.setLength(aligned) }
+                }
+                FileOutputStream(partFile, aligned > 0L).buffered().use { output ->
+                    var position = aligned
+                    onProgress("下载资源包 · $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
                     while (position < size) {
-                        currentCoroutineContext().ensureActive()
-                        val data = Base64.getDecoder().decode(request(json("op" to "read", "id" to transferId, "offset" to position)).getString("data"))
+                        coroutine.ensureActive()
+                        val data = Base64.getDecoder().decode(
+                            request(json("op" to "read", "id" to transferId, "offset" to position)).getString("data")
+                        )
                         check(data.size.toLong() == minOf(resourceChunk.toLong(), size - position))
-                        output.write(data); position += data.size
+                        output.write(data)
+                        position += data.size
                         onProgress("下载资源包 · $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
                     }
                 }
-            } finally { request(json("op" to "release", "id" to transferId)) }
-            val coroutine = currentCoroutineContext()
-            val preview = file.inputStream().use { input -> packages.preview(input, type, { coroutine.ensureActive() }) { image ->
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(image.path, bounds); bounds.outWidth > 0 && bounds.outHeight > 0
-            } }
-            previews.add(preview)
-            file.delete()
-            check(packageContentHash(preview.stage) == item.getString("hash")) { "资源包与电脑清单不匹配" }
-            val manifest = JSONObject(File(preview.stage, "manifest.json").readText(Charsets.UTF_8))
-            check(resourceKey(type, manifest.getString("packageId"), manifest.getString("version")) == key)
-            localKeys.add(key)
-        }
-        validateDependencies(localResources(root, setOf("characters", "collections")).map { it.folder } + previews.map { it.stage }, previews.map { it.stage })
-        for (resource in local) {
-            currentCoroutineContext().ensureActive()
-            if (resourceKey(resource.type, resource.id, resource.version) in remoteKeys) continue
-            val file = File(temporary, "upload-${UUID.randomUUID()}.petpkg")
-            archiveResource(resource, file)
-            val totalSize = file.length().coerceAtLeast(1L)
-            val transfer = request(json("op" to "begin", "type" to resource.type, "size" to totalSize))
-            val id = transfer.getString("id")
-            file.inputStream().buffered().use { input ->
-                val buffer = ByteArray(resourceChunk); var position = 0L
-                onProgress("上传资源包 · ${resource.id}", 0)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer); if (count < 0) break
-                    val data = Base64.getEncoder().encodeToString(buffer.copyOf(count))
-                    val response = request(json("op" to "write", "id" to id, "offset" to position, "data" to data))
-                    position += count; check(response.getLong("written") == position)
-                    onProgress("上传资源包 · ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
+            }
+
+            val preview = partFile.inputStream().use { input ->
+                packages.preview(input, type, { coroutine.ensureActive() }) { image ->
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(image.path, bounds); bounds.outWidth > 0 && bounds.outHeight > 0
                 }
             }
-            request(json("op" to "finish", "id" to id)); file.delete()
+            previews.add(preview)
+            partFile.delete()
+            metaFile.delete()
+            runCatching { request(json("op" to "release", "id" to transferId)) }
+            check(packageContentHash(preview.stage) == contentHash) { "资源包与电脑清单不匹配" }
+            val manifest = JSONObject(File(preview.stage, "manifest.json").readText(Charsets.UTF_8))
+            check(resourceKey(type, manifest.getString("packageId"), manifest.getString("version")) == itemKey)
+            localKeys.add(itemKey)
         }
-        if (local.any { resourceKey(it.type, it.id, it.version) !in remoteKeys }) {
+
+        validateDependencies(
+            localResources(root, setOf("characters", "collections")).map { it.folder } + previews.map { it.stage },
+            previews.map { it.stage },
+        )
+
+        // 2. Upload local packages missing on desktop with binary PUT + X-Upload-Offset resume
+        var uploadedAny = false
+        for (resource in local) {
+            coroutine.ensureActive()
+            if (resourceKey(resource.type, resource.id, resource.version) in remoteKeys) continue
+            val archiveFile = File(resumeDir, "up-${resource.folder.name}.petpkg")
+            val shaFile = File(resumeDir, "up-${resource.folder.name}.sha256")
+            if (!archiveFile.exists() || !shaFile.exists() || archiveFile.length() <= 0L) {
+                archiveResource(resource, archiveFile)
+                shaFile.writeText(fileSha256(archiveFile), Charsets.UTF_8)
+            }
+            val totalSize = archiveFile.length().coerceAtLeast(1L)
+            val archiveSha = shaFile.readText(Charsets.UTF_8).trim()
+            val transfer = request(json("op" to "begin", "type" to resource.type, "size" to totalSize, "sha256" to archiveSha))
+            val id = transfer.getString("id")
+            var serverWritten = transfer.optLong("written", 0L).coerceIn(0L, totalSize)
+            val supportsStream = transfer.optBoolean("stream", false)
+
+            if (serverWritten < totalSize) {
+                if (supportsStream) {
+                    var attempts = 0
+                    while (serverWritten < totalSize) {
+                        attempts++
+                        try {
+                            serverWritten = peer.uploadFile(
+                                id = id,
+                                source = archiveFile,
+                                offset = serverWritten,
+                                totalSize = totalSize,
+                                onCheckActive = { coroutine.ensureActive() },
+                                onProgress = { bytes ->
+                                    onProgress("上传资源包 · ${resource.id}", ((bytes * 100L) / totalSize).toInt().coerceIn(0, 100))
+                                },
+                            )
+                        } catch (mismatch: PocketPeer.UploadOffsetMismatchException) {
+                            if (attempts >= 2) throw mismatch
+                            serverWritten = mismatch.serverWritten.coerceIn(0L, totalSize)
+                        }
+                    }
+                } else {
+                    // Legacy JSON Base64 chunked upload from serverWritten offset
+                    archiveFile.inputStream().use { input ->
+                        if (serverWritten > 0L) input.channel.position(serverWritten)
+                        val buffer = ByteArray(resourceChunk)
+                        var position = serverWritten
+                        onProgress("上传资源包 · ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
+                        while (position < totalSize) {
+                            coroutine.ensureActive()
+                            val count = input.read(buffer); if (count < 0) break
+                            val data = Base64.getEncoder().encodeToString(buffer.copyOf(count))
+                            val response = request(json("op" to "write", "id" to id, "offset" to position, "data" to data))
+                            position += count; check(response.getLong("written") == position)
+                            onProgress("上传资源包 · ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
+                        }
+                    }
+                }
+            }
+            request(json("op" to "finish", "id" to id))
+            archiveFile.delete()
+            shaFile.delete()
+            uploadedAny = true
+        }
+        if (uploadedAny) {
             added += request(json("op" to "commit")).getInt("added")
         }
-        for (preview in previews) { currentCoroutineContext().ensureActive(); packages.install(preview); added++ }
+        for (preview in previews) {
+            coroutine.ensureActive()
+            packages.install(preview)
+            added++
+        }
         previews.clear()
-        if (added == 0 && shared == enabled && listing.has("revision")) store.remember(key, localHash, listing.getString("revision"))
+        if (added == 0 && shared == enabled && listing.has("revision")) {
+            store.remember(key, localHash, listing.getString("revision"))
+        }
         added
     } finally {
         previews.forEach(packages::discard)
-        temporary.deleteRecursively()
-        runCatching { request(json("op" to "abort")) }
     }
 }
