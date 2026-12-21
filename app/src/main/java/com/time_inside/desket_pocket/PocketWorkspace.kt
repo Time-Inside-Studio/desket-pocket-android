@@ -692,6 +692,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         CompanionTimerControls(model)
                         SectionLabel("外观")
                         GroupedSurface {
+                            ThemeAccentSettingsCard(model = model)
+                            GroupedDivider()
                             ImmersiveBackgroundSettingsCard(
                                 model = model,
                                 onChooseImage = chooseBackgroundImage,

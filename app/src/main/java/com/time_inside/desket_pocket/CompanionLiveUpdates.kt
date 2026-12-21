@@ -57,11 +57,7 @@ internal object LiveProgressFormat {
 
     fun appAccent(context: Context, overrideColor: Int?): Int {
         if (overrideColor != null) return overrideColor
-        return if (Build.VERSION.SDK_INT >= 31) {
-            runCatching { context.getColor(android.R.color.system_accent1_500) }.getOrDefault(DEFAULT_ACCENT)
-        } else {
-            DEFAULT_ACCENT
-        }
+        return resolveAppAccentArgb(context)
     }
 
     /** Sanitizes and truncates single-line preview text for Live Updates / chips. */

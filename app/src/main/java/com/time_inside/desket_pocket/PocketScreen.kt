@@ -120,7 +120,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun PocketScreen(model: PocketViewModel) {
-    PocketTheme {
+    PocketTheme(themeAccent = model.themeAccent) {
         Box(Modifier.fillMaxSize()) {
             PocketWorkspace(model)
             if (model.showBrandIntro) {

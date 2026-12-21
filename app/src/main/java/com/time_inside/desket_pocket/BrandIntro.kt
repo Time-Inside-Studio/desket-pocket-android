@@ -41,8 +41,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val BrandCompositionWidth = 1240f
-private const val BrandMaxRenderedWidth = 620f
-private const val BrandViewportGutter = 24f
+private const val BrandMaxRenderedWidth = 460f
+private const val BrandViewportGutter = 64f
 private const val BrandLayerScale = 0.222814f
 private const val BrandVerticalSlope = 0.1025f
 private const val BrandHoldDurationMs = 500L

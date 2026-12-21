@@ -79,6 +79,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         appearance.edit { putBoolean("brandIntroSeen", true) }
     }
 
+    var themeAccent by mutableStateOf(readThemeAccentSettings(appearance))
+        private set
+
+    fun updateThemeAccent(next: ThemeAccentSettings) {
+        themeAccent = next
+        writeThemeAccentSettings(appearance, next)
+    }
+
     var immersiveBackground by mutableStateOf(
         ImmersiveBackgroundSettings(
             mode = ImmersiveBackgroundMode.entries.find { it.name == appearance.getString("immersiveBgMode", null) }

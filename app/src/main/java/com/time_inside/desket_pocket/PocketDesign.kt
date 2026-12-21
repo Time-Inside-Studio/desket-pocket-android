@@ -1,6 +1,7 @@
 package com.time_inside.desket_pocket
 
 import android.os.Build
+import androidx.compose.runtime.remember
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -346,15 +347,17 @@ private val PocketShapes = Shapes(
 )
 
 @Composable
-internal fun PocketTheme(palette: ConversationPalette? = null, content: @Composable () -> Unit) {
+internal fun PocketTheme(
+    palette: ConversationPalette? = null,
+    themeAccent: ThemeAccentSettings? = null,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val colors = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dark -> dynamicDarkColorScheme(context)
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> dynamicLightColorScheme(context)
-        dark -> PocketDarkFallback
-        else -> PocketLightFallback
+    val effectiveAccent = themeAccent ?: remember(context) {
+        readThemeAccentSettings(context.getSharedPreferences("pocket-display", android.content.Context.MODE_PRIVATE))
     }
+    val colors = resolveAppColorScheme(context, effectiveAccent, dark)
     MaterialTheme(
         colorScheme = palette?.applyTo(colors) ?: colors,
         typography = PocketTypography,
