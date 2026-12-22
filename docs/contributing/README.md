@@ -13,7 +13,9 @@
 ./gradlew :app:installDebug
 ```
 
-第二条命令将调试包安装到已连接的设备或模拟器。应用 ID 和 Kotlin 命名空间为 `com.time_inside.desket_pocket`，应用数据按安装标识隔离。
+第二条命令将调试包安装到已连接的设备或模拟器。
+
+Android 版采用 Kotlin、Jetpack Compose 与 AndroidX JavaScriptEngine。正式版应用 ID 和 Kotlin namespace 均为 `app.desket.pocket`，Debug 版应用 ID 为 `app.desket.pocket.debug`。两个版本的通知、小组件操作、应用数据及配对凭据相互独立。
 
 ## 设计与验证
 

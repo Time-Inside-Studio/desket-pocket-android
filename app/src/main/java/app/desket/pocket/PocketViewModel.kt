@@ -1,0 +1,1723 @@
+package app.desket.pocket
+
+import android.app.Application
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.edit
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal data class ChatLine(val id: String, val fromUser: Boolean, val text: String, val time: Long = 0L)
+
+internal data class ChatDraft(val dialogue: String = "", val action: String = "") {
+    val empty get() = dialogue.isBlank() && action.isBlank()
+    val preview get() = if (action.isBlank()) dialogue.trim() else listOfNotNull("【实际行动】\n${action.trim()}",
+        dialogue.trim().takeIf { it.isNotEmpty() }?.let { "【对话】\n$it" }).joinToString("\n\n")
+}
+
+internal data class PocketState(
+    val name: String = "",
+    val hunger: Int = 0,
+    val energy: Int = 0,
+    val cleanliness: Int = 0,
+    val sleeping: Boolean = false,
+    val status: String = "",
+    val messages: List<ChatLine> = emptyList(),
+    val details: JSONObject = JSONObject(),
+)
+
+internal class PocketViewModel(application: Application) : AndroidViewModel(application) {
+    var player by mutableStateOf(PresentationPlayer())
+        private set
+    var state by mutableStateOf<PocketState?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    var opening by mutableStateOf<String?>(null)
+        private set
+    var installed by mutableStateOf<CharacterEntry?>(null)
+        private set
+    var inspected by mutableStateOf<PocketState?>(null)
+        private set
+    var foreground by mutableStateOf(false)
+        private set
+    var floating by mutableStateOf(false)
+        private set
+    var overlayHidden by mutableStateOf(false)
+        private set
+    var wardrobeRequested by mutableStateOf(false)
+    private val appearance = application.getSharedPreferences("pocket-display", Application.MODE_PRIVATE)
+    var showBrandIntro by mutableStateOf(!appearance.getBoolean("brandIntroSeen", false))
+        private set
+
+    fun markBrandIntroSeen() {
+        if (!showBrandIntro) return
+        showBrandIntro = false
+        appearance.edit { putBoolean("brandIntroSeen", true) }
+    }
+
+    var themeAccent by mutableStateOf(readThemeAccentSettings(appearance))
+        private set
+
+    fun updateThemeAccent(next: ThemeAccentSettings) {
+        themeAccent = next
+        writeThemeAccentSettings(appearance, next)
+    }
+
+    var immersiveBackground by mutableStateOf(
+        ImmersiveBackgroundSettings(
+            mode = ImmersiveBackgroundMode.entries.find { it.name == appearance.getString("immersiveBgMode", null) }
+                ?: ImmersiveBackgroundMode.Recent,
+            scope = ImmersiveBackgroundScope.entries.find { it.name == appearance.getString("immersiveBgScope", null) }
+                ?: ImmersiveBackgroundScope.Home,
+            intensity = ImmersiveBackgroundIntensity.entries.find { it.name == appearance.getString("immersiveBgIntensity", null) }
+                ?: ImmersiveBackgroundIntensity.Standard,
+            collectionId = appearance.getString("immersiveBgCollectionId", "").orEmpty(),
+            customImageStamp = appearance.getLong("immersiveBgImageStamp", 0L),
+        )
+    )
+        private set
+
+    var immersiveBackdropArt by mutableStateOf<ImmersiveBackdropArt?>(null)
+        private set
+
+    fun hasCustomImmersiveImage(): Boolean = immersiveCustomImageFile(getApplication()).isFile
+
+    fun updateImmersiveBackground(next: ImmersiveBackgroundSettings) {
+        immersiveBackground = next
+        appearance.edit {
+            putString("immersiveBgMode", next.mode.name)
+            putString("immersiveBgScope", next.scope.name)
+            putString("immersiveBgIntensity", next.intensity.name)
+            putString("immersiveBgCollectionId", next.collectionId)
+            putLong("immersiveBgImageStamp", next.customImageStamp)
+        }
+    }
+
+    fun importImmersiveBackgroundImage(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { saveImmersiveCustomImage(getApplication(), uri) }
+            }.onSuccess {
+                updateImmersiveBackground(
+                    immersiveBackground.copy(
+                        mode = ImmersiveBackgroundMode.Image,
+                        customImageStamp = System.currentTimeMillis(),
+                    )
+                )
+                notice = "已更新沉浸背景图片"
+            }.onFailure { failure ->
+                notice = failure.message?.takeIf { it.isNotBlank() } ?: "导入背景图片失败"
+            }
+        }
+    }
+
+    private fun resolveImmersiveBackgroundFile(
+        settings: ImmersiveBackgroundSettings,
+        current: CharacterEntry?,
+        entries: List<CharacterEntry>,
+        groups: List<CollectionEntry>,
+    ): java.io.File? = when (settings.mode) {
+        ImmersiveBackgroundMode.Off -> null
+        ImmersiveBackgroundMode.Recent -> {
+            val target = current ?: entries.firstOrNull()
+            if (target == null) null
+            else groups.resolve(target)?.let { packages.catalog.themeBackgroundFile(it) }
+                ?: packages.portraitFile(target.key)
+        }
+        ImmersiveBackgroundMode.Collection -> {
+            val group = groups.find { it.active && it.id == settings.collectionId }
+                ?: groups.firstOrNull { it.active }
+            group?.let { packages.catalog.themeBackgroundFile(it) }
+        }
+        ImmersiveBackgroundMode.Image -> {
+            immersiveCustomImageFile(getApplication()).takeIf { it.isFile }
+        }
+    }
+    private val power = CompanionPower(application)
+    private var device by mutableStateOf(power.current())
+    val unlocked get() = device.unlocked
+    val overlayVisible get() = unlocked && floating && !overlayHidden && !foreground
+    private val active get() = unlocked && (foreground || overlayVisible)
+    fun rendering(overlay: Boolean) = if (overlay) overlayVisible else unlocked && foreground
+    var motionSettings by mutableStateOf(MotionSettings(
+        MotionMode.entries.find { it.name == appearance.getString("motionMode", null) } ?: MotionMode.Balanced,
+        appearance.getBoolean("followSaver", true), appearance.getBoolean("boostCharging", false)))
+        private set
+    val motionMode get() = motionSettings.effective(device)
+    var deepIdle by mutableStateOf(false)
+        private set
+    private var idleTimer: Job? = null
+    private var lastInteraction = 0L
+    private var runtimeActive = false
+    private var careTimer: Job? = null
+    private val quietMinutes get() = if (deepIdle) motionMode.syncMinutes else 0
+
+    fun saveMotion(settings: MotionSettings) {
+        motionSettings = settings
+        appearance.edit {
+            putString("motionMode", settings.mode.name)
+            putBoolean("followSaver", settings.followSaver)
+            putBoolean("boostCharging", settings.boostCharging)
+        }
+        scheduleIdle()
+    }
+
+    fun overlayInteraction() {
+        if (!overlayVisible) return
+        lastInteraction = SystemClock.elapsedRealtime()
+        scheduleIdle()
+    }
+
+    private fun scheduleIdle() {
+        idleTimer?.cancel()
+        val remaining = motionMode.idleMs - (SystemClock.elapsedRealtime() - lastInteraction)
+        val idle = overlayVisible && remaining <= 0
+        if (deepIdle != idle) {
+            deepIdle = idle
+            CompanionStats.idle(idle)
+            scheduleRefresh()
+            scheduleCareTimer()
+        }
+        syncSchedule.standby(quietMinutes)
+        if (overlayVisible && !idle) idleTimer = viewModelScope.launch {
+            delay(remaining)
+            scheduleIdle()
+        }
+    }
+    var overlayEnabled by mutableStateOf(appearance.getBoolean("overlayEnabled", false))
+        private set
+    var drawerOpacity by mutableIntStateOf(appearance.getInt("drawerOpacity", 72))
+        private set
+    var limitArtworkScale by mutableStateOf(appearance.getBoolean("limitArtworkScale", false))
+        private set
+
+    fun enableOverlay(enabled: Boolean) {
+        overlayEnabled = enabled
+        appearance.edit { putBoolean("overlayEnabled", enabled) }
+    }
+
+    fun setChatOpacity(percent: Int) {
+        drawerOpacity = percent.coerceIn(0, 100)
+        appearance.edit { putInt("drawerOpacity", drawerOpacity) }
+    }
+
+    fun useOriginalSize(enabled: Boolean) {
+        limitArtworkScale = enabled
+        appearance.edit { putBoolean("limitArtworkScale", enabled) }
+    }
+    private val voice = PocketVoice(viewModelScope)
+    var voiceEnabled by mutableStateOf(appearance.getBoolean("voiceSound", true))
+        private set
+    var voiceVolume by mutableStateOf(appearance.getInt("voiceVolume", 45))
+        private set
+    fun voiceSettings(enabled: Boolean, volume: Int) {
+        voiceEnabled = enabled
+        voiceVolume = volume.coerceIn(0, 100)
+        appearance.edit().putBoolean("voiceSound", enabled).putInt("voiceVolume", voiceVolume).apply()
+        if (enabled && active && voiceVolume > 0) voice.prepare(character?.voice) else voice.release()
+    }
+    var showMeters by mutableStateOf(appearance.getBoolean("showMeters", false))
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    private val drafts = mutableStateMapOf<String, ChatDraft>()
+    // The companion keeps its own selection. Only an inactive profile needs a separate isolate.
+    var conversation by mutableStateOf<CharacterEntry?>(null)
+        private set
+    private var textEngine: CoreBridge? = null
+    private var textState by mutableStateOf<PocketState?>(null)
+    val chatCharacter get() = conversation ?: currentCharacter
+    val chatState get() = textState ?: state
+    private val chatEngine get() = textEngine ?: engine
+    private val chatKey get() = "${chatCharacter?.id}:${chatState?.details?.optJSONObject("session")?.optString("id")}"
+    var draft: ChatDraft
+        get() = drafts[chatKey] ?: ChatDraft()
+        set(value) { if (value == ChatDraft()) drafts.remove(chatKey) else drafts[chatKey] = value }
+    fun draftPreview(characterId: String): String {
+        val prefix = "$characterId:"
+        for ((key, value) in drafts) {
+            if (!key.startsWith(prefix)) continue
+            val text = value.dialogue.trim().ifEmpty { value.action.trim() }
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+    var pendingStandalone by mutableStateOf(false)
+        private set
+    val overlayReply get() = if (pendingStandalone) "" else pendingReply
+    var pendingChat by mutableStateOf<ChatDraft?>(null)
+        private set
+    var pendingReply by mutableStateOf("")
+        private set
+    var libraryEntries by mutableStateOf(emptyList<CharacterEntry>())
+        private set
+    var collections by mutableStateOf(emptyList<CollectionEntry>())
+        private set
+    var currentCharacter by mutableStateOf<CharacterEntry?>(null)
+        private set
+    var conversationPalette by mutableStateOf<ConversationPalette?>(null)
+        private set
+    var packagePreview by mutableStateOf<PackagePreview?>(null)
+        private set
+    var availableModels by mutableStateOf(emptyList<String>())
+        private set
+    var notice by mutableStateOf("")
+        private set
+    var textures by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+        private set
+    var characterAvatars by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+        private set
+    var overlayVisibleBounds by mutableStateOf(OverlayVisibleBounds())
+        private set
+    var archiveDocument by mutableStateOf<Pair<String, String>?>(null)
+        private set
+    val archiveDocuments: List<ArchiveDocument> get() = (inspection ?: character)?.documents.orEmpty()
+
+    private data class Command(val method: String, val params: JSONObject, val interactive: Boolean = false,
+                               val completion: CompletableDeferred<JSONObject>? = null, val chatTarget: String? = null) {
+        var synchronized = false
+    }
+    private val library = CharacterLibrary(application)
+    private val packages = library.packages
+    private val sandbox = CoreSandbox(application)
+    private val connection = ModelConnection(application)
+    suspend fun collectionDetails(group: CollectionEntry, members: List<CharacterEntry>) = withContext(Dispatchers.IO) {
+        buildCollectionDetails(packages, group, members)
+    }
+
+    suspend fun collectionLayer(entry: CharacterEntry, group: CollectionEntry) = withContext(Dispatchers.IO) {
+        packages.collectionLayer(entry, group)
+    }
+
+    suspend fun collectionImage(group: CollectionEntry, path: String) = withContext(Dispatchers.IO) {
+        packages.catalog.image(group, path)
+    }
+
+    private val sceneChoices = application.getSharedPreferences("pocket-scenes", android.content.Context.MODE_PRIVATE)
+    fun selectedScene(id: String) = sceneChoices.getString(id, "").orEmpty()
+    fun selectScene(id: String, scene: String) { sceneChoices.edit().putString(id, scene).apply() }
+
+    fun usageRequests() = connection.usage.read()
+    var recentIssues by mutableStateOf(emptyList<String>())
+        private set
+
+    private fun recordIssue(method: String, failure: Throwable) {
+        val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
+        val status = Regex("HTTP [1-5][0-9]{2}").find(failure.message.orEmpty())?.value ?: failure.javaClass.simpleName
+        recentIssues = (listOf("$time · $method · $status") + recentIssues).take(5)
+    }
+    private val sync = PocketSync(application)
+    val receiver = PocketListener(application, viewModelScope, { currentCharacter }, { sync.devices.size }, ::relayChange, ::memberFound) {
+        queued("sync.peer", it)
+    }
+    private var meshRetryJob: Job? = null
+    private fun startMeshLoop() {
+        if (meshRetryJob?.isActive == true) return
+        if (!foreground || !unlocked || !sync.automatic || sync.needsReview || !hasSyncGroup) return
+        meshRetryJob = viewModelScope.launch {
+            while (isActive && foreground && unlocked && sync.automatic && !sync.needsReview && hasSyncGroup) {
+                if (syncing?.isActive != true) connectMissing()
+                delay(8_000L)
+            }
+        }
+    }
+    private fun stopMeshLoop() {
+        meshRetryJob?.cancel()
+        meshRetryJob = null
+    }
+    private suspend fun connectMissing() {
+        if (!foreground || !unlocked || !sync.automatic || sync.needsReview) return
+        val live = receiver.connectedDevices.map(receiver::linkedPin).toSet()
+        val added = try {
+            sync.connectMesh(live) { err -> viewModelScope.launch { recordIssue("mesh.connect", err) } }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (err: Exception) { recordIssue("mesh.connect", err); false }
+        if (added) syncSchedule.activity(active, quietMinutes)
+    }
+    private fun memberFound(pin: String) {
+        if (!active || !sync.automatic || sync.needsReview || memberRealtime(pin) || !sync.discoveryDue(pin)) return
+        if (sync.rediscovered(pin)) syncSchedule.schedule(50L, immediate = false)
+        else viewModelScope.launch { connectMissing() }
+    }
+    private fun relayChange() {
+        startMeshLoop()
+        syncSchedule.schedule(250L)
+    }
+    private fun receivedChanges() {
+        if (receiver.active) receiver.changed()
+        // A later member can supply data that earlier members have not seen yet.
+        if (sync.devices.size > 1) relayChange()
+    }
+    private fun resumeReceiver() {
+        if (foreground && unlocked && sync.automatic && !sync.needsReview) {
+            receiver.start(sync.scopes)
+            startMeshLoop()
+        } else {
+            stopMeshLoop()
+        }
+    }
+    val exchangingPeer get() = sync.exchanging
+    fun memberDetail(id: String) = sync.detail(id)
+    fun memberOnline(id: String): Boolean {
+        if (sync.memberOnline(id)) return true
+        return receiver.connectedDevices.any { receiver.linkedPin(it) == id }
+    }
+    fun memberRealtime(id: String): Boolean {
+        if (sync.memberRealtime(id)) return true
+        return receiver.connectedDevices.any { receiver.linkedPin(it) == id }
+    }
+    fun memberPlatform(id: String) = sync.memberPlatform(id)
+    val groupId get() = sync.groupId
+    val trustedPeers get() = sync.devices
+    val uniqueIncomingDevices get() = receiver.devices.filter { id ->
+        val pin = receiver.linkedPin(id)
+        pin.isEmpty() || trustedPeers.none { it.id == pin }
+    }
+    val selectedPeer get() = sync.selected
+    val hasSyncGroup get() = trustedPeers.isNotEmpty() || receiver.devices.isNotEmpty()
+    val syncTotalCount get() = trustedPeers.size + uniqueIncomingDevices.size
+    val syncOnlineCount get() = trustedPeers.count { memberOnline(it.id) } + uniqueIncomingDevices.count { it in receiver.connectedDevices }
+    val syncRealtime get() = sync.realtimeCount > 0 || receiver.connectedDevices.isNotEmpty()
+    val syncPeer get() = sync.address
+    val syncMessage get() = sync.message
+    val syncPreview get() = sync.summary
+    val syncPending get() = sync.pending
+    val syncScopes get() = sync.scopes
+    val syncAutomatic get() = sync.automatic
+    val syncNeedsReview get() = sync.needsReview
+    val syncLast get() = sync.last
+    val syncConflicts get() = sync.conflicts
+    var syncRunning by mutableStateOf(false)
+        private set
+    private var syncing: Job? = null
+    private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }, receiver::networkChanged) { periodic, minutes ->
+        backgroundSync(periodic = periodic, minutes = minutes)
+    }
+    val groupChat = GroupChat(
+        viewModelScope, sync.groups, connection::view, connection::requestAssist,
+        ::queued, ::overlayError, { receiver.changed("groups"); sync.notifyLiveChange(viewModelScope, "groups"); syncSchedule.schedule(150L) },
+    ) { progress ->
+        if (progress.dismissed) {
+            liveUpdates.dismiss(LiveActivityKind.GROUP)
+        } else {
+            val speakerEntry = libraryEntries.find {
+                it.id == progress.speakerId && it.version == progress.speakerVersion
+            } ?: libraryEntries.find { it.id == progress.speakerId }
+            val subtitle = if (progress.completed) "一起聊天已完成" else "${progress.speakerName} 发言中 (${progress.turn}/${progress.total})"
+            liveUpdates.update(
+                LiveProgressPayload(
+                    kind = LiveActivityKind.GROUP,
+                    title = progress.topic.ifBlank { "一起聊天" },
+                    subtitle = subtitle,
+                    detail = progress.lastLine,
+                    step = progress.turn,
+                    totalSteps = progress.total,
+                    completed = progress.completed,
+                    accentColor = conversationPalette?.accent?.toArgb(),
+                    avatarKey = speakerEntry?.key ?: currentCharacter?.key,
+                ),
+            )
+        }
+    }
+    val needsWorkerSync get() = !active && sync.automaticReady && !syncRunning
+    val needsWorkerCare get() = !active && !checkingCare
+
+    private suspend fun queued(method: String, params: JSONObject = JSONObject()): JSONObject {
+        val completion = CompletableDeferred<JSONObject>()
+        queue.send(Command(method, params, completion = completion))
+        return try { completion.await() } finally { completion.cancel() }
+    }
+
+    fun backgroundSync(manual: Boolean = false, periodic: Boolean = false, minutes: Int = 0): Job {
+        syncing?.takeIf { it.isActive }?.let { return it }
+        syncSchedule.pauseTimer()
+        return viewModelScope.launch {
+            syncRunning = true
+            var syncLiveShown = false
+            try {
+                queued("sync.ready")
+                CompanionStats.syncAttempts++
+                val failed = sync.reconcile(
+                    currentCharacter,
+                    manual,
+                    read = { queued("sync.snapshot", json("scope" to it)) },
+                    apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
+                    refresh = { queued("sync.library"); receivedChanges() },
+                    onChange = ::receivedChanges,
+                    onProgress = { subtitle, detail, percent, indeterminate ->
+                        syncLiveShown = true
+                        liveUpdates.update(
+                            LiveProgressPayload(
+                                kind = LiveActivityKind.SYNC,
+                                title = "设备同步",
+                                subtitle = subtitle,
+                                detail = detail,
+                                percent = percent,
+                                indeterminate = indeterminate,
+                                accentColor = conversationPalette?.accent?.toArgb(),
+                                avatarKey = currentCharacter?.key,
+                            ),
+                            throttleMs = if (percent != null && percent in 1..99) 700L else 0L,
+                        )
+                    },
+                    periodic = periodic, minutes = minutes, onFailure = ::recordIssue,
+                    onConnected = syncSchedule::watchConnected,
+                )
+                if (failed.isNotEmpty()) CompanionStats.syncFailures++
+                if (syncLiveShown) {
+                    val summary = if (failed.isNotEmpty()) "有 " + failed.size + " 台设备未完成同步"
+                        else sync.message.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: "同步完成"
+                    liveUpdates.update(
+                        LiveProgressPayload(
+                            kind = LiveActivityKind.SYNC,
+                            title = "设备同步",
+                            subtitle = summary,
+                            percent = 100,
+                            completed = true,
+                            accentColor = conversationPalette?.accent?.toArgb(),
+                            avatarKey = currentCharacter?.key,
+                        ),
+                    )
+                }
+                syncSchedule.completed(failed.isEmpty())
+            } catch (cancelled: CancellationException) {
+                if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
+                throw cancelled
+            } catch (_: Exception) {
+                if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
+                CompanionStats.syncFailures++
+                if (syncOnlineCount == 0) {
+                    sync.report(if (sync.automatic) "部分设备暂时无法连接，稍后会自动重试" else "暂时联系不上组内设备，请检查对方是否开启同步")
+                }
+                syncSchedule.completed(false)
+            } finally { syncRunning = false }
+        }.also { syncing = it }
+    }
+    var modelSettings by mutableStateOf(connection.view())
+        private set
+    private var inspection: CharacterAssets? = null
+    private var character: CharacterAssets? = null
+    private var textureBudgets = emptyMap<String, Long>()
+    private val queue = Channel<Command>(Channel.UNLIMITED)
+    private var engine: CoreBridge? = null
+    private var refresh: Job? = null
+    var careStage = false
+    var careOverlayBusy = false
+    var openCompanion by mutableStateOf(false)
+    var openGroups by mutableStateOf(false)
+    var openSync by mutableStateOf(false)
+    val companionTimer = (application as PocketApplication).companionTimer
+    val liveUpdates = (application as PocketApplication).liveUpdates
+    private var chatLiveTarget: CharacterEntry? = null
+    private var chatLivePosted = false
+    private var chatLiveTimer: Job? = null
+    var widgetSharing by mutableStateOf(appearance.getBoolean("widgetSharing", false))
+        private set
+    var openCare by mutableStateOf<String?>(null)
+    var careNotifications by mutableStateOf(appearance.getBoolean("careNotifications", false))
+        private set
+    private var careScheduled: Boolean? = null
+    private var checkingCare = false
+
+    fun enableCareNotifications(enabled: Boolean) {
+        careNotifications = enabled
+        appearance.edit { putBoolean("careNotifications", enabled) }
+        scheduleCare()
+    }
+
+    private fun scheduleCare() {
+        scheduleCareTimer()
+        val care = state?.details?.optJSONObject("proactive")
+        val enabled = careNotifications && modelSettings.optBoolean("enabled") && care?.optJSONObject("config")?.optBoolean("enabled") == true
+        val next = if (enabled) care?.optLong("next") ?: 0L else 0L
+        if (appearance.getLong("careNext", 0L) != next) appearance.edit { putLong("careNext", next) }
+        if (careScheduled != enabled) {
+            PocketCareWorker.schedule(getApplication(), enabled)
+            careScheduled = enabled
+        }
+    }
+
+    private fun scheduleCareTimer() {
+        careTimer?.cancel()
+        val care = state?.details?.optJSONObject("proactive") ?: return
+        if (!active || !modelSettings.optBoolean("enabled") || care.optJSONObject("config")?.optBoolean("enabled") != true) return
+        val due = care.optLong("next")
+        if (due <= 0) return
+        careTimer = viewModelScope.launch {
+            delay((due - System.currentTimeMillis()).coerceAtLeast(1000L))
+            while (active) {
+                if (canDeliverCare()) viewModelScope.launch { checkCare() }
+                delay(if (deepIdle) 900_000L else 60_000L)
+            }
+        }
+    }
+
+    private fun scheduleRefresh() {
+        refresh?.cancel()
+        if (!active || state == null) return
+        val period = if (deepIdle) 900_000L else 60_000L
+        val boundary = state?.details?.optLong("sleepBoundary") ?: 0L
+        val remaining = boundary - System.currentTimeMillis()
+        refresh = viewModelScope.launch {
+            delay(if (remaining in 1..period) remaining else period)
+            if (active && engine != null && !busy) queue.trySend(Command("role.refresh", JSONObject()))
+            else scheduleRefresh()
+        }
+    }
+
+    private fun canDeliverCare(): Boolean {
+        if (busy || pendingChat != null || !draft.empty || !modelSettings.optBoolean("enabled")) return false
+        if (unlocked && foreground) return careStage && !chatVisible
+        if (overlayVisible) return !careOverlayBusy
+        return careNotifications && PocketNotices.careAllowed(getApplication())
+    }
+
+    suspend fun checkCare() {
+        if (checkingCare) return
+        checkingCare = true
+        try {
+            queued("care.ready")
+            val bridge = engine ?: return
+            val entry = currentCharacter ?: return
+            val config = state?.details?.optJSONObject("proactive") ?: return
+            if (!config.getJSONObject("config").optBoolean("enabled") || config.optLong("next") > System.currentTimeMillis() || !canDeliverCare()) return
+            val model = modelSettings
+            if (!queued("proactive.due").optBoolean("due")) return
+            val desktop = sync.desktopHandlesCare(entry)
+            if (bridge !== engine || model !== modelSettings) return
+            val prepared = queued("proactive.prepare", json("desktop" to desktop, "key" to entry.key))
+            val body = prepared.optJSONObject("body") ?: return
+            val finish = json("id" to prepared.getString("id"))
+            if (bridge === engine && model === modelSettings && canDeliverCare()) {
+                try {
+                    val response = withContext(Dispatchers.IO) { connection.requestAssist(body, model.getString("baseUrl"), entry.id, "care") }
+                    finish.put("response", response)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { finish.put("failed", true) }
+            } else finish.put("cancel", true)
+            if (bridge === engine) queued("proactive.finish", finish)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return }
+        finally { checkingCare = false }
+    }
+
+    private val assistPreferences = application.getSharedPreferences("pocket-chat-assist", Application.MODE_PRIVATE)
+    var assistSettings by mutableStateOf(JSONObject(assistPreferences.getString("options", "{}") ?: "{}"))
+        private set
+    val assistPrompts: JSONObject get() = json(
+        "global" to JSONObject(assistPreferences.getString("global", "{}") ?: "{}"),
+        "character" to JSONObject(chatCharacter?.id?.let { assistPreferences.getString("role:$it", "{}") } ?: "{}"),
+    )
+    var generatingTitle by mutableStateOf<String?>(null)
+        private set
+    private var chatVisible by mutableStateOf(false)
+    var completionReady by mutableStateOf(false)
+    private data class AssistInput(val key: String, val session: String, val last: String?, val prefix: String,
+                                   val settings: JSONObject, val model: JSONObject)
+    private var recommended by mutableStateOf<Pair<AssistInput, List<String>>?>(null)
+    private val suggestionsByTurn = SuggestionCache<AssistInput>(viewModelScope)
+    private var predicted by mutableStateOf<Pair<AssistInput, String>?>(null)
+    val suggestions get() = recommended?.takeIf { it.first == assistInput("suggest") }?.second.orEmpty()
+    val completion get() = predicted?.takeIf { it.first == assistInput("complete") }?.second.orEmpty()
+
+    fun assistVisible(visible: Boolean) { chatVisible = visible }
+
+    fun saveAssistSettings(value: JSONObject, prompts: JSONObject) {
+        for (kind in listOf("title", "suggest", "complete")) {
+            val name = value.getJSONObject(kind).getString("model")
+            if (listOf("global", "character").any { group ->
+                    val text = prompts.getJSONObject(group).getString(kind)
+                    text.length > 2000 || '\u0000' in text
+                }) { notice = "提示词须为 2000 字以内的文字"; return }
+            if (name.length > 500 || name.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+                notice = "请检查对话辅助模型名称"
+                return
+            }
+        }
+        assistPreferences.edit {
+            putString("options", value.toString())
+            putString("global", prompts.getJSONObject("global").toString())
+            chatCharacter?.id?.let { putString("role:$it", prompts.getJSONObject("character").toString()) }
+        }
+        assistSettings = value
+        notice = "已保存对话辅助设置"
+    }
+
+    private fun assistInput(kind: String, visibleOnly: Boolean = true): AssistInput? {
+        if ((visibleOnly && (!chatVisible || !foreground || !unlocked)) || pendingChat != null || !modelSettings.optBoolean("enabled") ||
+            assistSettings.optJSONObject(kind)?.optBoolean("enabled") != true) return null
+        val current = chatState ?: return null
+        val info = current.details.getJSONObject("session")
+        val session = info.getString("id")
+        val last = current.messages.lastOrNull()
+        if (kind == "suggest" && ((visibleOnly && !draft.empty) || last?.fromUser == true)) return null
+        if (kind == "complete" && (!completionReady || draft.dialogue.isBlank() || draft.preview.length >= 2000)) return null
+        val key = "${chatCharacter?.key}:${info.optLong("createdAt")}:${info.optLong("messageCount")}"
+        return AssistInput(key, session, last?.id, if (kind == "complete") draft.dialogue else "", assistSettings, modelSettings)
+    }
+
+    private suspend fun recommendations(input: AssistInput) = suggestionsByTurn.get(input) {
+        val result = assist("suggest", input.session) { input == assistInput("suggest", visibleOnly = false) }
+        val choices = result.getJSONArray("suggestions")
+        List(choices.length()) { choices.getString(it) }
+    }
+
+    private suspend fun assist(kind: String, sessionId: String, prefix: String = "", valid: () -> Boolean): JSONObject {
+        val bridge = checkNotNull(chatEngine)
+        val params = json("characterId" to chatCharacter?.id, "kind" to kind, "sessionId" to sessionId, "prefix" to prefix, "settings" to assistSettings, "prompts" to assistPrompts)
+        val prepared = queued("assist.prepare", params)
+        check(bridge === chatEngine && valid()) { "会话已更新" }
+        val baseUrl = modelSettings.getString("baseUrl")
+        val character = checkNotNull(chatCharacter).id
+        val response = withContext(Dispatchers.IO) {
+            connection.requestAssist(prepared.getJSONObject("body"), baseUrl, character, kind)
+        }
+        check(bridge === chatEngine && valid()) { "会话已更新" }
+        return queued("assist.finish", params.put("revision", prepared.getString("revision")).put("response", response))
+    }
+
+    private fun observeAssist(kind: String) = viewModelScope.launch {
+        var nextSample = 0L
+        snapshotFlow { assistInput(kind) }.collectLatest { input ->
+            if (kind == "suggest") recommended = null else predicted = null
+            if (input == null) { nextSample = 0L; return@collectLatest }
+            if (kind == "complete") {
+                if (nextSample == 0L) nextSample = SystemClock.elapsedRealtime() + 1200
+                delay((nextSample - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                nextSample = SystemClock.elapsedRealtime() + 1200
+            }
+            try {
+                if (kind == "suggest") {
+                    val choices = recommendations(input)
+                    if (input == assistInput(kind)) recommended = input to choices
+                } else {
+                    val result = assist(kind, input.session, input.prefix) { input == assistInput(kind) }
+                    if (input == assistInput(kind)) predicted = input to result.getString("suffix").take((2000 - draft.preview.length).coerceAtLeast(0))
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { return@collectLatest }
+        }
+    }
+
+    fun acceptCompletion() {
+        val suffix = completion
+        if (suffix.isNotEmpty()) {
+            completionReady = false
+            draft = draft.copy(dialogue = (draft.dialogue + suffix).take(2000))
+        }
+    }
+
+    fun regenerateTitle(sessionId: String, automatic: Boolean = false) {
+        if (generatingTitle != null || pendingChat != null) return
+        val settings = assistSettings
+        val model = modelSettings
+        generatingTitle = sessionId
+        viewModelScope.launch {
+            try {
+                assist("title", sessionId) { settings === assistSettings && model === modelSettings }
+                if (!automatic) notice = "已更新会话标题"
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { if (!automatic) notice = failure.message ?: "标题生成失败" }
+            finally { generatingTitle = null }
+        }
+    }
+
+    init {
+        if (!widgetSharing) CompanionWidget.clear(application)
+        power.start { next, clockChanged ->
+            val previous = device
+            device = next
+            if (previous.unlocked != unlocked) syncActivity()
+            else if (previous != next) scheduleIdle()
+            if (clockChanged && active) {
+                queue.trySend(Command("role.refresh", JSONObject()))
+                scheduleCareTimer()
+            }
+        }
+        observeAssist("suggest")
+        observeAssist("complete")
+        viewModelScope.launch {
+            snapshotFlow {
+                val bg = immersiveBackground
+                val cur = currentCharacter
+                val entries = libraryEntries
+                val groups = collections
+                listOf(bg, cur, entries, groups)
+            }.collectLatest {
+                val settings = immersiveBackground
+                val current = currentCharacter
+                val entries = libraryEntries
+                val groups = collections
+                if (settings.mode == ImmersiveBackgroundMode.Off) {
+                    immersiveBackdropArt = null
+                    return@collectLatest
+                }
+                val file = withContext(Dispatchers.IO) {
+                    resolveImmersiveBackgroundFile(settings, current, entries, groups)
+                }
+                if (file == null) {
+                    immersiveBackdropArt = null
+                    return@collectLatest
+                }
+                val key = "${file.absolutePath}:${file.lastModified()}:${settings.customImageStamp}"
+                if (immersiveBackdropArt?.sourceKey == key) return@collectLatest
+                immersiveBackdropArt = withContext(Dispatchers.Default) {
+                    buildImmersiveBackdropArt(file, key)
+                }
+            }
+        }
+        viewModelScope.launch {
+            for (command in queue) {
+                try {
+                    if (command.completion != null) {
+                        if (command.completion.isActive) try {
+                            command.completion.complete(withTimeout(30_000L) { syncLocal(command) })
+                        } catch (failure: Exception) { command.completion.completeExceptionally(failure) }
+                        continue
+                    }
+                    val timeout = when (command.method) {
+                        "runtime.start", "character.chat", "character.select", "character.inspect", "package.preview", "package.uninstall" -> 120_000L
+                        "chat.send", "model.list", "model.test", "memory.extract", "memory.remember" -> 60_000L
+                        else -> 30_000L
+                    }
+                    withTimeout(timeout) { execute(command) }
+                    if (syncDelay(command.method) != null || command.method in setOf("character.select", "character.stop")) {
+                        val hintKind = when (command.method) {
+                            "role.action" -> "care"
+                            "wardrobe.confirm" -> "wardrobe"
+                            "chat.send" -> "messages"
+                            else -> null
+                        }
+                        if (receiver.active) receiver.changed(hintKind)
+                        sync.notifyLiveChange(viewModelScope, hintKind)
+                    }
+                    if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
+                    else if (!command.synchronized && command.interactive && (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
+                        syncDelay(command.method)?.let { syncSchedule.schedule(it) }
+                    }
+                } catch (rejected: CommandRejected) {
+                    recordIssue(command.method, rejected)
+                    error = rejected.message.orEmpty()
+                } catch (timeout: TimeoutCancellationException) {
+                    recordIssue(command.method, timeout)
+                    failed(command, "操作超时，请重试。")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    recordIssue(command.method, failure)
+                    failed(command, failure.localizedMessage ?: "操作暂时无法完成。")
+                } finally {
+                    if (command.method == "chat.send") {
+                        val sent = pendingChat
+                        val key = command.params.getString("draftKey")
+                        if (sent != null && drafts[key]?.empty != false) drafts[key] = sent
+                        pendingChat = null
+                        pendingReply = ""
+                    }
+                    if (command.method == "runtime.start" && isActive && currentCharacter == null) {
+                        companionTimer.end()
+                        updateWidget()
+                    }
+                    opening = null
+                    if (command.interactive) busy = false
+                }
+            }
+        }
+        busy = true
+        queue.trySend(Command("runtime.start", JSONObject(), interactive = true))
+    }
+
+    fun displayMeters(show: Boolean) {
+        showMeters = show
+        appearance.edit().putBoolean("showMeters", show).apply()
+    }
+
+    fun shareWidget(enabled: Boolean) {
+        widgetSharing = enabled
+        appearance.edit { putBoolean("widgetSharing", enabled) }
+        updateWidget()
+    }
+
+    private fun updateWidget() {
+        val entry = currentCharacter
+        val snapshot = state
+        if (widgetSharing && entry != null && snapshot != null) CompanionWidget.update(getApplication(), entry, snapshot)
+        else CompanionWidget.clear(getApplication())
+    }
+
+    fun overlayError(message: String) { error = message }
+
+    fun overlay(enabled: Boolean) {
+        if (floating == enabled) return
+        floating = enabled
+        overlayHidden = false
+        if (!foreground) syncActivity()
+    }
+
+    fun setHidden(hidden: Boolean) {
+        if (!floating || hidden == overlayHidden) return
+        overlayHidden = hidden
+        if (!foreground) syncActivity()
+    }
+
+    fun activity(visible: Boolean) {
+        if (foreground == visible) return
+        foreground = visible
+        if (visible) {
+            refreshAvatars(libraryEntries)
+            if (chatLiveTarget == null) liveUpdates.dismiss(LiveActivityKind.CHAT)
+        } else {
+            chatLiveTarget?.let { target ->
+                chatLivePosted = true
+                liveUpdates.update(
+                    LiveProgressPayload(
+                        kind = LiveActivityKind.CHAT,
+                        title = target.name,
+                        subtitle = if (pendingReply.isBlank()) "正在思考回复…" else "正在回复…",
+                        detail = pendingReply,
+                        indeterminate = true,
+                        accentColor = conversationPalette?.accent?.toArgb(),
+                        avatarKey = target.key,
+                    ),
+                )
+            }
+        }
+        syncActivity()
+    }
+
+    private fun syncActivity() {
+        if (!foreground || !unlocked) { stopMeshLoop(); receiver.stop() } else resumeReceiver()
+        val wasIdle = deepIdle
+        if (overlayVisible) lastInteraction = SystemClock.elapsedRealtime()
+        if (!active) syncSchedule.activity(false)
+        scheduleIdle()
+        if (runtimeActive != active) {
+            runtimeActive = active
+            if (active) syncSchedule.activity(true, resumeMinutes = if (overlayVisible) motionMode.syncMinutes else 0)
+            if (active && voiceEnabled) voice.prepare(character?.voice) else voice.stop()
+            player.activity(active && engine != null, SystemClock.elapsedRealtime())
+            queue.trySend(Command("runtime.activity", json("active" to active)))
+        } else if (active && foreground) {
+            syncSchedule.schedule(0L)
+            if (wasIdle) queue.trySend(Command("role.refresh", JSONObject()))
+        }
+        scheduleRefresh()
+        scheduleCareTimer()
+    }
+
+    fun action(action: String) = interactive("role.action", json("action" to action))
+
+    fun touch(x: Float, y: Float) = interactive("role.touch", json("x" to x.toDouble(), "y" to y.toDouble()))
+
+    fun edgePose(pose: String?): Boolean = engine != null && queue.trySend(Command("overlay.edge", json("pose" to pose))).isSuccess
+
+    fun send(outgoing: ChatDraft = draft, fromOverlay: Boolean = false): Boolean {
+        if (outgoing.empty || busy || pendingChat != null) return false
+        if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）。"; return false }
+        val key = if (fromOverlay) "${currentCharacter?.id}:${state?.details?.optJSONObject("session")?.optString("id")}" else chatKey
+        val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to key)
+        pendingStandalone = !fromOverlay && conversation != null
+        pendingChat = outgoing
+        if (!fromOverlay) draft = ChatDraft()
+        if (interactive("chat.send", params, fromOverlay = fromOverlay)) return true
+        pendingChat = null
+        if (!fromOverlay) draft = outgoing
+        return false
+    }
+    fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params, requireForeground = method != "sync.pair")
+
+    suspend fun messagePreviews(entries: List<CharacterEntry>) = withContext(Dispatchers.IO) {
+        entries.mapNotNull { entry ->
+            runCatching {
+                val save = PocketProfile(getApplication(), entry.id).load() ?: return@runCatching null
+                val active = save.rows("sessions").find { it.optJSONObject("info")?.optString("id") == save.optString("activeSessionId") }
+                val last = (active ?: save).rows("messages").lastOrNull() ?: return@runCatching null
+                entry.id to (last.optString("text") to last.optLong("time"))
+            }.getOrNull()
+        }.toMap()
+    }
+
+    fun openChat(key: String) = command("character.chat", json("key" to key))
+
+    fun leaveChat() {
+        queue.trySend(Command("chat.leave", JSONObject()))
+    }
+
+    private fun releaseChat() {
+        textEngine?.close()
+        textEngine = null
+        textState = null
+        conversation = null
+    }
+
+    private fun acceptChat(result: CoreBridge.Result) {
+        val view = checkNotNull(result.view)
+        val next = decodeState(view)
+        if (view.optString("notice").isNotBlank()) notice = view.optString("notice")
+        if (textEngine != null) textState = next
+        else {
+            state = next
+            publishSystemState(next)
+        }
+    }
+
+    fun selectCharacter(key: String) = command("character.select", json("key" to key))
+    suspend fun previewTextures(scene: Scene, thumbnail: Boolean): Map<String, ImageBitmap> {
+        val source = character ?: return emptyMap()
+        val current = textures
+        val budgets = textureBudgets
+        return withContext(Dispatchers.IO) {
+            val ids = scene.layers.map { it.asset }.distinct()
+            val budget = if (thumbnail) (524_288L / ids.size.coerceAtLeast(1)).coerceIn(131_072L, 262_144L)
+            else (16_777_216L / ids.size.coerceAtLeast(1)).coerceIn(2_097_152L, 4_194_304L)
+            buildMap {
+                for (id in ids) {
+                    val reusable = current[id]?.takeIf { thumbnail || (budgets[id] ?: 0L) >= budget }
+                    (reusable ?: source.texture(id, budget))?.let { put(id, it) }
+                }
+            }
+        }
+    }
+    fun inspectCharacter(key: String) = command("character.inspect", json("key" to key))
+    fun clearInspection() {
+        inspection = null
+        inspected = null
+        archiveDocument = null
+    }
+    fun dismissInstallation() { installed = null }
+    fun dismissError() { error = null }
+    fun preview(uri: Uri) = interactive("package.preview", json("uri" to uri.toString()), requireForeground = false)
+    fun dismissNotice() { notice = "" }
+    fun closeDocument() { archiveDocument = null }
+    fun refreshReminders() { state?.let(::publishSystemState) }
+
+    private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true, fromOverlay: Boolean = false): Boolean {
+        val chatTarget = conversation?.key?.takeIf { !fromOverlay &&
+            (method == "chat.send" || method.startsWith("session.") || method.startsWith("memory.")) }
+        if (busy || requireForeground && !active) return false
+        if (chatTarget == null && engine == null && !method.startsWith("package.") && !method.startsWith("model.") && !method.startsWith("sync.") &&
+            !method.startsWith("character.") && method != "archive.read") return false
+        if (chatTarget == null && method != "character.chat") overlayInteraction()
+        notice = ""
+        error = null
+        busy = true
+        if (queue.trySend(Command(method, params, interactive = true, chatTarget = chatTarget)).isSuccess) return true
+        busy = false
+        return false
+    }
+
+    private fun failed(command: Command, message: String) {
+        val method = command.method
+        error = message
+        if (command.chatTarget != null && textEngine != null) {
+            releaseChat()
+            return
+        }
+        if (method.startsWith("sync.")) return
+        if (method.startsWith("package.") || method.startsWith("model.") || method.startsWith("character.") && method != "character.privacy" ||
+            method == "archive.read" || method == "runtime.start") {
+            if (engine == null) sandbox.close()
+            return
+        }
+        releaseCharacter()
+    }
+
+    private fun releaseCharacter() {
+        releaseChat()
+        voice.release()
+        engine?.close()
+        engine = null
+        sandbox.close()
+        state = null
+        scheduleRefresh()
+        character = null
+        currentCharacter = null
+        conversationPalette = null
+        scheduleCare()
+        sync.characterChanged(null)
+        textures = emptyMap()
+        textureBudgets = emptyMap()
+        overlayVisibleBounds = OverlayVisibleBounds()
+        player.activity(false, SystemClock.elapsedRealtime())
+        companionTimer.end()
+        updateWidget()
+    }
+
+    private suspend fun readSync(scope: JSONObject): JSONObject = if (scope.getString("kind") == "model") portableModel(modelSettings)
+        else checkNotNull(engine?.call("sync.read", json("scope" to scope))?.view?.getJSONObject("value")) { "请先启动目标角色" }
+
+    private suspend fun writeSync(scope: JSONObject, value: JSONObject) {
+        val kind = scope.getString("kind")
+        if (kind == "model" || kind == "credentials") {
+            check(!modelSettings.optBoolean("hasKey") || modelSettings.getString("baseUrl") == value.getString("baseUrl")) {
+                "接口地址已改变，请先在链接与模型中清除旧密钥，或手动配置新服务"
+            }
+            val key = if (kind == "credentials") value.getString("apiKey") else ""
+            execute(Command("model.save", portableModel(value).put("apiKey", key).put("clear", false)))
+        } else {
+            val result = checkNotNull(engine).call("sync.apply", json("scope" to scope, "value" to value))
+            applyResult(checkNotNull(engine), result)
+            clearInspection()
+        }
+    }
+
+    private suspend fun syncLocal(command: Command): JSONObject {
+        when (command.method) {
+            "proactive.due" -> return checkNotNull(engine?.call(command.method, command.params)?.view)
+            "proactive.prepare" -> {
+                if (!canDeliverCare() || currentCharacter?.key != command.params.optString("key")) return JSONObject()
+                val prepared = checkNotNull(engine?.call(command.method, command.params)?.view)
+                prepared.optJSONObject("state")?.let { state = decodeState(it); scheduleCare() }
+                return prepared
+            }
+            "proactive.finish" -> {
+                val background = !active
+                if (!canDeliverCare()) command.params.put("cancel", true)
+                val current = checkNotNull(engine)
+                val result = current.call(command.method, command.params.put("background", background))
+                applyResult(current, result)
+                val text = result.view?.optString("careMessage").orEmpty()
+                if (background && text.isNotEmpty() && careNotifications && !active) {
+                    PocketNotices.care(getApplication(), checkNotNull(currentCharacter).id, checkNotNull(state).name, text)
+                }
+                return JSONObject()
+            }
+            "assist.prepare", "assist.finish" -> {
+                check(chatCharacter?.id == command.params.getString("characterId")) { "会话已更新" }
+                val result = checkNotNull(chatEngine).call(command.method, command.params)
+                if (command.method == "assist.finish" && command.params.getString("kind") == "title") {
+                    acceptChat(result)
+                    return JSONObject()
+                }
+                return checkNotNull(result.view)
+            }
+            "group.prompt", "group.remember" -> {
+                val params = command.params
+                val person = params.optJSONObject("participant")
+                val entry = person?.let { target -> libraryEntries.find {
+                    it.id == target.getString("characterId") && it.version == target.getString("version")
+                } ?: error("请先安装参与角色的对应版本") }
+                if (command.method == "group.prompt") {
+                    if (entry != null) params.put("speaker", withContext(Dispatchers.IO) {
+                        val saved = PocketProfile(getApplication(), entry.id).load()
+                        val speaker = packages.roleText(entry)
+                        collections.resolve(entry)?.let { speaker.put("collection", packages.catalog.read(it)) }
+                        speaker.put("preferences", saved?.optJSONObject("state")?.optJSONObject("character"))
+                            .put("book", saved?.optJSONObject("book"))
+                    })
+                    return engine?.call(command.method, params)?.view ?: sandbox.prompt(params, connection)
+                }
+                requireNotNull(entry)
+                if (entry.id == currentCharacter?.id) {
+                    val current = checkNotNull(engine)
+                    applyResult(current, current.call(command.method, params))
+                } else {
+                    val assets = withContext(Dispatchers.IO) { packages.load(entry.key) }
+                    val (editor, _) = sandbox.open(assets, connection, textOnly = true)
+                    editor.use { it.call(command.method, params) }
+                }
+            }
+            "sync.peer" -> {
+                check(foreground && unlocked && receiver.accepts(command.params)) { "接收已结束" }
+                val route = command.params.optString("route")
+                val body = command.params.optJSONObject("body")
+                if (route != "groups" && body?.optJSONObject("scope")?.optString("kind") == "model") {
+                    val target = body.getJSONObject("scope")
+                    val value = readSync(target)
+                    val revision = syncHash(value)
+                    if (route == "apply") {
+                        check(body.getString("revision") == revision) { "模型设置已变化，请重新同步" }
+                        writeSync(target, body.getJSONObject("value"))
+                        return json("state" to "applied")
+                    }
+                    check(route == "read" || route == "revision")
+                    if (body.optString("knownRevision") == revision) return json("unchanged" to true, "revision" to revision)
+                    return json("revision" to revision, "value" to value)
+                }
+                if (route == "groups") return sync.groups.receive(command.params.getJSONObject("body"))
+                if (command.params.optBoolean("refresh")) {
+                    refreshLibrary()
+                    return JSONObject()
+                }
+                val bridge = checkNotNull(engine) { "请先打开目标角色" }
+                val result = bridge.call("sync.peer", command.params)
+                val view = checkNotNull(result.view)
+                if (view.has("session")) {
+                    applyResult(bridge, result)
+                    syncSchedule.schedule(0L)
+                }
+                return view.getJSONObject("peerResponse")
+            }
+            "sync.snapshot" -> return readSync(command.params.getJSONObject("scope"))
+            "sync.receive" -> {
+                val scope = command.params.getJSONObject("scope")
+                if (scope.getString("kind") != "messages") {
+                    check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
+                }
+                writeSync(scope, command.params.getJSONObject("value"))
+                receivedChanges()
+            }
+            "sync.library" -> refreshLibrary()
+        }
+        return JSONObject()
+    }
+
+    private suspend fun paletteFor(entry: CharacterEntry): ConversationPalette? {
+        val group = collections.resolve(entry) ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { packages.catalog.resource(group, "theme")?.conversationPalette() }.getOrNull()
+        }
+    }
+
+    private suspend fun refreshLibrary() {
+        val (entries, groups) = withContext(Dispatchers.IO) { packages.entries() to packages.collections() }
+        libraryEntries = entries
+        collections = groups
+        val current = currentCharacter
+        conversationPalette = current?.let { paletteFor(it) }
+        if (current != null) engine?.let { bridge ->
+            val group = withContext(Dispatchers.IO) { groups.resolve(current)?.let(packages.catalog::read) }
+            applyResult(bridge, bridge.call("collection.reload", json("group" to group)))
+        }
+        characterAvatars = characterAvatars.filterKeys { key -> entries.any { it.key == key } }
+        if (foreground) refreshAvatars(entries)
+    }
+
+    private suspend fun stopCharacter() {
+        val current = engine
+        current?.call("runtime.save")
+        withContext(Dispatchers.IO) { library.select(null) }
+        try { current?.call("runtime.close") } finally { releaseCharacter() }
+    }
+
+    private suspend fun uninstall(key: String) {
+        val entry = libraryEntries.find { it.key == key }
+        val name = entry?.name ?: collections.find { it.key == key }?.name ?: error("资源包列表已更新")
+        syncSchedule.pause()
+        try {
+            syncing?.cancelAndJoin()
+            if (currentCharacter?.key == key) stopCharacter()
+            else if (library.selected() == key) withContext(Dispatchers.IO) { library.select(null) }
+            if (inspection?.entry?.key == key) clearInspection()
+            if (installed?.key == key) dismissInstallation()
+            withContext(Dispatchers.IO) { packages.uninstall(key) }
+            notice = "已卸载 $name"
+        } finally {
+            syncSchedule.activity(active, quietMinutes)
+            refreshLibrary()
+        }
+    }
+
+    private suspend fun execute(command: Command) {
+        val direct = command.chatTarget != null
+        if (direct && command.chatTarget != conversation?.key) return
+        val bridge = if (direct) chatEngine else engine
+        if (command.method.startsWith("sync.")) {
+            if (command.method == "sync.now") { backgroundSync(manual = true); return }
+            syncSchedule.pause()
+            syncing?.cancelAndJoin()
+            try {
+                sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
+                if (command.method in setOf("sync.pair", "sync.select", "sync.options", "sync.forget")) {
+                    if (command.method != "sync.select") { receiver.stop(); resumeReceiver() }
+                    if (receiver.active) receiver.changed()
+                    PocketSyncWorker.schedule(getApplication(), sync.automaticReady)
+                }
+            } finally {
+                syncSchedule.activity(active, quietMinutes)
+                if (command.method == "sync.pair") syncSchedule.schedule(50L)
+            }
+            return
+        }
+        when (command.method) {
+            "runtime.start" -> {
+                refreshLibrary()
+                try { sync.groups.load() } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    error = "共同记录读取失败"
+                }
+                val key = withContext(Dispatchers.IO) { library.selected() }
+                if (libraryEntries.any { it.key == key }) changeCharacter(checkNotNull(key))
+            }
+            "character.chat" -> {
+                releaseChat()
+                val key = command.params.getString("key")
+                val entry = libraryEntries.single { it.key == key }
+                if (entry.id != currentCharacter?.id) {
+                    val assets = withContext(Dispatchers.IO) { packages.load(key) }
+                    val (reader, result) = sandbox.open(assets, connection, textOnly = true)
+                    try {
+                        textState = decodeState(checkNotNull(result.view))
+                        textEngine = reader
+                    } catch (failure: Exception) {
+                        reader.close()
+                        throw failure
+                    }
+                }
+                conversation = entry
+            }
+            "chat.leave" -> releaseChat()
+            "character.select" -> changeCharacter(command.params.getString("key"))
+            "character.stop" -> {
+                stopCharacter()
+                notice = "已保存并停止陪伴"
+            }
+            "character.inspect" -> {
+                val key = command.params.getString("key")
+                val candidate = withContext(Dispatchers.IO) { packages.load(key) }
+                val (reader, result) = sandbox.open(candidate, connection)
+                reader.use {
+                    inspected = decodeState(checkNotNull(result.view))
+                    inspection = candidate
+                }
+            }
+            "character.preferences", "character.privacy" -> {
+                val candidate = inspection
+                if (candidate == null || candidate.entry.id == currentCharacter?.id) {
+                    val current = checkNotNull(bridge)
+                    applyResult(current, current.call(command.method, command.params))
+                    if (candidate != null) {
+                        val data = checkNotNull(inspected)
+                        val details = JSONObject(data.details.toString())
+                        val activeDetails = checkNotNull(state).details
+                        details.getJSONObject("character").put("preferences", activeDetails.getJSONObject("character").getJSONObject("preferences"))
+                        details.put("adultMode", activeDetails.getBoolean("adultMode"))
+                        inspected = data.copy(details = details)
+                    }
+                } else {
+                    val (editor, _) = sandbox.open(candidate, connection)
+                    editor.use { inspected = decodeState(checkNotNull(editor.call(command.method, command.params).view)) }
+                }
+                notice = "已保存角色设置"
+            }
+            "package.preview" -> {
+                val previous = packagePreview
+                packagePreview = null
+                packagePreview = withContext(Dispatchers.IO) {
+                    previous?.let(packages::discard)
+                    library.preview(Uri.parse(command.params.getString("uri")))
+                }
+            }
+            "package.cancel" -> {
+                packagePreview?.let { withContext(Dispatchers.IO) { packages.discard(it) } }
+                packagePreview = null
+            }
+            "package.collection" -> {
+                val group = collections.single { it.key == command.params.getString("key") }
+                withContext(Dispatchers.IO) { packages.catalog.configure(group, command.params) }
+                refreshLibrary()
+            }
+            "package.install" -> {
+                val preview = packagePreview ?: return
+                val entry = withContext(Dispatchers.IO) { packages.install(preview) }
+                refreshLibrary()
+                packagePreview = null
+                installed = entry
+            }
+            "package.uninstall" -> uninstall(command.params.getString("key"))
+            "model.save" -> {
+                val params = command.params
+                val saved = withContext(Dispatchers.IO) { connection.save(params.getString("baseUrl"), params.getString("model"),
+                    params.getString("memoryModel"), params.getBoolean("enabled"), params.getString("apiKey"), params.getBoolean("clear"),
+                    params.opt("streaming") as? Boolean) }
+                modelSettings = saved
+                availableModels = emptyList()
+                bridge?.call("model.settings", saved)?.let(::accept)
+                notice = "已保存模型连接"
+            }
+            "model.list" -> {
+                availableModels = withContext(Dispatchers.IO) { connection.models() }
+                if (availableModels.isEmpty()) notice = "服务返回的模型列表为空"
+            }
+            "model.test" -> {
+                val start = SystemClock.elapsedRealtime()
+                withContext(Dispatchers.IO) { connection.test(command.params.getBoolean("memory")) }
+                notice = "测试成功 · ${SystemClock.elapsedRealtime() - start} ms"
+            }
+            "archive.read" -> {
+                val current = inspection ?: character ?: return
+                val document = current.documents.firstOrNull { it.id == command.params.optString("id") } ?: return
+                archiveDocument = document.title to withContext(Dispatchers.IO) { current.readDocument(document) }
+            }
+            else -> {
+                val before = if (direct) chatState else state
+                val previousMessage = before?.messages?.lastOrNull()?.id
+                val firstTurn = if (command.method == "chat.send" && modelSettings.optBoolean("enabled") &&
+                    assistSettings.optJSONObject("title")?.optBoolean("enabled") == true)
+                    before?.details?.getJSONObject("session")?.takeIf { !it.isNull("automaticTitle") }
+                else null
+                if (direct) command.params.put("textOnly", true)
+                val activeBridge = bridge ?: return
+                if (command.method == "role.action" && !direct) {
+                    currentCharacter?.let { sync.settleCare(it, command.params, ::readSync) }
+                }
+                val isChatSend = command.method == "chat.send"
+                val liveTarget = if (isChatSend) (if (direct) conversation else currentCharacter) else null
+                val turn = liveTarget?.let { sync.reserve(it, before?.details?.optJSONObject("session")?.optString("id").orEmpty()) }
+                if (liveTarget != null) {
+                    chatLiveTarget = liveTarget
+                    chatLivePosted = false
+                    chatLiveTimer?.cancel()
+                    chatLiveTimer = viewModelScope.launch {
+                        if (foreground) delay(1200L)
+                        if (chatLiveTarget?.key == liveTarget.key && !chatLivePosted) {
+                            chatLivePosted = true
+                            liveUpdates.update(
+                                LiveProgressPayload(
+                                    kind = LiveActivityKind.CHAT,
+                                    title = liveTarget.name,
+                                    subtitle = if (pendingReply.isBlank()) "正在思考回复…" else "正在回复…",
+                                    detail = pendingReply,
+                                    indeterminate = true,
+                                    accentColor = conversationPalette?.accent?.toArgb(),
+                                    avatarKey = liveTarget.key,
+                                ),
+                            )
+                        }
+                    }
+                }
+                val result = try {
+                    activeBridge.call(command.method, command.params) { partial ->
+                        pendingReply = partial
+                        if (liveTarget != null && (chatLivePosted || !foreground)) {
+                            chatLivePosted = true
+                            liveUpdates.update(
+                                LiveProgressPayload(
+                                    kind = LiveActivityKind.CHAT,
+                                    title = liveTarget.name,
+                                    subtitle = "正在回复…",
+                                    detail = partial,
+                                    indeterminate = true,
+                                    accentColor = conversationPalette?.accent?.toArgb(),
+                                    avatarKey = liveTarget.key,
+                                ),
+                                throttleMs = 900L,
+                            )
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    turn?.finish()
+                    if (liveTarget != null) {
+                        chatLiveTimer?.cancel()
+                        chatLiveTimer = null
+                        chatLiveTarget = null
+                        if (chatLivePosted) liveUpdates.dismiss(LiveActivityKind.CHAT)
+                        chatLivePosted = false
+                    }
+                    throw failure
+                }
+                if (direct) acceptChat(result) else applyResult(activeBridge, result)
+                val after = if (direct) chatState else state
+                if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
+                val replied = isChatSend && after?.messages?.lastOrNull()?.id != previousMessage
+                if (turn != null) {
+                    val data = if (replied) runCatching {
+                        activeBridge.call("sync.read", json("scope" to turn.target)).view?.getJSONObject("value")
+                    }.getOrNull() else null
+                    command.synchronized = turn.finish(data)
+                }
+                if (command.method == "role.action" && command.params.has("settledRevision")) {
+                    currentCharacter?.let { sync.rememberCare(it, command.params) }
+                    command.synchronized = true
+                }
+                if (liveTarget != null) {
+                    chatLiveTimer?.cancel()
+                    chatLiveTimer = null
+                    val shouldNotifyDone = chatLivePosted || !foreground
+                    chatLiveTarget = null
+                    chatLivePosted = false
+                    if (replied && shouldNotifyDone) {
+                        val replyText = after?.messages?.lastOrNull()?.text.orEmpty()
+                        liveUpdates.update(
+                            LiveProgressPayload(
+                                kind = LiveActivityKind.CHAT,
+                                title = liveTarget.name,
+                                subtitle = "已回复",
+                                detail = replyText,
+                                completed = true,
+                                accentColor = conversationPalette?.accent?.toArgb(),
+                                avatarKey = liveTarget.key,
+                            ),
+                        )
+                    } else if (shouldNotifyDone) {
+                        liveUpdates.dismiss(LiveActivityKind.CHAT)
+                    }
+                }
+                if (replied) {
+                    pendingChat = null
+                    if (firstTurn != null) regenerateTitle(firstTurn.getString("id"), automatic = true)
+                    if (active && after?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
+                        queue.trySend(Command("memory.extract", JSONObject(), chatTarget = command.chatTarget))
+                    }
+                }
+                if (!direct && !active) player.activity(false, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    private suspend fun applyResult(bridge: CoreBridge, result: CoreBridge.Result) {
+        val render = foreground || floating
+        if (render) loadTextures(result)
+        if (!accept(result)) {
+            val restored = bridge.call("presentation.resync")
+            if (render) loadTextures(restored)
+            check(accept(restored)) { "Player 场景恢复失败。" }
+        }
+        if (render && result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
+            val frame = player.sample(SystemClock.elapsedRealtime())
+            val bitmaps = textures
+            if (frame != null && bitmaps.isNotEmpty()) {
+                overlayVisibleBounds = withContext(Dispatchers.IO) { computeVisibleBounds(frame, bitmaps) }
+            }
+        }
+    }
+
+    private suspend fun changeCharacter(key: String) {
+        if (currentCharacter?.key == key && engine != null) return
+        opening = key
+        val next = withContext(Dispatchers.IO) { packages.load(key) }
+        val nextPalette = paletteFor(next.entry)
+        val previous = engine
+        val (bridge, started) = sandbox.open(next, connection)
+        try {
+            val nextPlayer = PresentationPlayer()
+            val now = SystemClock.elapsedRealtime()
+            check(started.presentation.all { nextPlayer.receive(it, now) } && nextPlayer.sample(now)?.layers?.isNotEmpty() == true) {
+                "${next.entry.name} 的初始场景无效"
+            }
+            val nextState = decodeState(checkNotNull(started.view))
+            val render = foreground || floating
+            val (imageSet, budgets) = if (render) collectTextures(started, next, emptyMap(), emptyMap())
+                else emptyMap<String, ImageBitmap>() to emptyMap<String, Long>()
+            check(!render || imageSet.isNotEmpty()) { "${next.entry.name} 缺少可用立绘" }
+            val nextBounds = if (!render) OverlayVisibleBounds() else withContext(Dispatchers.IO) {
+                nextPlayer.sample(now)?.let { computeVisibleBounds(it, imageSet) } ?: OverlayVisibleBounds()
+            }
+            bridge.call("runtime.save")
+            if (!active) bridge.call("runtime.activity", json("active" to false)).presentation.forEach {
+                check(nextPlayer.receive(it, now))
+            }
+            withContext(Dispatchers.IO) { library.select(key) }
+            nextPlayer.activity(active, SystemClock.elapsedRealtime())
+            player = nextPlayer
+            textures = imageSet
+            textureBudgets = budgets
+            overlayVisibleBounds = nextBounds
+            state = nextState
+            character = next
+            voice.prepare(next.voice.takeIf { active && voiceEnabled })
+            currentCharacter = next.entry
+            conversationPalette = nextPalette
+            sync.characterChanged(next.entry)
+            clearInspection()
+            engine = bridge
+        } catch (failure: Exception) {
+            bridge.close()
+            throw failure
+        }
+        previous?.close()
+        companionTimer.restore(key)
+        publishSystemState(checkNotNull(state))
+    }
+
+    private fun refreshAvatars(entries: List<CharacterEntry>) {
+        val missing = entries.map { it.key }.distinct().filter { it !in characterAvatars }
+        if (missing.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                buildMap {
+                    for (key in missing) packages.avatar(key)?.let { put(key, it) }
+                }
+            }
+            if (loaded.isNotEmpty()) characterAvatars = characterAvatars + loaded.filterKeys { key -> libraryEntries.any { it.key == key } }
+        }
+    }
+
+    private suspend fun loadTextures(result: CoreBridge.Result) {
+        val current = character ?: return
+        val (nextTextures, nextBudgets) = collectTextures(result, current, textures, textureBudgets)
+        textures = nextTextures
+        textureBudgets = nextBudgets
+    }
+
+    private suspend fun collectTextures(
+        result: CoreBridge.Result,
+        character: CharacterAssets,
+        cached: Map<String, ImageBitmap>,
+        cachedBudgets: Map<String, Long>,
+    ): Pair<Map<String, ImageBitmap>, Map<String, Long>> {
+        val frame = result.presentation.asReversed().firstNotNullOfOrNull { event ->
+            val payload = event.optJSONObject("payload")
+            when (event.optString("kind")) {
+                "resync" -> payload?.optJSONObject("frame")
+                "describe", "state" -> payload
+                else -> null
+            }
+        } ?: return cached to cachedBudgets
+        val ids = frame.getJSONArray("assets").strings().distinct()
+        val layers = frame.getJSONArray("layers")
+        val pool = frame.getJSONArray("pool")
+        val visible = List(layers.length()) { pool.getJSONObject(layers.getInt(it)).getString("assetId") }.toSet()
+        check(visible.isNotEmpty() && ids.containsAll(visible)) { "场景缺少可见图层" }
+        check(ids.size <= 128) { "场景图层素材数量超限" }
+        return withContext(Dispatchers.IO) {
+            val mainBudget = (20_971_520L / visible.size).coerceIn(2_097_152L, 4_194_304L)
+            val variantBudget = (16_777_216L / (ids.size - visible.size).coerceAtLeast(1)).coerceIn(1_048_576L, 2_097_152L)
+            val nextTextures = mutableMapOf<String, ImageBitmap>()
+            val nextBudgets = mutableMapOf<String, Long>()
+            for (id in ids) {
+                val pixels = if (id in visible) mainBudget else variantBudget
+                val existing = cached[id]
+                val existingBudget = cachedBudgets[id] ?: 0L
+                if (existing != null && existingBudget >= pixels) {
+                    nextTextures[id] = existing
+                    nextBudgets[id] = existingBudget
+                } else {
+                    nextTextures[id] = checkNotNull(character.texture(id, pixels)) { "素材不可读取：$id" }
+                    nextBudgets[id] = pixels
+                }
+            }
+            nextTextures to nextBudgets
+        }
+    }
+
+    private fun computeVisibleBounds(frame: MotionFrame, bitmaps: Map<String, ImageBitmap>): OverlayVisibleBounds {
+        val viewW = 184
+        val viewH = 220
+        val placement = SpritePlacement().apply { place(frame, viewW, viewH) }
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+
+        for (layer in frame.layers) {
+            if (layer.opacity <= 0.08f || layer.width <= 0f || layer.height <= 0f || layer.scale <= 0f) continue
+            val id = layer.assetAt(frame.elapsed) ?: continue
+            val bmp = bitmaps[id]?.asAndroidBitmap() ?: continue
+            val bw = bmp.width
+            val bh = bmp.height
+            if (bw < 1 || bh < 1) continue
+            val stepX = (bw / 48).coerceAtLeast(1)
+            val stepY = (bh / 48).coerceAtLeast(1)
+            var bMinX = bw
+            var bMinY = bh
+            var bMaxX = -1
+            var bMaxY = -1
+            var y = 0
+            while (y < bh) {
+                var x = 0
+                while (x < bw) {
+                    if ((bmp.getPixel(x, y) ushr 24) > 20) {
+                        if (x < bMinX) bMinX = x
+                        if (x > bMaxX) bMaxX = x
+                        if (y < bMinY) bMinY = y
+                        if (y > bMaxY) bMaxY = y
+                    }
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (bMaxX < bMinX || bMaxY < bMinY) continue
+            val cx = layer.left + layer.width / 2f
+            val cy = layer.top + layer.height / 2f
+            val lLeft = cx + ((bMinX.toFloat() / bw) - 0.5f) * layer.width * layer.scale
+            val lRight = cx + (((bMaxX + stepX).coerceAtMost(bw).toFloat() / bw) - 0.5f) * layer.width * layer.scale
+            val lTop = cy + ((bMinY.toFloat() / bh) - 0.5f) * layer.height * layer.scale
+            val lBottom = cy + (((bMaxY + stepY).coerceAtMost(bh).toFloat() / bh) - 0.5f) * layer.height * layer.scale
+            val vx1 = (placement.left + lLeft * placement.scaleX) / viewW
+            val vx2 = (placement.left + lRight * placement.scaleX) / viewW
+            val vy1 = (placement.top + lTop * placement.scaleY) / viewH
+            val vy2 = (placement.top + lBottom * placement.scaleY) / viewH
+            minX = minOf(minX, vx1, vx2)
+            maxX = maxOf(maxX, vx1, vx2)
+            minY = minOf(minY, vy1, vy2)
+            maxY = maxOf(maxY, vy1, vy2)
+        }
+        if (!minX.isFinite() || !minY.isFinite() || maxX <= minX || maxY <= minY) return OverlayVisibleBounds()
+        val left = minX.coerceIn(0f, 0.45f)
+        val top = minY.coerceIn(0f, 0.45f)
+        val right = maxX.coerceIn((left + 0.25f).coerceAtMost(1f), 1f)
+        val bottom = maxY.coerceIn((top + 0.25f).coerceAtMost(1f), 1f)
+        return OverlayVisibleBounds(left, top, right, bottom)
+    }
+
+    private fun accept(result: CoreBridge.Result): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!result.presentation.all { player.receive(it, now) }) return false
+        result.view?.let { view ->
+            if (view.optString("notice").isNotBlank()) notice = view.optString("notice")
+            val next = decodeState(view)
+            val reply = view.optString("replyId")
+            if (reply.isNotBlank() && reply != state?.details?.optString("replyId") && voiceEnabled && active) {
+                val animation = result.presentation.lastOrNull()?.optJSONObject("payload")?.optJSONObject("nativeAnimation")
+                voice.play(next.status, animation?.optJSONObject("expression"), voiceVolume)
+            }
+            state = next
+            publishSystemState(next)
+        }
+        return true
+    }
+
+    private fun decodeState(view: JSONObject): PocketState {
+        val history = view.getJSONArray("messages")
+        return PocketState(
+            name = view.getString("name"),
+            hunger = view.getInt("hunger"),
+            energy = view.getInt("energy"),
+            cleanliness = view.getInt("cleanliness"),
+            sleeping = view.getBoolean("sleeping"),
+            status = view.getString("status"),
+            messages = List(history.length()) { index ->
+                val row = history.getJSONObject(index)
+                ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"), row.optLong("time"))
+            },
+            details = view,
+        )
+    }
+
+    private fun publishSystemState(value: PocketState) {
+        scheduleRefresh()
+        scheduleCare()
+        val context = getApplication<Application>()
+        val id = value.details.optJSONObject("character")?.optString("id").orEmpty()
+        if (widgetSharing) updateWidget()
+        PocketNotices.update(context, id, value.details.rows("reminders"))
+    }
+
+    override fun onCleared() {
+        stopMeshLoop()
+        receiver.stop()
+        power.stop()
+        CompanionStats.idle(false)
+        syncSchedule.activity(false)
+        voice.release()
+        queue.close()
+        releaseChat()
+        engine?.close()
+        sandbox.close()
+    }
+}

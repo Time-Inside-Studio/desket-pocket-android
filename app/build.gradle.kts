@@ -41,11 +41,11 @@ val hasCompleteReleaseSigning = if (anySigningInput || requireReleaseSigning) {
 }
 
 android {
-    namespace = "com.time_inside.desket_pocket"
+    namespace = "app.desket.pocket"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.time_inside.desket_pocket"
+        applicationId = namespace
         minSdk = 28
         targetSdk = 36
         versionCode = 2

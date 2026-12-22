@@ -34,6 +34,8 @@
 
 [使用手册](docs/user-guide/introduction.md) · [小组件和衣柜](docs/user-guide/introduction.md#陪伴与衣柜) · [省电设置](docs/user-guide/introduction.md#省电与动作表现设置) · [设备同步](docs/user-guide/introduction.md#设备同步)
 
+> **从旧版迁移**　从旧包名迁移时，保留旧应用并先把需要的内容同步到可信设备。安装新应用后，重新扫码加入设备组，核对角色、会话和模型设置，必要时重新配置密钥。确认资料完整后再移除旧成员和旧应用。仅存在旧应用中的本地资料不会自动迁移。
+
 ## 开发快速上手
 
 仓库已包含 Gradle Wrapper 和应用内置脚本。准备 JDK 17 或 21、Android SDK 36 和 Build Tools 35.0.0。用 Android Studio 打开项目并选择设备，运行 `app` 即可调试。
