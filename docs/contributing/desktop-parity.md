@@ -1,6 +1,6 @@
-# Desket Pocket 功能迁移进度
+# Android 功能对照与验收记录
 
-更新日期 2026-12-19。功能范围沿用此前移动端裁剪表。对应 PC 页面与任务参考 `desket-public/docs/main-window-design.md`、`desket-public/docs/user-guide.md` 和当前角色手记入口。
+以下记录以 2026-12-19 的功能范围为基线。当前操作步骤见[使用手册](../user-guide/introduction.md)。
 
 首装从空角色库进入「添加第一个角色」。启动器与首页共用桌面 `assets/icon.png` 原图。Material 3 组件随系统切换明暗主题，Android 12 及以上使用系统动态色。
 
