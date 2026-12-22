@@ -4,43 +4,37 @@
 
 # Desket Pocket for Android
 
-**在 Android 手机上和角色聊天、换装，让角色陪你一起看书或浏览网页。**
+简体中文 · [English](README.en.md)
 
-打开应用可以全屏互动，切换应用后可以用悬浮窗继续陪伴。
+Desket Pocket 的 Android 原生客户端（Kotlin + Jetpack Compose + AndroidX JavaScriptEngine）。支持导入 v4 角色包（`.petpkg`）、应用内陪伴与悬浮窗陪伴、衣柜换装、本地与在线对话、桌面小组件、实时活动及多设备同步。
 
-[使用快速上手](#使用快速上手) · [悬浮窗陪伴](#悬浮窗陪伴) · [开发快速上手](#开发快速上手)
+[使用快速上手](#使用快速上手) · [平台特性](#平台特性) · [开发快速上手](#开发快速上手) · [相关仓库](#相关仓库)
 
 </div>
 
 ## 使用快速上手
 
-在 Android 9 或更高版本的设备上安装 Desket Pocket APK，更新 Android System WebView，并把角色包（`.petpkg`）保存到手机。也可以从[源码构建 APK](#开发快速上手)。
+运行环境要求 Android 9（API 28）及以上版本，且已更新 Android System WebView。使用前将角色包（`.petpkg`）保存至手机存储；如需自行构建安装包，见[开发快速上手](#开发快速上手)。
 
-1. 在「我的空间」点「选择资源包」，从手机文件中选取角色包。
-2. 核对名称、版本和来源，点「确认安装 → 查看角色」。
-3. 在「角色库」点「启动角色」。进入「陪伴」后轻触立绘，在右上角「陪伴菜单」打开衣柜，试穿后点「应用搭配」。
+1. **导入角色包**。在「我的空间」点击「选择资源包」，从手机文件中选取 `.petpkg`，核对名称、版本与来源后点击「确认安装 → 查看角色」。
+2. **启动角色**。在「角色库」点击「启动角色」进入陪伴页。轻触立绘可进行本地互动，右上角「陪伴菜单」可打开衣柜试穿并点击「应用搭配」。
+3. **配置在线聊天（可选）**。本地互动与换装可离线使用。如需自由对话，在「管理 → 链接与模型」填写 API 地址与密钥并保存；在「用途与模型配置」开启并选择文字聊天模型后保存；点击「测试接口」确认连通后，返回「陪伴」页底部输入框即可开始对话，向上拖动对话面板可查看历史记录。
 
-### 开启在线聊天
+## 平台特性
 
-本地互动和换装可以离线使用。想让角色回复自由输入的消息时，准备模型服务商提供的 API 地址、密钥和模型名。
+- **悬浮窗陪伴**：在「设置 → 陪伴」开启「悬浮窗陪伴」并授予在其他应用上层显示权限。切换至其他应用后，支持单指拖动、双指缩放及长按打开喂食、休息与对话菜单；暂时隐藏后可从常驻通知恢复。
+- **桌面小组件与实时活动**：可在「设置 → 桌面小组件」开启「共享陪伴状态」添加桌面组件，或在启动角色后开启限时陪伴倒计时通知。
+- **功耗与帧率档位**：在「设置 → 陪伴 → 省电与动作表现设置」中按需切换流畅优先、均衡或省电档位。
 
-1. 打开「管理 → 链接与模型」，填写 API 地址和密钥，点「保存服务配置」。
-2. 在「用途与模型配置」开启「启用文字聊天模型」，选择模型，点「保存用途配置」。
-3. 点「测试接口」确认连接。回到「陪伴」，在底部输入第一条消息，向上拖动对话面板查看记录。
+详细功能见[使用手册](docs/user-guide/introduction.md)、[陪伴与衣柜](docs/user-guide/introduction.md#陪伴与衣柜)、[省电设置](docs/user-guide/introduction.md#省电与动作表现设置)与[设备同步](docs/user-guide/introduction.md#设备同步)。
 
-### 悬浮窗陪伴
-
-在「设置 → 陪伴」开启「悬浮窗陪伴」，按系统提示允许在其他应用上层显示。启动角色后切换到其他应用，单指拖动角色，双指缩放，长按打开喂食、休息和对话菜单。暂时隐藏后可从常驻通知恢复。
-
-[使用手册](docs/user-guide/introduction.md) · [小组件和衣柜](docs/user-guide/introduction.md#陪伴与衣柜) · [省电设置](docs/user-guide/introduction.md#省电与动作表现设置) · [设备同步](docs/user-guide/introduction.md#设备同步)
-
-> **从旧版迁移**　从旧包名迁移时，保留旧应用并先把需要的内容同步到可信设备。安装新应用后，重新扫码加入设备组，核对角色、会话和模型设置，必要时重新配置密钥。确认资料完整后再移除旧成员和旧应用。仅存在旧应用中的本地资料不会自动迁移。
+> **从旧版迁移**：更换应用包名后，新版与旧版数据相互独立。请保留旧应用，先将需要的数据同步至可信设备，安装新版后重新扫码加入设备组，核对角色、会话和模型设置并按需重新配置密钥，确认无误后再移除旧成员与旧应用。仅存在旧应用中的本地数据不会自动迁移。
 
 ## 开发快速上手
 
-仓库已包含 Gradle Wrapper 和应用内置脚本。准备 JDK 17 或 21、Android SDK 36 和 Build Tools 35.0.0。用 Android Studio 打开项目并选择设备，运行 `app` 即可调试。
+构建依赖：JDK 17 或 21、Android SDK 36（`compileSdk = 36`、`minSdk = 28`）以及 Build Tools 35.0.0。仓库已包含 Gradle Wrapper 与内置核心脚本。用 Android Studio 打开项目并运行 `app` 即可调试。
 
-也可以在终端构建调试包并运行单元测试。
+命令行构建调试包并执行单元测试：
 
 ```sh
 git clone https://github.com/Time-Inside-Studio/desket-pocket-android.git
@@ -48,6 +42,14 @@ cd desket-pocket-android
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-Windows PowerShell 使用 `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest`。构建产物在 `app/build/outputs/apk/debug/app-debug.apk`。
+Windows PowerShell 使用 `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest`。调试包输出路径为 `app/build/outputs/apk/debug/app-debug.apk`。
 
-[开发指南](docs/contributing/README.md)介绍项目结构、界面规范、悬浮窗生命周期、真机验证和发布签名。
+项目结构、悬浮窗生命周期、脚本更新、跨设备同步测试与发布签名见[开发指南](docs/contributing/README.md)。
+
+## 相关仓库
+
+| 仓库 | 说明 |
+| --- | --- |
+| [desket](https://github.com/Time-Inside-Studio/desket) | Windows 与 macOS 桌面客户端（含资源包制作工具） |
+| [desket-core](https://github.com/Time-Inside-Studio/desket-core) | 跨端共享的 TypeScript 核心库 |
+| [desket-pocket-apple](https://github.com/Time-Inside-Studio/desket-pocket-apple) | Apple 平台客户端（iPhone / iPad） |
