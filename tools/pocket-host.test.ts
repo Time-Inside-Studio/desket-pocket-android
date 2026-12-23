@@ -400,6 +400,9 @@ test('action input, paged history and explicit memory extraction use the current
   expect((await call('role.refresh')).view.historyOffset).toBe(24);
   const sessionId = first.view.session.id;
   await call('model.settings', { enabled: false, memoryModel: 'summary' });
+  await expect(call('memory.remember', { sessionId, sourceId: user.id })).rejects.toThrow('在线聊天');
+  await call('model.settings', { enabled: true, baseUrl: 'https://example.test', model: 'chat', memoryModel: 'summary' });
+  await call('memory.settings', {allowOnline: true});
   await expect(call('memory.remember', { sessionId, sourceId: assistant.id })).rejects.toThrow('自己的消息');
   const remembered = await call('memory.remember', { sessionId, sourceId: user.id }, body => {
     expect(body.model).toBe('summary');
@@ -407,6 +410,7 @@ test('action input, paged history and explicit memory extraction use the current
     return { choices: [{ message: { content }, finish_reason: 'stop' }] };
   });
   expect(remembered.view.memories[0]).toMatchObject({ text: '用户递了一杯茶', pinned: true });
+  await call('model.settings', { enabled: false });
   expect((await call('chat.send', { text: '谢谢' })).view.historyOffset).toBe(0);
 });
 
@@ -445,7 +449,8 @@ test('desktop sections use Core drafts, session rules, memory, events and worldb
 
   const book = await call('book.save', { title: '附近咖啡店', content: '店名叫纸月亮', keywords: ['咖啡'], always: false, enabled: true });
   expect((await call('book.entry', { id: book.view.book.entries[0].id })).view.selectedEntry.content).toBe('店名叫纸月亮');
-  await call('model.settings', { enabled: true, model: 'desket-example', memoryModel: 'summarizer' });
+  await call('model.settings', { enabled: true, baseUrl: 'https://example.test', model: 'desket-example', memoryModel: 'summarizer' });
+  await call('memory.settings', {allowOnline: true});
   const response = (text: string) => ({ choices: [{ message: { content: text }, finish_reason: 'stop' }] });
   const online = await call('chat.send', { text: '我常喝咖啡。' }, body => {
     expect(body.model).toBe('desket-example');
@@ -505,12 +510,12 @@ test('message sync merges offline turns without re-playing them or switching ses
   expect(merged.save.state.history.map(row => row.content)).toEqual(merged.view.messages.map(row => row.text));
   await expect(call('sync.apply', { scope, value })).rejects.toThrow('刚刚更新');
   const other = { ...scope, sessionId: 'other' };
-  const imported = await call('sync.apply', { scope: other, value: { expected: '', info: { ...snapshot.info, id: 'other', title: '独立会话' }, ids: ['first', 'second'], rows } });
+  const imported = await call('sync.apply', { scope: other, value: { expected: '', info: { ...snapshot.info, id: 'other', title: '独立会话', timelineId: 'later', timelineOrder: 4 }, ids: ['first', 'second'], rows } });
   expect(imported.view.session.id).toBe('default');
   const reopened = boot();
   await reopened('runtime.start', { ...params, saved: imported.save });
   const selected = await reopened('session.select', { id: 'other' });
-  expect(selected.view.session.title).toBe('独立会话');
+  expect(selected.view.session).toMatchObject({title:'独立会话', timelineId:'later', timelineOrder:4});
   expect(selected.view.messages.map(row => row.text)).toEqual(['电脑消息', '收到']);
   await expect(reopened('sync.read', { scope: { ...scope, characterId: 'wrong.role' } })).rejects.toThrow();
 });
@@ -686,4 +691,106 @@ test('a layered package sends reusable expressions and alternate outfits to the 
   expect(released.save).toBeUndefined();
   const apply = await call('wardrobe.confirm');
   expect(apply.save.state.settings.outfit).toBe('coat');
+});
+
+const journalModel = { enabled: true, baseUrl: 'https://example.test', model: 'dialogue', memoryModel: 'journal' };
+async function journalHost() {
+  const call = boot();
+  await call('runtime.start', { pack, instanceId: 'journal', assetRevision: '1', modelSettings: journalModel });
+  return call;
+}
+
+test('online processing is opt-in, bound to the service, and stays off for local replies', async () => {
+  const call = await journalHost();
+  const first = await call('chat.send', {text: 'hello'}, () => completion('hi'));
+  expect(first.view.memorySettings.pending).toBe(0);
+  await call('memory.settings', {allowOnline: true});
+  for (let i=0; i<6; i++) {
+    const turn = await call('chat.send', {text: 'message ' + i}, () => completion('hi'));
+    expect(turn.view.memorySettings.due).toBe(i===5);
+  }
+  const changed = await call('model.settings', {...journalModel, baseUrl: 'https://other.example'});
+  expect(changed.view.memorySettings).toMatchObject({pending:0,due:false,allowOnline:false});
+  await call('memory.settings', {allowOnline:true});
+  await call('model.settings', {...journalModel,enabled:false});
+  for (let i=0; i<6; i++) {
+    const turn = await call('chat.send', {text: 'local ' + i});
+    expect(turn.view.memorySettings).toMatchObject({pending:0,due:false});
+  }
+  await expect(call('memory.extract')).rejects.toThrow('在线聊天');
+});
+
+test('journal scopes gate future facts, pinned records, and both capture paths', async () => {
+  const call = await journalHost();
+  await call('memory.settings', {allowOnline:true});
+  const early = (await call('session.create', {title:'前章',timelineOrder:1})).view.session;
+  await call('session.create', {title:'后章',timelineOrder:2});
+  const later = await call('chat.send', {text:'记住：我喜欢拿铁'});
+  const id = later.view.memorySettings.change.id;
+  await call('memory.update',{id,pinned:true});
+  await call('session.select',{id:early.id});
+  for (const memoryPolicy of ['timeline','global','isolated']) {
+    await call('session.update',{id:early.id,patch:{memoryPolicy}});
+    const turn = await call('chat.send',{text:'来杯咖啡'}, body => {
+      expect(JSON.stringify(body.messages).includes('我喜欢拿铁')).toBe(memoryPolicy==='global');
+      return completion('好的');
+    });
+    if (memoryPolicy==='isolated') {
+      expect(turn.view.memorySettings.pending).toBe(0);
+      await expect(call('memory.remember',{sessionId:early.id,sourceId:turn.view.messages.at(-2).id})).rejects.toThrow('独立');
+    }
+  }
+});
+
+test('deleting a session purges only its queue and optional memories, old sync cannot resurrect them', async () => {
+  const call = await journalHost();
+  const scope = {kind:'memories',characterId:pack.manifest.characterId,version:pack.manifest.packageVersion};
+  await call('memory.settings',{allowOnline:true});
+  const first = await call('chat.send',{text:'记住：我喜欢美式'});
+  await call('chat.send',{text:'discard me'},()=>completion('ok'));
+  const stale = (await call('sync.read',{scope})).view.value;
+  await call('session.create',{title:'保留'});
+  await call('chat.send',{text:'keep me'},()=>completion('ok'));
+  const removed = await call('session.delete',{id:first.view.session.id,forget:true});
+  expect(removed.view.memorySettings.pending).toBe(1);
+  expect((await call('sync.apply',{scope,value:stale})).view.memories).toHaveLength(0);
+  await call('memory.extract',{},body=>{
+    expect(JSON.parse(body.messages[1].content).messages.map((m:any)=>m.text)).toEqual(['keep me']);
+    return completion(JSON.stringify({memories:[]}));
+  });
+  expect((await call('memory.add',{text:'我喜欢美式'})).view.memories).toHaveLength(1);
+});
+
+test('journal search and pagination span all records independently of the six-item chat limit', async () => {
+  const call = await journalHost();
+  for (let i=0;i<105;i++) await call('memory.add',{text:'偏好 '+i});
+  const last = await call('memory.list',{query:'偏好',page:2});
+  expect(last.view.memorySettings).toMatchObject({total:105,pages:3,page:2});
+  expect(last.view.memories).toHaveLength(5);
+  expect(last.view.memories.at(-1).text).toBe('偏好 0');
+});
+
+test('sensitive candidates stay out of chats until confirmed and undo is scoped to the last change', async () => {
+  const call = await journalHost();
+  await call('memory.settings',{allowOnline:true});
+  const line = await call('chat.send',{text:'我对花生过敏'},()=>completion('好'));
+  const sourceId = line.view.messages[0].id;
+  const summary = await call('memory.extract',{},()=>completion(JSON.stringify({memories:[{text:'用户花生过敏',quote:'花生过敏',sourceId}]})));
+  const id = summary.view.memorySettings.change.id;
+  expect(summary.view.memories[0].group).toBe('review');
+  const scope = {kind:'memories',characterId:pack.manifest.characterId,version:pack.manifest.packageVersion};
+  const snapshot = (await call('sync.read',{scope})).view.value;
+  expect(snapshot.rows).toBeEmpty();
+  expect((await call('sync.apply',{scope,value:snapshot})).view.memories[0].group).toBe('review');
+  const ask = (visible:boolean) => call('chat.send',{text:'花生'},body=>{
+    expect(JSON.stringify(body.messages).includes('用户花生过敏')).toBe(visible);
+    return completion('好');
+  });
+  await ask(false);
+  await call('memory.update',{id,text:'用户花生过敏'});
+  await ask(true);
+  const saved = await call('chat.send',{text:'记住：我们一起看过雪'});
+  await expect(call('memory.undo',{id})).rejects.toThrow('更新');
+  const undone = await call('memory.undo',{id:saved.view.memorySettings.change.id});
+  expect(undone.view.memories.map((m:any)=>m.id)).toEqual([id]);
 });

@@ -88,7 +88,7 @@ internal fun fieldHashes(value: JSONObject) = JSONObject(fields(value).mapValues
 
 private fun itemTime(value: Any?): Long {
     val obj = value as? JSONObject ?: return 0L
-    for (key in listOf("updatedAt", "updated_at", "at", "time", "createdAt", "created_at")) {
+    for (key in listOf("updatedAt", "updated_at", "updated", "at", "time", "createdAt", "created_at", "created")) {
         val raw = obj.opt(key) ?: continue
         if (raw is Number && raw.toLong() > 0L) return raw.toLong()
         if (raw is String && raw.isNotBlank()) {
@@ -184,6 +184,15 @@ internal fun mergeSnapshot(
         } ?: continue
         if (key.startsWith(":")) rows.add(next as JSONObject) else result.put(key, next)
     }
+    if (kind == "memories") {
+        val deleted = sortedSetOf<String>()
+        for (snapshot in listOf(local, remote)) {
+            val ids = snapshot.optJSONArray("deletedIds") ?: continue
+            for (index in 0 until ids.length()) deleted.add(ids.getString(index))
+        }
+        if (deleted.isNotEmpty()) result.put("deletedIds", JSONArray(deleted))
+        rows.removeAll { it.getString("id") in deleted }
+    }
     val limit = if (kind == "events") 200 else 1000
     val trimmed = if (rows.size > limit) rows.sortedByDescending { itemTime(it) }.take(limit) else rows
     if (local.has("rows")) result.put("rows", JSONArray(trimmed.sortedBy { it.getString("id") }))
@@ -208,7 +217,8 @@ internal enum class SyncDirection { SAME, PULL, PUSH, CONFLICT }
 internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, baseline: String?): SyncDirection {
     fun blank(value: JSONObject) = when (kind) {
         "preferences" -> listOf("address", "relationship", "catchphrase", "notes").all { value.getString(it).isEmpty() }
-        "memories", "events", "summaries" -> value.getJSONArray("rows").length() == 0
+        "memories" -> value.getJSONArray("rows").length() == 0 && (value.optJSONArray("deletedIds")?.length() ?: 0) == 0
+        "events", "summaries" -> value.getJSONArray("rows").length() == 0
         "worldbook" -> value.getJSONArray("entries").length() == 0 && value.getBoolean("enabled") && value.getInt("budget") == 2400
         "model" -> value.getString("baseUrl").isEmpty() && value.getString("model").isEmpty() && value.getString("memoryModel").isEmpty() && !value.getBoolean("enabled")
         else -> false
@@ -222,6 +232,7 @@ internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, 
     val there = syncHash(remote)
     return when {
         here == there -> SyncDirection.SAME
+        kind == "memories" && (here == baseline && local.has("deletedIds") || there == baseline && remote.has("deletedIds")) -> SyncDirection.CONFLICT
         kind == "care" && baseline == null && local.has("at") != remote.has("at") ->
             if (local.has("at")) SyncDirection.PUSH else SyncDirection.PULL
         here == baseline || baseline == null && blank(local) -> SyncDirection.PULL

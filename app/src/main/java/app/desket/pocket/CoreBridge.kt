@@ -86,6 +86,7 @@ internal class CoreBridge private constructor(
     private val characterId: String,
 ) : AutoCloseable {
     private var nextId = 0L
+    private var serviceBase = ""
 
     data class Result(val view: JSONObject?, val presentation: List<JSONObject>)
 
@@ -102,7 +103,7 @@ internal class CoreBridge private constructor(
                     val batch = StringBuilder()
                     var lastFlush = 0L
                     var previous = ""
-                    connection.request(modelRequest, characterId, method) { delta ->
+                    connection.request(modelRequest, characterId, method, expectedBase = serviceBase) { delta ->
                         batch.append(delta)
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastFlush > 50 || batch.length >= 8192) {
@@ -141,6 +142,10 @@ internal class CoreBridge private constructor(
         if (reply.has("error")) throw CommandRejected(reply.getString("error"))
         output.optJSONObject("save")?.let { snapshot ->
             withContext(Dispatchers.IO) { profile.save(snapshot) }
+        }
+        when (method) {
+            "runtime.start" -> serviceBase = params.optJSONObject("modelSettings")?.optString("baseUrl").orEmpty()
+            "model.settings" -> serviceBase = params.optString("baseUrl")
         }
         Result(reply.optJSONObject("result"), presentation)
     }

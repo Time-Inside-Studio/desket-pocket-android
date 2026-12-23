@@ -1,5 +1,6 @@
 package app.desket.pocket
 
+import androidx.compose.ui.res.stringResource
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -396,6 +397,19 @@ internal fun ChatDrawer(
                                 .fillMaxWidth()
                                 .graphicsLayer { alpha = (sheetFraction / 0.18f).coerceIn(0f, 1f) },
                         ) {
+                            pocket.details.optJSONObject("memorySettings")?.optJSONObject("change")?.let { change ->
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    val label = when {
+                                        change.optBoolean("review") -> R.string.memory_candidate
+                                        change.optBoolean("updated") -> R.string.memory_updated
+                                        else -> R.string.memory_added
+                                    }
+                                    Text(stringResource(label), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    TextButton(enabled = !model.busy, onClick = {
+                                        model.command("memory.undo", json("id" to change.getString("id")))
+                                    }) { Text(stringResource(R.string.memory_undo)) }
+                                }
+                            }
                             AnimatedVisibility(visible = hasEarlier || hasNewer) {
                                 Row(
                                     modifier = Modifier
@@ -564,7 +578,8 @@ internal fun ChatDrawer(
                                                     }
                                                     Spacer(Modifier.width(8.dp))
                                                 }
-                                                if (line.fromUser && line.id != "sending" && model.modelSettings.optString("memoryModel").isNotBlank()) {
+                                                if (line.fromUser && line.id != "sending" && pocket.details.optJSONObject("memorySettings")?.optBoolean("allowOnline") == true &&
+                                                    pocket.details.getJSONObject("session").optString("memoryPolicy") != "isolated") {
                                                     TooltipIconButton(
                                                         tooltip = "记住这条消息",
                                                         onClick = { rememberLine = line },

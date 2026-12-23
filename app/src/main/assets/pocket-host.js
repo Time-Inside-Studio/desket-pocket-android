@@ -64,6 +64,46 @@
   let status = '';
   let edgePose = '';
   let historyOffset = 0;
+  let journalQuery = '', journalSection = '', journalPage = 0;
+  let lastMemoryId;
+
+  function memoryTarget() {
+    if (!model.enabled || !model.baseUrl || !model.memoryModel) return '';
+    return hashText(JSON.stringify([model.baseUrl, model.memoryModel]));
+  }
+
+  function onlineMemory() {
+    return core.memoryRuntime.onlineAllowed(companion, memoryTarget());
+  }
+
+  function reconcilePermission() {
+    if (!onlineMemory()) core.memoryRuntime.settings(companion, { allowOnline: false });
+  }
+
+  function memoryView() {
+    const journal = core.memoryRecall.journal(companion.memories, journalQuery, journalPage, clock.wall, journalSection);
+    const notice = companion.memoryNotices !== false && session.memoryPolicy !== 'isolated'
+      ? companion.memories.find(row => row.id === lastMemoryId && row.origin?.sessionId === session.id) : null;
+    return {
+      memories: journal.rows.map(row => ({ ...row, source: sessions.get(row.origin?.sessionId)?.info.title })),
+      memorySettings: {
+        query: journalQuery, section: journalSection, page: journal.page, pages: journal.pages, total: journal.total,
+        automatic: companion.automaticMemory, pending: companion.pending.length, paused: companion.memoryPaused,
+        useMemories: companion.useMemories !== false, notices: companion.memoryNotices !== false,
+        allowOnline: onlineMemory(), available: !!memoryTarget(),
+        due: session.memoryPolicy !== 'isolated' && onlineMemory() && companion.automaticMemory && core.memoryRuntime.extractionDue(companion),
+        ...(notice ? { change: { id: notice.id, review: !!notice.review, updated: !!notice.supersedes } } : {}),
+      },
+    };
+  }
+
+  function discardSession(id, removeSaved) {
+    const record = sessions.get(id);
+    if (!record) throw Error('会话不存在');
+    const next = JSON.parse(JSON.stringify(companion));
+    core.memoryRuntime.clearSession(next, id, record.messages.map(row => row.id), removeSaved, memoryPorts());
+    Object.assign(companion, next);
+  }
   let dirty = false;
   const packets = [];
   const timers = new Map();
@@ -124,9 +164,7 @@
       character: { id: manifest.characterId, version: manifest.packageVersion, identity: profile.identity,
         styleRules: profile.styleRules || [], relationships: profile.relationships || [], preferences: state.character,
         worldview: profile.worldview || [], facts: facts.slice(0, 100).map(({ topic, text }) => ({ topic, text })) },
-      memories: core.memoryRecall.items(companion.memories.slice(-100)),
-      memorySettings: { automatic: companion.automaticMemory, pending: companion.pending.length,
-        due: !!model.memoryModel && core.memoryRuntime.extractionDue(companion) },
+      ...memoryView(),
       events: companion.events,
       reminders: companion.events.flatMap(event => {
         let occurrence = core.importantEvents.occurrence(event, clock.wall);
@@ -452,6 +490,7 @@
           setSession(sessions.get(saved?.activeSessionId ?? initial.id) ?? sessions.values().next().value ?? { info: initial, messages: [], history: [] });
           storeSession();
           companion = saved?.companion ?? core.companionStore.defaults();
+          reconcilePermission();
           setupCare();
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
           useCollection(pack.collection);
@@ -561,6 +600,18 @@
       }),
       history: () => state.history, pending(value) { draftReply = value?.draft || ''; },
       config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
+      localMemory(user, current) {
+        if (!core.memoryRuntime.memoryIntent(user.text)) return;
+        const next = JSON.parse(JSON.stringify(companion));
+        const last = messages.slice().reverse().find(row => row.role === 'user');
+        const result = core.memoryRuntime.localCommand(next, user, current, memoryPorts(), last?.id);
+        if (!result) return;
+        return { message: result.message, commit() {
+          if (!result.changed) return;
+          Object.assign(companion, next);
+          lastMemoryId = result.id;
+        } };
+      },
       async generate(request) {
         roles.advance(state);
         if (model.enabled) {
@@ -619,9 +670,9 @@
         storeSession();
       },
       remember(user, assistant, _plan, extract) {
-        if (model.memoryModel && extract) {
+        if (onlineMemory() && extract) {
           companion.routes.memory.enabled = true;
-          core.memoryRuntime.recordChat(companion, user, recall(user.text).map(item => item.id), true, scope.platform.now);
+          core.memoryRuntime.recordChat(companion, { ...user, origin: core.memoryRuntime.origin(session) }, recall(user.text).map(item => item.id), true, scope.platform.now);
         }
       },
     }).then(result => result.error ? { ...view(), notice: result.error } :
@@ -629,7 +680,9 @@
   }
 
   function recall(query) {
-    return core.memoryRecall.legacyRetrieve({ memories: companion.memories }, query, core.memoryRecall.tokens);
+    if (companion.useMemories === false) return [];
+    const memories = core.memoryRecall.visible(companion.memories, session, clock.wall);
+    return core.memoryRecall.legacyRetrieve({ memories }, query, core.memoryRecall.tokens);
   }
 
   function trimTranscript(rows) {
@@ -763,7 +816,7 @@
       }
       const body = core.chatAssist.prepare({ kind, prefix, settings, prompts: params.prompts, model: model.model, name: manifest.name,
         identity: profile.identity, character: state.character, stats: state, appearance: state.settings,
-        messages: record.messages, summary: info.summary });
+        messages: record.messages.filter(row => !row.localMemory), summary: info.summary });
       return { body, revision };
     }
     if (method !== 'assist.finish' || revision !== params.revision) throw Error('会话已更新');
@@ -781,14 +834,17 @@
     const revision = messageRevision(record);
     if (method === 'sync.read') {
       if (!record) return { value: { revision, rows: [] } };
-      const { title, createdAt, memoryPolicy } = record.info;
-      const rows = record.messages.filter(row => row.kind !== 'event').map(({ id, role, text, time }) => ({ id, role, text, time }));
-      return { value: { revision, info: { id, title, createdAt, memoryPolicy }, rows } };
+      const { title, createdAt, memoryPolicy, timelineId, timelineOrder } = record.info;
+      const rows = record.messages.filter(row => row.kind !== 'event' && !row.localMemory).map(({ id, role, text, time }) => ({ id, role, text, time }));
+      return { value: { revision, info: { id, title, createdAt, memoryPolicy,
+        ...(timelineId && timelineId !== 'default' ? { timelineId } : {}),
+        ...(timelineOrder != null ? { timelineOrder } : {}) }, rows } };
     }
     if (incoming?.expected !== revision) throw Error('手机对话刚刚更新，请稍后同步');
     const { info, ids, rows } = incoming;
+    const options = { title: info?.title, memoryPolicy: info?.memoryPolicy, timelineId: info?.timelineId, timelineOrder: info?.timelineOrder };
     if (info?.id !== id || typeof info.title !== 'string' || !Number.isSafeInteger(info.createdAt) ||
-        !core.isSessionUpdateInput({ id, patch: { title: info.title, memoryPolicy: info.memoryPolicy } }) ||
+        !core.isSessionUpdateInput({ id, patch: options }) ||
         !Array.isArray(ids) || !ids.length || ids.length > transcriptLimit || new Set(ids).size !== ids.length ||
         !Array.isArray(rows) || rows.length > ids.length) throw Error('电脑会话格式无效');
     const previous = record?.messages ?? [];
@@ -816,12 +872,12 @@
       retained.splice(index < 0 ? retained.length : index, 0, event);
     }
     if (id === session.id && added.length) care.noteSyncedUser(careContext, added);
-    const base = record?.info ?? { ...sessionRules.create(sessions.size, { title: info.title, memoryPolicy: info.memoryPolicy }),
+    const base = record?.info ?? { ...sessionRules.create(sessions.size, options),
       id, createdAt: info.createdAt };
     const next = sessionRules.append(base, retained);
     next.messageCount = base.messageCount + added.length;
     next.updatedAt = Math.max(record?.info.updatedAt ?? 0, ...retained.map(row => row.time));
-    const history = retained.slice(-12).map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
+    const history = retained.filter(row => !row.localMemory).slice(-12).map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
     const merged = { info: next, messages: retained, history };
     sessions.set(id, merged);
     if (id === session.id) setSession(merged);
@@ -834,7 +890,7 @@
     storeSession();
     if (method === 'sync.read') {
       const source = kind === 'care' ? state : kind === 'wardrobe' ? state.settings : kind === 'summaries'
-        ? { rows: [...sessions.values()].map(record => record.info).filter(info => info.summary) } : { rows: companion[kind] };
+        ? { rows: [...sessions.values()].map(record => record.info).filter(info => info.summary) } : { rows: companion[kind], deletedIds: companion.deletedIds };
       return { value: portable(kind, source) };
     }
     const value = portable(kind, incoming);
@@ -852,7 +908,10 @@
       const rows = new Map(value.rows.map(item => [item.id, item.summary]));
       if (value.rows.some(item => !sessions.has(item.id))) throw Error('请先同步对应的对话记录');
       for (const record of sessions.values()) record.info.summary = rows.get(record.info.id) ?? '';
-    } else restore(kind, value, companion, hashText);
+    } else {
+      restore(kind, value, companion, hashText);
+      if (kind === 'memories') lastMemoryId = undefined;
+    }
     return update();
   }
 
@@ -997,6 +1056,7 @@
       case 'session.update': {
         const record = sessions.get(params.id);
         if (!record || !core.isSessionUpdateInput({ id: params.id, patch: params.patch })) throw Error('会话设置无效');
+        if (params.patch.memoryPolicy === 'isolated') discardSession(params.id, false);
         record.info = sessionRules.update(record.info, params.patch);
         if (session.id === params.id) setSession(record);
         break;
@@ -1008,6 +1068,7 @@
       }
       case 'session.delete': {
         if (sessions.size <= 1 || !sessions.has(params.id)) throw Error('请保留至少一个会话');
+        discardSession(params.id, params.forget === true);
         sessions.delete(params.id);
         if (session.id === params.id) setSession(sessions.values().next().value);
         break;
@@ -1017,30 +1078,55 @@
         state.character = roles.normalize({ ...state, character: { ...previous, ...params } }).character;
         break;
       }
-      case 'memory.list': return { ...view(), memories: core.memoryRecall.items((params.query ? recall(params.query) : companion.memories).slice(-100)) };
+      case 'memory.list':
+        journalQuery = String(params.query ?? '').slice(0, 2000);
+        journalPage = params.page ?? 0;
+        journalSection = String(params.section ?? '');
+        return view();
       case 'group.remember': {
         if (params.characterId !== manifest.characterId || !params.source || !params.text?.trim() || params.text.length > 600) throw Error('请核对记忆内容和目标角色');
         const previous = companion.memories.find(item => item.sources.includes(params.source));
         if (previous && previous.text !== params.text) throw Error('该次互动已有确认的记忆');
         if (!previous && !core.companionStore.putMemory(companion, { text: params.text, pinned: true, importance: 50,
-          topics: ['共同互动'], sources: [params.source] }, memoryPorts(), clock.wall)) throw Error('记忆已遗忘或达到容量上限');
+          kind: 'experience', explicit: true, topics: ['共同互动'], sources: [params.source] }, memoryPorts(), clock.wall)) throw Error('记忆已遗忘或达到容量上限');
         break;
       }
       case 'memory.add': {
-        if (typeof params.text !== 'string' || !params.text.trim() || params.text.length > 2000) throw Error('记忆正文须为 1–2000 字');
-        if (!core.companionStore.putMemory(companion, { text: params.text, pinned: params.pinned === true, importance: 3 }, memoryPorts(), clock.wall)) throw Error('此记忆已被遗忘或达到容量上限');
+        if (typeof params.text !== 'string' || params.text.length > 600 || !params.text.trim()) throw Error('记忆正文须为 1–600 字');
+        const next = JSON.parse(JSON.stringify(companion));
+        core.companionStore.putMemory(next, { text: params.text, explicit: true, sources: ['manual'],
+          pinned: params.pinned === true, importance: 50 }, memoryPorts(), clock.wall);
+        Object.assign(companion, next);
+        lastMemoryId = undefined;
+        journalQuery = journalSection = '';
+        journalPage = 0;
         break;
       }
+      case 'memory.undo':
+        if (!params.id || params.id !== memoryView().memorySettings.change?.id) throw Error('记忆已更新，请在角色手记中查看');
+        core.companionStore.forget(companion, params.id, memoryPorts(), true);
+        lastMemoryId = undefined;
+        break;
       case 'memory.delete': core.companionStore.forget(companion, params.id, memoryPorts()); break;
-      case 'memory.update': return core.memoryRuntime.memoryCommand({ store: { data: companion }, cancel() {}, view,
-        change(apply) { apply(companion); dirty = true; } }, 'memory:save', params,
-      { assert() {}, memory: memoryPorts(), now: scope.platform.now });
+      case 'memory.update': {
+        if (!params.id) throw Error('请选择记忆');
+        const next = JSON.parse(JSON.stringify(companion));
+        return core.memoryRuntime.memoryCommand({ store: { data: next }, cancel() {}, view,
+          change(apply) {
+            apply(next);
+            if (bytes(JSON.stringify(next.memories)) > 4 * 1024 * 1024) throw Error('记忆容量已满');
+            Object.assign(companion, next);
+            if (lastMemoryId === params.id) lastMemoryId = undefined;
+            dirty = true;
+          } }, 'memory:save', params, { assert() {}, memory: memoryPorts(), now: scope.platform.now });
+      }
       case 'memory.settings':
-        companion.automaticMemory = params.enabled === true;
-        if (!companion.automaticMemory) companion.pending = [];
+        core.memoryRuntime.settings(companion, params, memoryTarget());
+        if (params.notices === false) lastMemoryId = undefined;
         break;
       case 'memory.extract': return extractMemories(signal);
       case 'memory.remember': {
+        if (session.memoryPolicy === 'isolated') throw Error('独立会话已暂停记忆');
         const source = messages.find(row => row.id === params.sourceId && row.role === 'user');
         if (!source || session.id !== params.sessionId) throw Error('请在当前会话选择自己的消息');
         return extractMemories(signal, source);
@@ -1070,10 +1156,17 @@
   }
 
   async function extractMemories(signal, explicit) {
-    if (!model.memoryModel) throw Error('请在设置的链接页配置记忆总结模型');
+    if (!onlineMemory()) throw Error('请先开启在线聊天并在角色手记中允许在线整理');
+    const target = memoryTarget();
+    const currentSession = session.id;
+    let changes = [];
     const config = { model: model.memoryModel };
     await core.memoryRuntime.extractMemory({ enabled: true, busy: false, config,
-      rows: () => core.memoryRuntime.extractionRows(companion, explicit?.text, explicit?.id, scope.platform.newId, scope.platform.now),
+      rows() {
+        const rows = core.memoryRuntime.extractionRows(companion, explicit?.text, explicit?.id, scope.platform.newId, scope.platform.now);
+        if (explicit) rows[0].origin = core.memoryRuntime.origin(session);
+        return rows;
+      },
       request: async (route, rows) => {
         const response = await transport(core.modelRoutes.memoryBody(route, rows, core.importantEvents.day(clock.wall)), signal);
         const isValid = (name, value) => name === 'memoryEnvelope' ? Array.isArray(value?.memories) && value.memories.length <= 40 :
@@ -1082,14 +1175,17 @@
           (value.importance === undefined || Number.isFinite(value.importance));
         return core.modelRoutes.memoryCandidates(core.modelRoutes.memoryEnvelope(response, isValid), rows, isValid);
       },
-      live: () => !signal.aborted, epoch: () => 0, clearedVersion: () => 0, cancelReason: () => '',
+      live: () => !signal.aborted && onlineMemory() && target === memoryTarget() && session.id === currentSession, epoch: () => 0, clearedVersion: () => 0, cancelReason: () => '',
       apply(result, source) {
-        core.memoryRuntime.applyExtraction(companion, result, source, !!explicit, memoryPorts(), scope.platform.now,
+        const next = JSON.parse(JSON.stringify(companion));
+        changes = core.memoryRuntime.applyExtraction(next, result, source, !!explicit, memoryPorts(), scope.platform.now,
           (event, memoryId, sourceId) => core.importantEvents.event({ ...event, memoryId, sourceId }, undefined, false, scope.platform.newId));
+        Object.assign(companion, next);
+        if (changes.length) lastMemoryId = changes[changes.length - 1];
         dirty = true;
       }, pause() { if (!explicit) { companion.memoryPaused = true; dirty = true; } }, sync() {},
     }).catch(error => { if (explicit) throw error; status = error.message; });
-    return { ...view(), ...(explicit ? { notice: '已整理，可在记忆和重要事件中查看' } : companion.memoryPaused ? { notice: status } : {}) };
+    return { ...view(), ...(explicit ? { notice: changes.length ? '已记入角色手记' : '已整理，暂无新增记忆' } : companion.memoryPaused ? { notice: status } : {}) };
   }
 
   async function dress(method, params) {
@@ -1149,6 +1245,8 @@
     }
     if (method === 'model.settings') {
       model = params;
+      reconcilePermission();
+      dirty = true;
       return view();
     }
     if (method === 'proactive.due' && careRequest && careRequest.expires <= clock.wall) await cancelCare();

@@ -19,6 +19,16 @@ import org.junit.rules.TemporaryFolder
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun memoryDeletionWinsConcurrentEditsInEitherDirection() {
+        val left = json("rows" to JSONArray().put(json("id" to "a")), "deletedIds" to JSONArray().put("b"))
+        val right = json("rows" to JSONArray().put(json("id" to "b")), "deletedIds" to JSONArray().put("a"))
+        for ((local, remote) in listOf(left to right, right to left)) {
+            val merged = checkNotNull(mergeSnapshot("memories", local, remote, null, initial = true))
+            assertEquals(0, merged.getJSONArray("rows").length())
+            assertEquals(2, merged.getJSONArray("deletedIds").length())
+        }
+    }
+
     @Test fun desktopProofBindsTheTargetAndNonce() {
         val vector = JSONObject(javaClass.getResourceAsStream("/group-proof.json")!!.bufferedReader().use { it.readText() })
         val caller = vector.getString("caller")

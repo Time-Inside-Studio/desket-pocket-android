@@ -53,8 +53,9 @@ internal class ModelConnection(context: Context) {
         return view()
     }
 
-    suspend fun request(body: JSONObject, character: String, feature: String, onDelta: suspend (String) -> Unit = {}): JSONObject =
-        exchange("chat/completions", body, onDelta, character = character, feature = feature)
+    suspend fun request(body: JSONObject, character: String, feature: String, expectedBase: String? = null,
+                        onDelta: suspend (String) -> Unit = {}): JSONObject =
+        exchange("chat/completions", body, onDelta, expectedBase = expectedBase, character = character, feature = feature)
 
     suspend fun requestAssist(body: JSONObject, expectedBase: String, character: String, kind: String): JSONObject =
         exchange("chat/completions", body, expectedBase = expectedBase, timeout = if (kind == "complete") 8000 else 20000,
@@ -78,6 +79,9 @@ internal class ModelConnection(context: Context) {
                                  character: String = "", feature: String = ""): JSONObject {
         val saved = settings.all
         val base = saved["baseUrl"] as? String ?: ""
+        if (feature == "memory.extract" || feature == "memory.remember") {
+            check(expectedBase == base && saved["enabled"] == true && saved["memoryModel"] == body?.optString("model")) { "请核对在线聊天和记忆整理设置" }
+        }
         check(expectedBase == null || expectedBase == base && saved["enabled"] == true) { "模型设置已更新" }
         require(base.isNotEmpty()) { "请先保存接口地址" }
         val (host, port) = origin(base)

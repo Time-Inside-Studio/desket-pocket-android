@@ -48,6 +48,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -203,6 +204,13 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
     PageBody {
         // Quick create session card
         Section("新建会话", "创建独立对话线程，按需设置记忆范围") {
+            Text(stringResource(R.string.memory_temporary_help), style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = enabled, onClick = {
+                if (model.command("session.create", json("title" to newTitle, "memoryPolicy" to "isolated"))) {
+                    newTitle = ""
+                    onSelected()
+                }
+            }) { Text(stringResource(R.string.memory_temporary)) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -396,23 +404,51 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
             dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } },
         )
     }
-    DeleteDialog("会话", delete, { delete = null }) { id ->
-        if (model.command("session.delete", json("id" to id))) delete = null
+    delete?.let { id ->
+        var forget by rememberSaveable(id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { delete = null },
+            title = { Text("删除会话") },
+            text = {
+                Column {
+                    Text(stringResource(R.string.memory_delete_info))
+                    Toggle(stringResource(R.string.memory_delete_related), forget) { forget = it }
+                }
+            },
+            confirmButton = { TextButton(enabled = enabled, onClick = {
+                if (model.command("session.delete", json("id" to id, "forget" to forget))) delete = null
+            }) { Text("删除") } },
+            dismissButton = { TextButton(onClick = { delete = null }) { Text("取消") } },
+        )
     }
 }
 
 @Composable
 internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var adding by rememberSaveable { mutableStateOf(false) }
-    var draft by rememberSaveable { mutableStateOf("") }
-    var pinned by rememberSaveable { mutableStateOf(false) }
-    var delete by rememberSaveable { mutableStateOf<String?>(null) }
-    var edit by rememberSaveable { mutableStateOf<String?>(null) }
-    var editedText by rememberSaveable { mutableStateOf("") }
-    var editedPinned by rememberSaveable { mutableStateOf(false) }
+    val characterId = pocket.details.getJSONObject("character").getString("id")
+    val memory = pocket.details.getJSONObject("memorySettings")
+    var query by rememberSaveable(characterId) { mutableStateOf(memory.optString("query")) }
+    var adding by rememberSaveable(characterId) { mutableStateOf(false) }
+    var draft by rememberSaveable(characterId) { mutableStateOf("") }
+    var pinned by rememberSaveable(characterId) { mutableStateOf(false) }
+    var delete by rememberSaveable(characterId) { mutableStateOf<String?>(null) }
+    var edit by rememberSaveable(characterId) { mutableStateOf<String?>(null) }
+    var editedText by rememberSaveable(characterId) { mutableStateOf("") }
+    var editedPinned by rememberSaveable(characterId) { mutableStateOf(false) }
     val enabled = model.foreground && !model.busy
     val rows = pocket.details.rows("memories")
+
+    val page = memory.optInt("page")
+    val pages = memory.optInt("pages", 1)
+    val section = memory.optString("section")
+    val groups = mapOf(
+        "" to R.string.memory_all, "about" to R.string.memory_about, "recent" to R.string.memory_recent,
+        "together" to R.string.memory_together, "relationship" to R.string.memory_relationship,
+        "review" to R.string.memory_review, "history" to R.string.memory_history,
+    )
+    fun browse(target: Int = 0, group: String = section) {
+        if (enabled) model.command("memory.list", json("query" to query.trim(), "page" to target, "section" to group))
+    }
 
     Box(Modifier.fillMaxSize()) {
         PageBody(bottomPadding = 88.dp) {
@@ -425,13 +461,13 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                 SearchField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = "输入关键词或一句话召回记忆",
+                    placeholder = stringResource(R.string.memory_search),
                     limit = 2000,
                     modifier = Modifier.weight(1f),
-                    onSearch = { if (enabled) model.command("memory.list", json("query" to query.trim())) },
+                    onSearch = { browse() },
                 )
                 FilledTonalButton(
-                    onClick = { model.command("memory.list", json("query" to query.trim())) },
+                    onClick = { browse() },
                     enabled = enabled,
                     shape = CircleShape,
                     modifier = Modifier.heightIn(min = 50.dp),
@@ -444,8 +480,27 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                 val pending = settings.optInt("pending")
                 GroupedSurface {
                     SwitchRow(
-                        title = "自动记录待整理内容",
-                        subtitle = if (pending > 0) "当前有 $pending 条待整理对话消息" else "暂无待整理消息",
+                        title = stringResource(R.string.memory_use), subtitle = stringResource(R.string.memory_use_help),
+                        checked = settings.optBoolean("useMemories"), enabled = enabled, icon = PocketIcons.Memory,
+                    ) { model.command("memory.settings", json("useMemories" to it)) }
+                    GroupedDivider()
+                    val available = settings.optBoolean("available")
+                    SwitchRow(
+                        title = stringResource(R.string.memory_allow),
+                        subtitle = if (available) stringResource(R.string.memory_endpoint,
+                            model.modelSettings.optString("baseUrl"), model.modelSettings.optString("memoryModel"))
+                            else stringResource(R.string.memory_setup),
+                        checked = settings.optBoolean("allowOnline"), enabled = enabled && available, icon = PocketIcons.Memory,
+                    ) { model.command("memory.settings", json("allowOnline" to it)) }
+                    GroupedDivider()
+                    SwitchRow(
+                        title = stringResource(R.string.memory_notices), subtitle = stringResource(R.string.memory_notice_help),
+                        checked = settings.optBoolean("notices"), enabled = enabled, icon = PocketIcons.Memory,
+                    ) { model.command("memory.settings", json("notices" to it)) }
+                    GroupedDivider()
+                    SwitchRow(
+                        title = stringResource(R.string.memory_auto),
+                        subtitle = stringResource(R.string.memory_pending, pending),
                         checked = settings.optBoolean("automatic"),
                         enabled = enabled,
                         icon = PocketIcons.Memory,
@@ -461,14 +516,27 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = MaterialTheme.shapes.medium,
                             ) {
-                                Text("整理 $pending 条待处理记忆")
+                                Text(if (settings.optBoolean("paused")) stringResource(R.string.memory_retry)
+                                    else stringResource(R.string.memory_batch, minOf(pending, 6)))
                             }
                         }
                     }
                 }
             }
 
-            SectionLabel("长期记忆（${rows.size}）")
+            Text(stringResource(R.string.memory_guide), style = MaterialTheme.typography.bodySmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                groups.forEach { (key, label) ->
+                    FilterChip(selected = section == key, enabled = enabled, onClick = { browse(0, key) }, label = { Text(stringResource(label)) })
+                }
+            }
+            SectionLabel(stringResource(R.string.memory_page, memory.optInt("total"), page + 1, pages))
+            if (pages > 1) {
+                Row {
+                    TextButton(enabled = enabled && page > 0, onClick = { browse(page - 1) }) { Text(stringResource(R.string.memory_prev)) }
+                    TextButton(enabled = enabled && page + 1 < pages, onClick = { browse(page + 1) }) { Text(stringResource(R.string.memory_next)) }
+                }
+            }
             if (rows.isEmpty()) {
                 EmptyStateCard(
                     icon = PocketIcons.Memory,
@@ -525,6 +593,15 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                                     )
                                 }
                             }
+                            val group = stringResource(groups.getValue(row.optString("group")))
+                            val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.getLong("created")))
+                            Text(listOf(group, row.optString("source"), date).filter { it.isNotEmpty() }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall)
+                            if (row.optBoolean("review")) {
+                                TextButton(enabled = enabled, onClick = {
+                                    model.command("memory.update", json("id" to row.getString("id"), "text" to row.getString("text")))
+                                }) { Text(stringResource(R.string.memory_confirm)) }
+                            }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (category.isNotBlank()) {
                                     StatusPill(
@@ -572,7 +649,7 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
             title = { Text("记住一件事") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EditorField("记忆内容", draft, { draft = it }, 2000, multiline = true, placeholder = "例如：我平时喜欢喝无糖乌龙茶")
+                    EditorField("记忆内容", draft, { draft = it }, 600, multiline = true, placeholder = "例如：我平时喜欢喝无糖乌龙茶")
                     Toggle("置顶该记忆", pinned) { pinned = it }
                 }
             },
@@ -581,6 +658,7 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                     onClick = {
                         if (model.command("memory.add", json("text" to draft, "pinned" to pinned))) {
                             draft = ""
+                            query = ""
                             pinned = false
                             adding = false
                         }

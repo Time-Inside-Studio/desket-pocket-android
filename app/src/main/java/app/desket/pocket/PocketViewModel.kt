@@ -824,7 +824,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         sync.notifyLiveChange(viewModelScope, hintKind)
                     }
                     if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
-                    else if (!command.synchronized && command.interactive && (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
+                    else if (!command.synchronized && (command.interactive || command.method == "memory.extract") &&
+                        (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
                         syncDelay(command.method)?.let { syncSchedule.schedule(it) }
                     }
                 } catch (rejected: CommandRejected) {
@@ -1405,6 +1406,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 modelSettings = saved
                 availableModels = emptyList()
                 bridge?.call("model.settings", saved)?.let(::accept)
+                textEngine?.call("model.settings", saved)?.let(::acceptChat)
                 notice = "已保存模型连接"
             }
             "model.list" -> {
