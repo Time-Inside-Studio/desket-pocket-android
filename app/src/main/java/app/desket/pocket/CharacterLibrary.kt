@@ -28,7 +28,8 @@ private const val maxFile = 64L * 1024 * 1024
 internal data class CharacterEntry(val key: String, val id: String, val name: String, val version: String, val collectionId: String = "")
 internal data class CollectionEntry(val key: String, val name: String, val version: String, val members: List<String>,
     val id: String, val description: String, val active: Boolean = false, val spoilers: Boolean = false, val enabled: Boolean = true)
-internal data class PackagePreview(val entry: CharacterEntry, val stage: File, val publisher: String, val files: Int, val signed: Boolean)
+internal data class PackagePreview(val entry: CharacterEntry, val stage: File, val publisher: String, val files: Int, val trust: PackageTrust,
+    val type: String, val token: String = UUID.randomUUID().toString())
 internal data class ArchiveDocument(val id: String, val title: String, val relative: String, val path: String)
 internal data class CharacterAssets(
     val entry: CharacterEntry, val revision: String, val pack: JSONObject, val documents: List<ArchiveDocument>,
@@ -44,8 +45,11 @@ internal class CharacterLibrary(private val context: Context) {
 
     fun select(key: String?) { check(prefs.edit().putString("active", key).commit()) { "保存当前角色失败" } }
 
-    fun preview(uri: Uri): PackagePreview {
-        val source = requireNotNull(context.contentResolver.openInputStream(uri)) { "无法打开所选文件" }
+    fun preview(uri: Uri): PackagePreview = previewStream(requireNotNull(context.contentResolver.openInputStream(uri)) { "无法打开所选文件" })
+
+    fun pending(key: String): PackagePreview = previewStream(packages.pendingFile(key).inputStream())
+
+    private fun previewStream(source: InputStream): PackagePreview {
         return source.use { packages.preview(it) { file ->
             val bounds = imageBounds(file)
             bounds.outWidth > 0 && bounds.outHeight > 0
@@ -53,7 +57,35 @@ internal class CharacterLibrary(private val context: Context) {
     }
 }
 
-internal class CharacterPackages(private val root: File) {
+internal class CharacterPackages(private val root: File, private val publisherSource: PublisherSource = PublisherSource()) {
+    private fun publishers() = PackagePublishers(root, publisherSource)
+    fun trustedPublishers() = publishers().active()
+    fun pendingFile(key: String): File {
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        return File(root, ".pending-$key.petpkg")
+    }
+    fun pendingKeys() = root.listFiles().orEmpty().filter { it.name.matches(Regex("[.]pending-[a-f0-9]{64}[.]petpkg")) }
+        .sortedBy { it.lastModified() }.map { it.name.removePrefix(".pending-").removeSuffix(".petpkg") }
+
+    fun queueReview(preview: PackagePreview, archive: File) = synchronized(installLock) {
+        val target = pendingFile(preview.entry.key)
+        if (target.exists()) return@synchronized
+        val queued = pendingKeys()
+        check(queued.size < 64 && queued.sumOf { pendingFile(it).length() } + archive.length() <= maxPackage) { "请先处理资源包中的待确认项目" }
+        check(archive.renameTo(target)) { "保存待确认资源包失败" }
+    }
+    fun trustPublisher(key: PublisherKey) = synchronized(installLock) { publishers().trust(key) }
+    fun revokePublisher(keyId: String) = synchronized(installLock) { publishers().revoke(keyId) }
+    fun signatureStatuses(keys: List<String>): Map<String, SignatureStatus> {
+        val store = publishers()
+        return keys.associateWith { id ->
+            runCatching { store.inspect(File(root, id)).status }.getOrDefault(SignatureStatus.Invalid)
+        }
+    }
+    fun supplyKey(preview: PackagePreview, key: PublisherKey): PackagePreview {
+        check(preview.trust.status == SignatureStatus.MissingKey)
+        return preview.copy(trust = publishers().inspect(preview.stage, key), token = UUID.randomUUID().toString())
+    }
     private companion object { val installLock = Any() }
 
     init { root.mkdirs() }
@@ -68,7 +100,7 @@ internal class CharacterPackages(private val root: File) {
         }.getOrNull() }
         .sortedWith(compareBy(CharacterEntry::name, CharacterEntry::version))
 
-    val catalog = CollectionCatalog(root)
+    val catalog = CollectionCatalog(root, publisherSource)
 
     fun collections(): List<CollectionEntry> = catalog.active(root.listFiles().orEmpty().mapNotNull { folder ->
         if (!folder.isDirectory || !folder.name.matches(Regex("[a-f0-9]{64}"))) return@mapNotNull null
@@ -84,6 +116,7 @@ internal class CharacterPackages(private val root: File) {
     fun load(key: String): CharacterAssets {
         require(key.matches(Regex("[a-f0-9]{64}")))
         val folder = File(root, key)
+        publisherSource.checkInstalled(folder)
         val manifestPath = descriptor(folder).getString("contentManifest").substringAfter("payload/")
         val assets = read(entry(key, descriptor(folder)), key, { filename ->
             val file = File(folder, "payload/$filename")
@@ -100,6 +133,7 @@ internal class CharacterPackages(private val root: File) {
     fun roleText(entry: CharacterEntry): JSONObject {
         require(entry.key.matches(Regex("[a-f0-9]{64}")))
         val folder = File(root, entry.key)
+        publisherSource.checkInstalled(folder)
         val path = relativePath(descriptor(folder).getString("contentManifest"))
         val manifest = JSONObject(File(folder, path).readText(Charsets.UTF_8))
         require(manifest.getString("characterId") == entry.id && manifest.getString("packageVersion") == entry.version)
@@ -181,8 +215,12 @@ internal class CharacterPackages(private val root: File) {
                     checkpoint()
                     val item = archive.nextEntry ?: break
                     val name = relativePath(item.name.trimEnd('/'))
-                    if (item.isDirectory) continue
-                    check(paths.add(name) && foldedPaths.add(name.lowercase(java.util.Locale.ROOT)) && paths.size <= 10_003) { "归档包含重复路径或文件数量超限" }
+                    check(foldedPaths.add(name.lowercase(java.util.Locale.ROOT)) && foldedPaths.size <= 90_004) { "归档路径重复或过多" }
+                    if (item.isDirectory) {
+                        check((name == "payload" || name.startsWith("payload/")) && archive.read() == -1) { "归档目录无效" }
+                        continue
+                    }
+                    check(paths.add(name) && paths.size <= 10_003) { "归档包含重复路径或文件数量超限" }
                     check(name in setOf("manifest.json", "files.json", "signature.json") || name.startsWith("payload/")) { "归档包含未知文件" }
                     val target = File(stage, name)
                     target.parentFile?.mkdirs()
@@ -194,25 +232,28 @@ internal class CharacterPackages(private val root: File) {
                             if (count == -1) break
                             length += count
                             bytes += count
-                            check(length <= (if (name.startsWith("payload/")) maxFile else maxMetadata.toLong()) && bytes <= maxPackage) { "角色包大小超限" }
+                            check(length <= (if (name.startsWith("payload/")) maxFile else 1024L * 1024) && bytes <= maxPackage) { "角色包大小超限" }
                             output.write(buffer, 0, count)
                         }
                     }
                 }
             }
-            val manifest = descriptor(stage)
+            val manifest = JSONObject(strictMetadata(File(stage, "manifest.json").readBytes()))
             val type = manifest.getString("packageType")
-            check(type in setOf("character", "collection") && manifest.getInt("packageFormatVersion") == 4 && (expectedType == null || type == expectedType) &&
+            check(type in setOf("character", "collection") && manifest.get("packageFormatVersion") == 4 && (expectedType == null || type == expectedType) &&
                 manifest.getString("contentKind") == type) { "请选择 v4 角色或集合内容包" }
+            validateContentManifest(manifest)
             val dependencies = manifest.getJSONArray("dependencies")
+            check(dependencies.length() <= 64) { "依赖数量超限" }
             check((0 until dependencies.length()).all { dependency ->
                 val item = dependencies.getJSONObject(dependency)
                 item.optBoolean("optional") || type == "collection" && item.optString("packageType") == "character"
             }) { "该资源包包含不支持的依赖" }
             val fileIndex = File(stage, "files.json").readBytes()
             val indexMetadata = manifest.getJSONObject("fileIndex")
-            check(indexMetadata.getString("path") == "files.json" && indexMetadata.getString("sha256") == fileIndex.sha256()) { "文件索引摘要不匹配" }
-            val files = org.json.JSONArray(String(fileIndex, Charsets.UTF_8))
+            check(indexMetadata.length() == 2 && indexMetadata.getString("path") == "files.json" && indexMetadata.getString("sha256") == fileIndex.sha256()) { "文件索引摘要不匹配" }
+            val files = org.json.JSONArray(strictMetadata(fileIndex))
+            check(files.length() in 1..10_000) { "资源包文件数量无效" }
             val indexed = mutableSetOf<String>()
             for (index in 0 until files.length()) {
                 checkpoint()
@@ -220,10 +261,13 @@ internal class CharacterPackages(private val root: File) {
                 val path = relativePath(row.getString("path"))
                 check(path.startsWith("payload/") && indexed.add(path)) { "文件索引包含重复或无效路径" }
                 val file = File(stage, path)
+                check(row.length() == 3 && (row.get("bytes") is Int || row.get("bytes") is Long) &&
+                    (type != "collection" || file.length() <= 32L * 1024 * 1024)) { "文件索引或文件大小无效" }
                 check(file.isFile && file.length() == row.getLong("bytes") && file.inputStream().use { digest(it, checkpoint) } == row.getString("sha256")) { "内容文件摘要不匹配：$path" }
             }
             check(indexed == paths.filter { it.startsWith("payload/") }.toSet()) { "归档与文件索引不一致" }
             val key = (File(stage, "manifest.json").readBytes() + fileIndex).sha256()
+            val trust = publishers().inspect(stage)
             val character = entry(key, manifest)
             val target = relativePath(manifest.getString("contentManifest"))
             check(target.startsWith("payload/") && target in indexed) { "角色清单缺失" }
@@ -247,13 +291,14 @@ internal class CharacterPackages(private val root: File) {
                     check(filename in indexed) { "集合资料缺失" }
                 }
                 catalog.validate(stage, content)
-                return PackagePreview(character, stage, manifest.getString("publisherId"), files.length(), "signature.json" in paths)
+                return PackagePreview(character, stage, manifest.getString("publisherId"), files.length(), trust, type)
             }
             val candidate = read(character, key, { filename ->
                 val path = "payload/$filename"
                 check(path in indexed && File(stage, path).length() <= maxMetadata) { "角色包资料缺失或大小超限" }
                 File(stage, path).readBytes()
             }, target.substringAfter("payload/"), { _, _ -> null })
+            check(candidate.entry.id == character.id && candidate.entry.version == character.version) { "角色标识或版本与资源包不符" }
             val assets = candidate.pack.getJSONObject("appearance").getJSONObject("composition").getJSONObject("assets")
             for (id in assets.keys()) {
                 val path = "${target.substringBeforeLast('/')}/${relativePath(assets.getJSONObject(id).getString("file"))}"
@@ -261,27 +306,55 @@ internal class CharacterPackages(private val root: File) {
                 check(validImage(File(stage, path))) { "图层素材格式无效：$path" }
             }
             for (document in candidate.documents) check("payload/${document.path}" in indexed) { "包内档案文档缺失" }
-            return PackagePreview(candidate.entry, stage, manifest.getString("publisherId"), files.length(), "signature.json" in paths)
+            return PackagePreview(candidate.entry, stage, manifest.getString("publisherId"), files.length(), trust, type)
         } catch (error: Exception) {
             stage.deleteRecursively()
             throw error
         }
     }
 
-    fun install(preview: PackagePreview): CharacterEntry = synchronized(installLock) {
-        val incoming = descriptor(preview.stage)
+    fun install(preview: PackagePreview, approval: String? = null): CharacterEntry = synchronized(installLock) {
+        val stage = preview.stage
+        check(stage.parentFile == root && stage.name.startsWith(".preview-"))
+        val store = publishers()
+        val trust = store.inspect(stage, preview.trust.key)
+        check(trust == preview.trust && trust.status != SignatureStatus.MissingKey) { "签名状态已变化，请重新预览" }
+        check(trust.status == SignatureStatus.Verified || approval == preview.token) { "请再次确认信任和安装风险" }
+        val incoming = descriptor(stage)
+        val index = File(stage, "files.json").readBytes()
+        check((File(stage, "manifest.json").readBytes() + index).sha256() == preview.entry.key) { "预览内容已变化" }
+        val rows = org.json.JSONArray(strictMetadata(index))
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val file = File(stage, relativePath(row.getString("path")))
+            check(file.isFile && file.inputStream().use { digest(it) } == row.getString("sha256")) { "资源包内容已变化" }
+        }
         for (folder in root.listFiles().orEmpty()) {
             if (!folder.isDirectory || !folder.name.matches(Regex("[a-f0-9]{64}"))) continue
             val existing = runCatching { descriptor(folder) }.getOrNull() ?: continue
             if (existing.optString("packageType") != incoming.getString("packageType") ||
-                existing.optString("packageId") != incoming.getString("packageId") ||
-                existing.optString("version") != incoming.getString("version")) continue
+                existing.optString("packageId") != incoming.getString("packageId")) continue
+            check(existing.optString("publisherId") == incoming.getString("publisherId")) { "已安装包的发布者不同" }
+            if (existing.optString("version") != incoming.getString("version")) continue
             check(folder.name == preview.entry.key) { "同版本已安装且内容有差异，请核对资源版本" }
+            if (trust.status == SignatureStatus.Signed) store.trust(checkNotNull(trust.key))
+            pendingFile(preview.entry.key).delete()
             discard(preview)
             return@synchronized preview.entry
         }
+        if (incoming.getJSONArray("dependencies").length() > 0) {
+            val folders = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) }
+            validateDependencies(folders, listOf(stage))
+        }
         val target = File(root, preview.entry.key)
         check(preview.stage.renameTo(target)) { "角色包安装失败" }
+        try {
+            if (trust.status == SignatureStatus.Signed) store.trust(checkNotNull(trust.key))
+        } catch (failure: Exception) {
+            check(target.renameTo(stage)) { "信任记录写入失败，请检查资源库" }
+            throw failure
+        }
+        pendingFile(preview.entry.key).delete()
         removalMarker(incoming.getString("packageType"), incoming.getString("packageId"), incoming.getString("version")).delete()
         preview.entry
     }
@@ -358,9 +431,36 @@ internal class CharacterPackages(private val root: File) {
     }
 }
 
+private val reservedName = Regex("(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\..*)?")
+private val contentFields = setOf("packageFormatVersion", "packageType", "packageId", "publisherId", "version", "name",
+    "description", "license", "host", "sdk", "arch", "fileIndex", "dependencies", "contentKind", "contentManifest", "data")
+private val packageVersion = Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""")
+private fun validateContentManifest(manifest: JSONObject) {
+    check(manifest.keys().asSequence().all { it in contentFields } && manifest.optString("arch", "any") == "any") { "内容包声明或目标平台无效" }
+    fun requireText(name: String, limit: Int) {
+        check(manifest.get(name) is String && manifest.getString(name).length in 1..limit) { "资源包字段无效：$name" }
+    }
+    requireText("name", 80)
+    requireText("license", 200)
+    requireText("host", 160)
+    requireText("publisherId", 100)
+    requireText("packageId", 100)
+    requireText("version", 80)
+    if (manifest.has("description")) requireText("description", 1000)
+    check(packageVersion.matches(manifest.getString("version"))) { "资源包版本无效" }
+    val seen = mutableSetOf(manifest.getString("packageType") to manifest.getString("packageId"))
+    val dependencies = manifest.getJSONArray("dependencies")
+    for (i in 0 until dependencies.length()) {
+        val item = dependencies.getJSONObject(i)
+        val id = item.getString("packageId")
+        check(item.get("optional") is Boolean && id.length <= 100 && identifier.matches(id) &&
+            item.getString("range").length in 1..160 && seen.add(item.getString("packageType") to id)) { "资源包依赖无效或重复" }
+    }
+}
+
 internal fun relativePath(name: String): String {
     check(name.length in 1..240 && Normalizer.isNormalized(name, Normalizer.Form.NFC) && name.split('/').all { segment ->
-        segment.isNotBlank() && segment !in setOf(".", "..") && !segment.endsWith('.') && !segment.endsWith(' ') &&
+        segment.isNotBlank() && !reservedName.matches(segment) && segment !in setOf(".", "..") && !segment.endsWith('.') && !segment.endsWith(' ') &&
             segment.none { it < ' ' || it in "\\:<>\"|?*" }
     }) { "归档相对路径无效" }
     return name

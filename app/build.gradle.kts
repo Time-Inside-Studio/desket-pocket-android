@@ -106,6 +106,8 @@ kotlin {
 }
 
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+    implementation("com.google.code.gson:gson:2.11.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.foundation:foundation:1.8.3")
     implementation("androidx.compose.material:material-icons-core:1.6.0")

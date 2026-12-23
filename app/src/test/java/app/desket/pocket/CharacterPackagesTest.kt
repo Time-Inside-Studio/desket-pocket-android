@@ -75,7 +75,7 @@ class CharacterPackagesTest {
         val archive = File(checkNotNull(directory)).listFiles().orEmpty().first {
             it.extension == "petpkg" && it.canonicalFile != File(checkNotNull(collectionFile)).canonicalFile
         }
-        fun install(file: File) = packages.install(packages.preview(file.inputStream()) { it.length() > 0 })
+        fun install(file: File) = packages.preview(file.inputStream()) { it.length() > 0 }.let { packages.install(it, it.token) }
         val entry = install(archive)
         val collection = install(File(checkNotNull(collectionFile)))
         val installed = packages.collections().single()
@@ -108,14 +108,14 @@ class CharacterPackagesTest {
         val preview = packages.preview(File(checkNotNull(archive)).inputStream(), "collection") { false }
         val hash = packageContentHash(preview.stage)
         assertEquals(64, hash.length)
-        val installed = packages.install(preview)
+        val installed = packages.install(preview, preview.token)
         val repeated = packages.preview(File(archive).inputStream(), "collection") { false }
-        assertEquals(installed, packages.install(repeated))
+        assertEquals(installed, packages.install(repeated, repeated.token))
         assertTrue(!repeated.stage.exists())
         val conflict = packages.preview(File(archive).inputStream(), "collection") { false }
         try {
             val changed = conflict.copy(entry = conflict.entry.copy(key = "0".repeat(64)))
-            assertTrue(runCatching { packages.install(changed) }.exceptionOrNull() is IllegalStateException)
+            assertTrue(runCatching { packages.install(changed, changed.token) }.exceptionOrNull() is IllegalStateException)
         } finally { packages.discard(conflict) }
         assertTrue(packages.entries().isEmpty())
         val collection = packages.collections().single()
@@ -134,7 +134,7 @@ class CharacterPackagesTest {
         val script = File("../tools/verify-start.ts").canonicalFile
         for (archive in archives) {
             val preview = packages.preview(archive.inputStream()) { file -> file.length() > 0 }
-            val installed = packages.install(preview)
+            val installed = packages.install(preview, preview.token)
             assertTrue(installed in packages.entries())
             val assets = packages.load(installed.key)
             if (assets.pack.getJSONObject("manifest").optJSONObject("presentation")?.has("voice") == true) {

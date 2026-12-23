@@ -49,18 +49,21 @@ private fun supportsVersion(version: String, range: String): Boolean {
     }
 }
 
-internal fun packageContentHash(folder: File): String {
+internal fun packageSignedBytes(manifest: ByteArray, index: ByteArray): ByteArray {
     val bytes = ByteArrayOutputStream()
     DataOutputStream(bytes).use { output ->
         output.writeBytes("pet-platform-package-v4\u0000")
-        for (name in listOf("manifest.json", "files.json")) {
-            val file = File(folder, name)
-            output.writeLong(file.length())
-            file.inputStream().use { it.copyTo(output) }
+        for (data in listOf(manifest, index)) {
+            output.writeLong(data.size.toLong())
+            output.write(data)
         }
     }
-    return bytes.toByteArray().sha256()
+    return bytes.toByteArray()
 }
+
+internal fun packageContentHash(folder: File): String = packageSignedBytes(
+    File(folder, "manifest.json").readBytes(), File(folder, "files.json").readBytes(),
+).sha256()
 
 private fun fileSha256(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -75,7 +78,7 @@ private fun fileSha256(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-private fun validateDependencies(folders: List<File>, incoming: List<File>) {
+internal fun validateDependencies(folders: List<File>, incoming: List<File>) {
     val manifests = folders.map { JSONObject(File(it, "manifest.json").readText(Charsets.UTF_8)) }
     for (manifest in incoming.map { JSONObject(File(it, "manifest.json").readText(Charsets.UTF_8)) }) {
         val dependencies = manifest.getJSONArray("dependencies")
@@ -168,6 +171,7 @@ internal suspend fun syncResources(
     val localKeys = local.map { resourceKey(it.type, it.id, it.version) }.toMutableSet()
     val remoteKeys = mutableSetOf<String>()
     val previews = mutableListOf<PackagePreview>()
+    val pendingArchives = mutableMapOf<String, File>()
     val resumeDir = File(context.cacheDir, "pocket-resources-resume/" + peer.fingerprint).apply { mkdirs(); pruneStaleCache(this) }
     var added = 0
     val coroutine = currentCoroutineContext()
@@ -266,12 +270,12 @@ internal suspend fun syncResources(
                 }
             }
             previews.add(preview)
-            partFile.delete()
             metaFile.delete()
             runCatching { request(json("op" to "release", "id" to transferId)) }
             check(packageContentHash(preview.stage) == contentHash) { "资源包与电脑清单不匹配" }
             val manifest = JSONObject(File(preview.stage, "manifest.json").readText(Charsets.UTF_8))
             check(resourceKey(type, manifest.getString("packageId"), manifest.getString("version")) == itemKey)
+            pendingArchives[preview.entry.key] = partFile
             localKeys.add(itemKey)
         }
 
@@ -345,9 +349,15 @@ internal suspend fun syncResources(
         if (uploadedAny) {
             added += request(json("op" to "commit")).getInt("added")
         }
-        for (preview in previews) {
+        val needsReview = previews.any { it.trust.status != SignatureStatus.Verified }
+        for (preview in previews.sortedBy { it.type }) {
             coroutine.ensureActive()
-            packages.install(preview)
+            val archive = pendingArchives.getValue(preview.entry.key)
+            if (needsReview) {
+                packages.queueReview(preview, archive)
+                packages.discard(preview)
+            } else packages.install(preview)
+            archive.delete()
             added++
         }
         previews.clear()
@@ -439,16 +449,23 @@ internal class ReceivingPackages(context: Context) {
                 val stages = batch.values.map { checkNotNull(it.preview).stage }
                 validateDependencies(localResources(root, setOf("characters", "collections")).map { it.folder } + stages, stages)
                 var added = 0
-                for ((key, item) in batch) {
+                var pending = 0
+                val needsReview = batch.values.any { it.preview?.trust?.status != SignatureStatus.Verified }
+                for ((key, item) in batch.entries.sortedBy { it.value.type }) {
                     val preview = checkNotNull(item.preview)
                     val manifest = JSONObject(File(preview.stage, "manifest.json").readText(Charsets.UTF_8))
                     currentCoroutineContext().ensureActive()
                     if (library.removed(item.type, manifest.getString("packageId"), manifest.getString("version"))) library.discard(preview)
-                    else { library.install(preview); added++ }
+                    else if (!needsReview) { library.install(preview); added++ }
+                    else {
+                        library.queueReview(preview, item.file)
+                        library.discard(preview)
+                        pending++
+                    }
                     item.file.delete()
                     uploads.remove(key)
                 }
-                json("added" to added)
+                json("added" to added, "pending" to pending)
             }
             else -> error("无效的资源操作")
         }

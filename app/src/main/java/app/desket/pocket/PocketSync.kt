@@ -768,7 +768,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     val count = syncResources(context, peer, resources, store, manual) { detail, pct ->
                         onProgress("资源包同步", detail, pct, false)
                     }
-                    if (count > 0) { refresh(); notes.add("新增 $count 个资源包") }
+                    if (count > 0) { refresh(); notes.add("已传输 $count 个资源包，请在资源包中查看安装状态") }
                 } catch (failure: Exception) { currentCoroutineContext().ensureActive(); refresh(); throw failure }
             }
             doneSteps++

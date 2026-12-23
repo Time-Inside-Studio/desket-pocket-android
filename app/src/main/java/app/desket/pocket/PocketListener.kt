@@ -376,7 +376,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                 val (owner, allowed) = withContext(Dispatchers.Main) { authenticate(epoch, bearer) to scopes }
                 val packages = sessions.computeIfAbsent(owner) { ReceivingPackages(context) }
                 val response = packages.request(body, allowed)
-                if (response.optInt("added") > 0) withContext(Dispatchers.Main) {
+                if (response.optInt("added") > 0 || response.optInt("pending") > 0) withContext(Dispatchers.Main) {
                     dispatch(json("refresh" to true, "epoch" to epoch, "owner" to owner))
                     changed()
                     relay()

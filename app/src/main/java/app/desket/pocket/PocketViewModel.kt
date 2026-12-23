@@ -281,6 +281,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     var conversationPalette by mutableStateOf<ConversationPalette?>(null)
         private set
+    var signatures by mutableStateOf(emptyMap<String, SignatureStatus>())
+        private set
+    var publisherPreview by mutableStateOf<PublisherKey?>(null)
+        private set
+    var publishers by mutableStateOf(emptyList<PublisherKey>())
+        private set
+    var pendingPackages by mutableStateOf(emptyList<String>())
+        private set
     var packagePreview by mutableStateOf<PackagePreview?>(null)
         private set
     var availableModels by mutableStateOf(emptyList<String>())
@@ -800,7 +808,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         continue
                     }
                     val timeout = when (command.method) {
-                        "runtime.start", "character.chat", "character.select", "character.inspect", "package.preview", "package.uninstall" -> 120_000L
+                        "runtime.start", "character.chat", "character.select", "character.inspect", "package.preview", "package.install", "package.pending", "package.uninstall" -> 120_000L
                         "chat.send", "model.list", "model.test", "memory.extract", "memory.remember" -> 60_000L
                         else -> 30_000L
                     }
@@ -1011,6 +1019,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun dismissInstallation() { installed = null }
     fun dismissError() { error = null }
     fun preview(uri: Uri) = interactive("package.preview", json("uri" to uri.toString()), requireForeground = false)
+
+    fun previewPublisher(uri: Uri, token: String = "") =
+        interactive("package.key", json("uri" to uri.toString(), "token" to token), requireForeground = false)
     fun dismissNotice() { notice = "" }
     fun closeDocument() { archiveDocument = null }
     fun refreshReminders() { state?.let(::publishSystemState) }
@@ -1195,6 +1206,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private suspend fun refreshLibrary() {
         val (entries, groups) = withContext(Dispatchers.IO) { packages.entries() to packages.collections() }
+        val (statuses, trusted, pending) = withContext(Dispatchers.IO) {
+            Triple(packages.signatureStatuses(entries.map { it.key } + groups.map { it.key }),
+                packages.trustedPublishers(), packages.pendingKeys())
+        }
+        signatures = statuses
+        publishers = trusted
+        pendingPackages = pending
         libraryEntries = entries
         collections = groups
         val current = currentCharacter
@@ -1314,12 +1332,50 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 }
                 notice = "已保存角色设置"
             }
-            "package.preview" -> {
+            "package.ignore" -> {
+                withContext(Dispatchers.IO) { packages.pendingFile(command.params.getString("key")).delete() }
+                refreshLibrary()
+            }
+            "package.revoke" -> {
+                withContext(Dispatchers.IO) { packages.revokePublisher(command.params.getString("keyId")) }
+                refreshLibrary()
+            }
+            "package.trust" -> {
+                val key = publisherPreview ?: return
+                check(command.params.getString("fingerprint") == key.fingerprint)
+                withContext(Dispatchers.IO) { packages.trustPublisher(key) }
+                publisherPreview = null
+                refreshLibrary()
+            }
+            "package.dismissKey" -> publisherPreview = null
+            "package.key" -> {
+                val preview = packagePreview
+                check(preview?.token.orEmpty() == command.params.getString("token"))
+                val key = withContext(Dispatchers.IO) {
+                    val uri = Uri.parse(command.params.getString("uri"))
+                    val data = checkNotNull(getApplication<Application>().contentResolver.openInputStream(uri)).use { input ->
+                        val bytes = ByteArray(16385)
+                        var total = 0
+                        while (total < bytes.size) {
+                            val count = input.read(bytes, total, bytes.size - total)
+                            if (count < 0) break
+                            total += count
+                        }
+                        check(total < bytes.size) { "公钥文件过大" }
+                        bytes.copyOf(total)
+                    }
+                    PublisherKey.parse(JSONObject(strictMetadata(data)))
+                }
+                if (preview == null) publisherPreview = key
+                else packagePreview = withContext(Dispatchers.IO) { packages.supplyKey(preview, key) }
+            }
+            "package.preview", "package.pending" -> {
                 val previous = packagePreview
                 packagePreview = null
                 packagePreview = withContext(Dispatchers.IO) {
                     previous?.let(packages::discard)
-                    library.preview(Uri.parse(command.params.getString("uri")))
+                    if (command.method == "package.pending") library.pending(command.params.getString("key"))
+                    else library.preview(Uri.parse(command.params.getString("uri")))
                 }
             }
             "package.cancel" -> {
@@ -1333,9 +1389,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             }
             "package.install" -> {
                 val preview = packagePreview ?: return
-                val entry = withContext(Dispatchers.IO) { packages.install(preview) }
-                refreshLibrary()
+                check(command.params.getString("token") == preview.token) { "请重新预览资源包" }
+                val approval = if (command.params.optBoolean("confirmed")) preview.token else null
+                val entry = withContext(Dispatchers.IO) { packages.install(preview, approval) }
                 packagePreview = null
+                refreshLibrary()
                 installed = entry
             }
             "package.uninstall" -> uninstall(command.params.getString("key"))

@@ -8,7 +8,7 @@ internal fun List<CollectionEntry>.resolve(entry: CharacterEntry): CollectionEnt
     it.active && if (entry.collectionId.isNotEmpty()) it.id == entry.collectionId else entry.id in it.members
 }
 
-internal class CollectionCatalog(private val root: File) {
+internal class CollectionCatalog(private val root: File, private val publisherSource: PublisherSource = PublisherSource()) {
     private fun options(id: String) = File(root, ".group-" + id.toByteArray().sha256())
 
     fun configure(group: CollectionEntry, params: JSONObject) {
@@ -39,12 +39,17 @@ internal class CollectionCatalog(private val root: File) {
 
     fun content(group: CollectionEntry): JSONObject {
         val folder = File(root, group.key)
+        publisherSource.checkInstalled(folder)
         val outer = JSONObject(File(folder, "manifest.json").readText(Charsets.UTF_8))
         return document(folder, outer.getString("contentManifest"))
     }
 
     fun resource(group: CollectionEntry, kind: String): JSONObject? {
-        val path = content(group).getJSONObject("entrypoints").optString(kind)
+        return resource(group, content(group), kind)
+    }
+
+    private fun resource(group: CollectionEntry, manifest: JSONObject, kind: String): JSONObject? {
+        val path = manifest.getJSONObject("entrypoints").optString(kind)
         return if (path.isEmpty()) null else document(File(root, group.key), path).also {
             require(it.getString("collectionId") == group.id) { "集合资料归属不符" }
         }
@@ -83,6 +88,7 @@ internal class CollectionCatalog(private val root: File) {
 
     fun image(group: CollectionEntry, path: String) = runCatching {
         require(path.startsWith("payload/"))
+        publisherSource.checkInstalled(File(root, group.key))
         decodeBitmap(File(root, group.key + "/" + relativePath(path)), 1_500_000L)
     }.getOrNull()
 
@@ -101,9 +107,10 @@ internal class CollectionCatalog(private val root: File) {
     }.getOrNull()
 
     fun read(group: CollectionEntry): JSONObject {
-        val members = content(group).rows("members")
+        val manifest = content(group)
+        val members = manifest.rows("members")
         val entities = members.filter { it.has("entityId") }.groupBy { it.getString("entityId") }
-        val graph = resource(group, "relations") ?: JSONObject()
+        val graph = resource(group, manifest, "relations") ?: JSONObject()
         val nodes = graph.rows("nodes").onEach { node ->
             val member = entities[node.optString("entityId")]?.singleOrNull()
             if (member != null && !node.has("characterId")) node.put("characterId", member.getString("characterId"))
@@ -122,7 +129,7 @@ internal class CollectionCatalog(private val root: File) {
             }
         }
         return json("id" to group.id, "name" to group.name, "revision" to group.key, "enabled" to group.enabled,
-            "spoilers" to group.spoilers, "worldbook" to resource(group, "worldbook"), "nodes" to JSONArray(combined),
+            "spoilers" to group.spoilers, "worldbook" to resource(group, manifest, "worldbook"), "nodes" to JSONArray(combined),
             "edges" to JSONArray(graph.rows("edges").filter { group.spoilers || !it.optBoolean("spoiler") }))
     }
 }

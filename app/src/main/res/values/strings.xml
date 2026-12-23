@@ -1,4 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Desket Pocket</string>
+    <string name="package_cancel">取消</string>
+    <string name="package_verified">签名已验证</string>
+    <string name="package_signed">已签名，发布者待确认</string>
+    <string name="package_missing_key">已附签名，需要公钥核验</string>
+    <string name="package_unsigned">未签名</string>
+    <string name="package_invalid">签名失效或已撤销</string>
+    <string name="package_publisher">发布者声明：%1$s</string>
+    <string name="package_fingerprint">公钥指纹（SHA-256）</string>
+    <string name="package_key">密钥 ID：%1$s</string>
+    <string name="package_verify_key">选择公钥 JSON</string>
+    <string name="package_review_signed">信任此发布者并安装？</string>
+    <string name="package_review_unsigned">确定信任并安装未签名的包？</string>
+    <string name="package_risk_signed">请通过独立渠道核对公钥指纹。确认后，本机会持续信任此发布者用这把密钥签名的资源包。冒名发布可能带来恶意内容，后果由你承担。</string>
+    <string name="package_risk_unsigned">无法核实作者身份，文件可能来自冒名者或被篡改。确认仅对本次安装生效，后果由你承担。</string>
+    <string name="package_ack">我已了解风险并信任此来源</string>
+    <string name="package_trust_install">信任并安装</string>
+    <string name="package_install_once">仅安装这一次</string>
+    <string name="package_install">确认安装</string>
+    <string name="package_files">%1$d 个文件 · 摘要校验通过</string>
+    <string name="package_pending">待确认的同步资源包</string>
+    <string name="package_inspect">查看 %1$s…</string>
+    <string name="package_ignore">移除</string>
+    <string name="package_publishers">发布者与授权</string>
+    <string name="package_import_key">导入发布者公钥</string>
+    <string name="package_confirm_key">确认信任</string>
+    <string name="package_revoke">撤销信任</string>
+    <string name="package_revoke_confirm">撤销后，本机会拦截使用此密钥的资源包。</string>
 </resources>

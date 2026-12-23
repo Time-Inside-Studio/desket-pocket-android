@@ -381,6 +381,31 @@ internal object PocketIcons {
             )
         }.build()
 
+    val PublisherShield by lazy {
+        strokeIcon("PublisherShield") {
+            moveTo(12f, 2f)
+            lineTo(20f, 5f)
+            lineTo(20f, 11f)
+            curveTo(20f, 16f, 16f, 20f, 12f, 22f)
+            curveTo(8f, 20f, 4f, 16f, 4f, 11f)
+            lineTo(4f, 5f)
+            close()
+            moveTo(12f, 2f)
+            lineTo(12f, 22f)
+            moveTo(4f, 11f)
+            lineTo(20f, 11f)
+        }
+    }
+    val UnknownPublisher by lazy {
+        strokeIcon("UnknownPublisher") {
+            moveTo(8f, 8f)
+            curveTo(8f, 2f, 17f, 2f, 17f, 8f)
+            curveTo(17f, 12f, 12f, 11f, 12f, 15f)
+            moveTo(12f, 19f)
+            lineTo(12f, 19.2f)
+        }
+    }
+
     val Chat: ImageVector by lazy {
         strokeIcon("Chat") {
             moveTo(20f, 11.5f)

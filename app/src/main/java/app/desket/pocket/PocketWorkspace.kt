@@ -971,39 +971,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     }
     }
 
-    // Package Preview Dialog
-    model.packagePreview?.let { preview ->
-        AlertDialog(
-            onDismissRequest = { model.command("package.cancel") },
-            icon = { Icon(PocketIcons.Package, contentDescription = null) },
-            title = { Text(preview.entry.name) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusPill("v${preview.entry.version}")
-                        StatusPill(
-                            text = if (preview.signed) "含签名待核验" else "本地未签名",
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GroupedSurface(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("发布者：${preview.publisher}", style = MaterialTheme.typography.bodyMedium)
-                            Text("包含 ${preview.files} 个文件 · 摘要校验完整", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    model.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { model.command("package.install") }, enabled = enabled) { Text("确认安装") }
-            },
-            dismissButton = {
-                TextButton(onClick = { model.command("package.cancel") }, enabled = enabled) { Text("取消") }
-            },
-        )
-    }
+    model.packagePreview?.let { preview -> PackageReview(model, preview, enabled) }
 
     // Installed Confirmation Dialog
     model.installed?.let { entry ->
@@ -1446,12 +1414,14 @@ private fun ResourcesPage(
     onShowCharacter: (CharacterEntry) -> Unit,
 ) {
     PageBody(bottomPadding = 88.dp) {
+        PublisherSettings(model, enabled)
         if (model.collections.isNotEmpty()) {
             SectionLabel("角色集合包（${model.collections.size}）")
             val installed = model.libraryEntries.associateBy { it.id }
             for (collection in model.collections) {
                 val available = collection.members.mapNotNull(installed::get)
                 Section(collection.name, "v${collection.version} · 已安装 ${available.size} / ${collection.members.size} 位成员") {
+                    model.signatures[collection.key]?.let { SignatureBadge(it) }
                     fun configure(field: String, value: Boolean) {
                         model.command("package.collection", json("key" to collection.key, field to value))
                     }
@@ -1521,6 +1491,7 @@ private fun ResourcesPage(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            model.signatures[entry.key]?.let { SignatureBadge(it, compact = true) }
                             UninstallButton(model, entry.key, entry.name, entry.version)
                         }
                     }
