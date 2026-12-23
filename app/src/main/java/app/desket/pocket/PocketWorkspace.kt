@@ -130,22 +130,28 @@ private enum class Page(val title: String) {
     CompanionMenu("陪伴菜单"),
     Characters("角色库"),
     Extras("管理"),
-    Relations("人物关系网"),
+    Relations("人物关系"),
     Resources("资源包"),
     Settings("设置"),
-    Power("省电与动作表现设置"),
-    Usage("全局用量"),
+    Theme("主题与颜色"),
+    Backdrop("应用背景"),
+    Floating("悬浮窗陪伴"),
+    Display("画面与流畅度"),
+    Sound("声音与提醒"),
+    Widgets("小组件与限时陪伴"),
+    Power("省电与流畅度"),
+    Usage("使用统计"),
     Feedback("问题与反馈"),
     About("关于 Desket Pocket"),
     Sync("设备同步"),
     Archive("角色档案"),
-    Groups("一起聊天"),
+    Groups("群聊"),
     Sessions("会话管理"),
     Wardrobe("衣柜"),
-    Memory("记忆总结"),
-    Events("重要事件"),
-    Worldbook("个人世界书"),
-    Model("链接与模型"),
+    Memory("长期记忆"),
+    Events("重要日程"),
+    Worldbook("背景资料"),
+    Model("AI 聊天服务"),
     Preferences("角色设置"),
 }
 
@@ -451,9 +457,9 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                                 )
                                                 val stateText = when {
                                                     model.groupChat.generating -> "正在组织对白…"
-                                                    running -> "${participants.size} 位成员 · 进行中"
-                                                    groupRecord.optString("status") == "completed" -> "${participants.size} 位成员 · 已结束"
-                                                    else -> "${participants.size} 位成员 · 已中断"
+                                                    running -> "${participants.size} 位成员 / 进行中"
+                                                    groupRecord.optString("status") == "completed" -> "${participants.size} 位成员 / 已结束"
+                                                    else -> "${participants.size} 位成员 / 已中断"
                                                 }
                                                 Text(
                                                     text = stateText,
@@ -486,7 +492,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             label = "top-bar-nav-icon",
                         ) { state ->
                             when (state) {
-                                1 -> IconButton(onClick = ::back) {
+                                1 -> TooltipIconButton(tooltip = "返回", onClick = ::back) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                                 }
                                 2 -> Image(
@@ -508,7 +514,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             enter = PocketMotion.fabEnter(),
                             exit = PocketMotion.fabExit(),
                         ) {
-                            IconButton(
+                            TooltipIconButton(
+                                tooltip = "发起群聊",
                                 onClick = {
                                     model.groupChat.open("")
                                     open(Page.Groups)
@@ -523,7 +530,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             enter = PocketMotion.fabEnter(),
                             exit = PocketMotion.fabExit(),
                         ) {
-                            IconButton(onClick = { open(Page.Sessions) }, enabled = enabled) {
+                            TooltipIconButton(tooltip = "管理会话", onClick = { open(Page.Sessions) }, enabled = enabled) {
                                 Icon(PocketIcons.Sessions, contentDescription = "管理会话")
                             }
                         }
@@ -532,7 +539,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             enter = PocketMotion.fabEnter(),
                             exit = PocketMotion.fabExit(),
                         ) {
-                            IconButton(onClick = { open(Page.Settings) }) {
+                            TooltipIconButton(tooltip = "设置", onClick = { open(Page.Settings) }) {
                                 Icon(Icons.Default.Settings, contentDescription = "设置")
                             }
                         }
@@ -666,75 +673,74 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Groups -> GroupChatPage(model)
                     Page.Resources -> ResourcesPage(model, enabled, choosePackage, ::showCharacter)
                     Page.Settings -> PageBody {
-                        SectionLabel("陪伴")
-                        GroupedSurface {
-                            OverlaySwitch(model)
-                            GroupedDivider()
-                            DestinationRow(Page.Power.title, "当前：${model.motionMode.title} · 自动待机与动作流畅度", PocketIcons.Visibility) {
-                                open(Page.Power)
-                            }
-                            GroupedDivider()
-                            SwitchRow("限制立绘放大", "陪伴页以原图大小为上限，低分辨率立绘会更小、更清晰", model.limitArtworkScale,
-                                icon = PocketIcons.Visibility, onCheckedChange = model::useOriginalSize)
-                            GroupedDivider()
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("对话背景不透明度 ${model.drawerOpacity}%", style = MaterialTheme.typography.labelLarge)
-                                Slider(value = model.drawerOpacity.toFloat(), valueRange = 0f..100f, modifier = Modifier.weight(1f),
-                                    onValueChange = { model.setChatOpacity(it.toInt()) })
-                            }
-                        }
-                        SectionLabel("桌面小组件")
-                        GroupedSurface {
-                            SwitchRow("共享陪伴状态", "长按桌面添加「陪伴状态」，显示角色名、头像、饱腹、精力、洁净和更新时间。",
-                                model.widgetSharing, icon = Icons.Default.Home, onCheckedChange = model::shareWidget)
-                        }
-                        CompanionTimerControls(model)
-                        SectionLabel("外观")
-                        GroupedSurface {
-                            ThemeAccentSettingsCard(model = model)
-                            GroupedDivider()
-                            ImmersiveBackgroundSettingsCard(
-                                model = model,
-                                onChooseImage = chooseBackgroundImage,
-                            )
-                        }
-                        SectionLabel("显示与声音")
-                        GroupedSurface {
-                            MeterSwitch(model)
-                            GroupedDivider()
-                            SwitchRow("角色短语音", "互动和聊天时播放角色包提供的声音", model.voiceEnabled,
-                                icon = PocketIcons.Chat, onCheckedChange = { model.voiceSettings(it, model.voiceVolume) })
-                            AnimatedVisibility(
-                                visible = model.voiceEnabled,
-                                enter = PocketMotion.expandReveal(),
-                                exit = PocketMotion.shrinkConceal(),
-                            ) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text("音量 ${model.voiceVolume}%", style = MaterialTheme.typography.labelLarge)
-                                    Slider(value = model.voiceVolume.toFloat(), valueRange = 0f..100f, modifier = Modifier.weight(1f),
-                                        onValueChange = { model.voiceSettings(true, it.toInt()) })
-                                }
-                            }
-                        }
-                        SectionLabel("智能对话")
+                        SectionLabel("外观与显示")
                         GroupedSurface {
                             DestinationRow(
-                                title = "链接与模型",
-                                detail = "配置 OpenAI 兼容接口、聊天与记忆模型",
+                                title = Page.Theme.title,
+                                detail = "主题色与深浅配色方案",
+                                icon = PocketIcons.Wardrobe,
+                                onClick = { open(Page.Theme) },
+                            )
+                            GroupedDivider()
+                            DestinationRow(
+                                title = Page.Backdrop.title,
+                                detail = "跟随角色、指定合集或自定义背景图",
+                                icon = PocketIcons.Visibility,
+                                onClick = { open(Page.Backdrop) },
+                            )
+                        }
+                        SectionLabel("陪伴与交互")
+                        GroupedSurface {
+                            DestinationRow(
+                                title = Page.Floating.title,
+                                detail = if (model.overlayEnabled) "已开启，切到其他应用时继续陪伴" else "切到其他应用时在屏幕顶层陪伴",
+                                icon = PocketIcons.Floating,
+                                onClick = { open(Page.Floating) },
+                            )
+                            GroupedDivider()
+                            DestinationRow(
+                                title = Page.Display.title,
+                                detail = "当前：${model.motionMode.title}，状态条与画质保护",
+                                icon = PocketIcons.Visibility,
+                                onClick = { open(Page.Display) },
+                            )
+                            GroupedDivider()
+                            DestinationRow(
+                                title = Page.Sound.title,
+                                detail = if (model.voiceEnabled) "角色短语音已开启，音量 ${model.voiceVolume}%" else "角色短语音与提醒偏好",
+                                icon = PocketIcons.Chat,
+                                onClick = { open(Page.Sound) },
+                            )
+                            GroupedDivider()
+                            DestinationRow(
+                                title = Page.Widgets.title,
+                                detail = "桌面小组件状态共享与限时陪伴倒计时",
+                                icon = Icons.Default.Home,
+                                onClick = { open(Page.Widgets) },
+                            )
+                        }
+                        SectionLabel("聊天与智能")
+                        GroupedSurface {
+                            DestinationRow(
+                                title = Page.Model.title,
+                                detail = "配置服务地址、密钥与模型",
                                 icon = PocketIcons.Link,
                                 badge = modelBadge,
                                 onClick = { open(Page.Model) },
                             )
                             GroupedDivider()
-                            DestinationRow(Page.Usage.title, "按供应商和模型查看本机 Token 用量", PocketIcons.Memory) { open(Page.Usage) }
+                            DestinationRow(
+                                title = Page.Usage.title,
+                                detail = "查看本机调用次数与用量",
+                                icon = PocketIcons.Memory,
+                                onClick = { open(Page.Usage) },
+                            )
                         }
-                        SectionLabel("设备")
+                        SectionLabel("内容与多设备")
                         GroupedSurface {
                             DestinationRow(
-                                title = "设备同步",
-                                detail = if (model.hasSyncGroup) "管理我的设备组与实时同步" else "扫码或展示配对码加入设备组",
+                                title = Page.Sync.title,
+                                detail = if (model.hasSyncGroup) "管理我的设备与自动同步" else "扫码或展示配对码加入我的设备",
                                 icon = PocketIcons.Link,
                                 badge = if (!model.hasSyncGroup) "" else when {
                                     model.syncPending -> "待确认"
@@ -746,15 +752,117 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 },
                                 onClick = { open(Page.Sync) },
                             )
-                        }
-                        SectionLabel("应用")
-                        GroupedSurface {
-                            DestinationRow(Page.Feedback.title, "快速调查、近期问题与反馈报告", PocketIcons.Chat) { open(Page.Feedback) }
                             GroupedDivider()
-                            DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} · 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
+                            DestinationRow(
+                                title = "资源包与来源验证",
+                                detail = "管理已安装角色包、合集包与受信任的发布者",
+                                icon = PocketIcons.Package,
+                                badge = "${model.libraryEntries.size + model.collections.size} 个",
+                                onClick = { open(Page.Resources) },
+                            )
+                        }
+                        SectionLabel("帮助与关于")
+                        GroupedSurface {
+                            DestinationRow(Page.Feedback.title, "快速自查、近期问题与诊断报告预览", PocketIcons.Chat) { open(Page.Feedback) }
+                            GroupedDivider()
+                            DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
                                 open(Page.About)
                             }
                         }
+                    }
+                    Page.Theme -> PageBody {
+                        GroupedSurface {
+                            ThemeAccentSettingsCard(model = model)
+                        }
+                    }
+                    Page.Backdrop -> PageBody {
+                        GroupedSurface {
+                            ImmersiveBackgroundSettingsCard(
+                                model = model,
+                                onChooseImage = chooseBackgroundImage,
+                            )
+                        }
+                    }
+                    Page.Floating -> PageBody {
+                        GroupedSurface {
+                            OverlaySwitch(model)
+                        }
+                    }
+                    Page.Display -> PageBody {
+                        GroupedSurface {
+                            DestinationRow(Page.Power.title, "当前：${model.motionMode.title}，自动待机与动作流畅度", PocketIcons.Visibility) {
+                                open(Page.Power)
+                            }
+                            GroupedDivider()
+                            MeterSwitch(model)
+                            GroupedDivider()
+                            SwitchRow(
+                                title = "防止立绘模糊放大",
+                                subtitle = "避免低分辨率立绘拉大发糊",
+                                checked = model.limitArtworkScale,
+                                icon = PocketIcons.Visibility,
+                                tip = "最高按原图 1:1 像素显示，画面更清晰，但部分立绘尺寸可能偏小",
+                                onCheckedChange = model::useOriginalSize,
+                            )
+                            GroupedDivider()
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text("对话背景不透明度 ${model.drawerOpacity}%", style = MaterialTheme.typography.labelLarge)
+                                Slider(
+                                    value = model.drawerOpacity.toFloat(),
+                                    valueRange = 0f..100f,
+                                    modifier = Modifier.weight(1f),
+                                    onValueChange = { model.setChatOpacity(it.toInt()) },
+                                )
+                            }
+                        }
+                    }
+                    Page.Sound -> PageBody {
+                        GroupedSurface {
+                            SwitchRow(
+                                title = "角色短语音",
+                                subtitle = "互动和聊天时播放角色包提供的声音",
+                                checked = model.voiceEnabled,
+                                icon = PocketIcons.Chat,
+                                onCheckedChange = { model.voiceSettings(it, model.voiceVolume) },
+                            )
+                            AnimatedVisibility(
+                                visible = model.voiceEnabled,
+                                enter = PocketMotion.expandReveal(),
+                                exit = PocketMotion.shrinkConceal(),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text("音量 ${model.voiceVolume}%", style = MaterialTheme.typography.labelLarge)
+                                    Slider(
+                                        value = model.voiceVolume.toFloat(),
+                                        valueRange = 0f..100f,
+                                        modifier = Modifier.weight(1f),
+                                        onValueChange = { model.voiceSettings(true, it.toInt()) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Page.Widgets -> PageBody {
+                        SectionLabel("桌面小组件")
+                        GroupedSurface {
+                            SwitchRow(
+                                title = "共享陪伴状态",
+                                subtitle = "同步角色状态至桌面小组件",
+                                checked = model.widgetSharing,
+                                icon = Icons.Default.Home,
+                                tip = "开启后应用会把角色名、头像与饱腹/精力/洁净状态同步给系统桌面小组件，刷新频率由系统决定",
+                                onCheckedChange = model::shareWidget,
+                            )
+                        }
+                        CompanionTimerControls(model)
                     }
                     Page.Power -> PowerSettingsPage(model)
                     Page.About -> PageBody {
@@ -799,7 +907,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "管理角色资料、关系与已安装资源。",
+                            text = "管理角色资料、关系与已安装资源",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -815,19 +923,19 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                         SectionLabel("角色与资源")
                         GroupedSurface {
-                            DestinationRow("一起聊天", "选择 2–4 位角色，查看共同记录与记忆", PocketIcons.Chat) { open(Page.Groups) }
+                            DestinationRow("群聊", "选择 2–4 位角色，查看群聊记录与共同记忆", PocketIcons.Chat) { open(Page.Groups) }
                             GroupedDivider()
                             DestinationRow(
-                                title = "人物关系网",
-                                detail = if (profile != null) "浏览 ${profile.name} 的关系图谱" else "启动或查看角色后可用",
+                                title = "人物关系",
+                                detail = if (profile != null) "浏览 ${profile.name} 的人物关系" else "启动或查看角色后可用",
                                 icon = PocketIcons.Relations,
                                 enabled = profile != null,
                                 onClick = { open(Page.Relations) },
                             )
                             GroupedDivider()
                             DestinationRow(
-                                title = "资源包管理",
-                                detail = "导入、查看和卸载角色包与集合包",
+                                title = "资源包与来源验证",
+                                detail = "导入、查看和卸载角色包与合集包",
                                 icon = PocketIcons.Package,
                                 badge = "${model.libraryEntries.size + model.collections.size} 个",
                                 onClick = { open(Page.Resources) },
@@ -836,8 +944,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         SectionLabel("连接与设备")
                         GroupedSurface {
                             DestinationRow(
-                                title = "链接与模型",
-                                detail = "管理 API 服务、聊天与记忆总结模型",
+                                title = "AI 聊天服务",
+                                detail = "配置服务地址、访问密钥与模型",
                                 icon = PocketIcons.Link,
                                 badge = modelBadge,
                                 onClick = { open(Page.Model) },
@@ -845,7 +953,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             GroupedDivider()
                             DestinationRow(
                                 title = "设备同步",
-                                detail = if (model.hasSyncGroup) "管理我的设备组与实时同步" else "扫码或展示配对码加入设备组",
+                                detail = if (model.hasSyncGroup) "管理我的设备与自动同步" else "扫码或展示配对码加入我的设备",
                                 icon = PocketIcons.Link,
                                 badge = if (!model.hasSyncGroup) "" else when {
                                     model.syncPending -> "待确认"
@@ -894,29 +1002,29 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             }
                             SectionLabel("记忆与日程")
                             GroupedSurface {
-                                DestinationRow("记忆总结", "管理长期记忆与自动整理", PocketIcons.Memory) {
+                                DestinationRow("长期记忆", "管理长期记忆与自动记录", PocketIcons.Memory) {
                                     open(Page.Memory)
                                 }
                                 GroupedDivider()
-                                DestinationRow("重要事件", "设置纪念日、日程与提醒", PocketIcons.Event) {
+                                DestinationRow("重要日程", "设置生日、纪念日与提醒", PocketIcons.Event) {
                                     open(Page.Events)
                                 }
                                 GroupedDivider()
-                                DestinationRow("个人世界书", "补充背景设定与关键词词条", PocketIcons.Worldbook) {
+                                DestinationRow("背景资料", "补充背景设定与关键词词条", PocketIcons.Worldbook) {
                                     open(Page.Worldbook)
                                 }
                             }
                             SectionLabel("角色资料")
                             GroupedSurface {
-                                DestinationRow("角色档案", "查看角色设定与随包文档", PocketIcons.Archive) {
+                                DestinationRow("角色档案", "查看角色设定与随包资料", PocketIcons.Archive) {
                                     open(Page.Archive)
                                 }
                                 GroupedDivider()
-                                DestinationRow("角色设置", "称呼、相处关系与备注", PocketIcons.Tune) {
+                                DestinationRow("角色设置", "称呼、相处设定与备注", PocketIcons.Tune) {
                                     open(Page.Preferences)
                                 }
                                 GroupedDivider()
-                                DestinationRow("人物关系网", "浏览角色关联人物", PocketIcons.Relations) {
+                                DestinationRow("人物关系", "浏览角色关联人物", PocketIcons.Relations) {
                                     open(Page.Relations)
                                 }
                                 GroupedDivider()
@@ -950,7 +1058,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback)) {
+                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback)) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }
@@ -980,8 +1088,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
             onDismissRequest = model::dismissInstallation,
             icon = { Icon(Icons.Default.Check, contentDescription = null) },
             title = { Text("安装完成") },
-            text = { Text(if (collection) "${entry.name}（${entry.version}）已加入资源包，可查看集合成员。"
-                else "${entry.name}（${entry.version}）已加入角色库，前往角色库即可启动陪伴。") },
+            text = { Text(if (collection) "${entry.name}（${entry.version}）已加入资源包，可查看集合成员"
+                else "${entry.name}（${entry.version}）已加入角色库，前往角色库即可启动陪伴") },
             confirmButton = {
                 Button(onClick = {
                     model.dismissInstallation()
@@ -1015,7 +1123,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         AlertDialog(
             onDismissRequest = { discard = false },
             title = { Text("放弃当前搭配？") },
-            text = { Text("离开衣柜将放弃尚未应用的试穿调整。") },
+            text = { Text("离开衣柜将放弃尚未应用的试穿调整") },
             confirmButton = {
                 TextButton(
                     onClick = { discard = false; leave() },
@@ -1035,7 +1143,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
             onDismissRequest = { confirmStop = false },
             icon = { Icon(PocketIcons.Power, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("保存并停止陪伴？") },
-            text = { Text("当前角色状态与聊天记录会自动保存，稍后可随时在角色库中重新启动。") },
+            text = { Text("当前角色状态与聊天记录会自动保存，稍后可随时在角色库中重新启动") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1281,7 +1389,7 @@ private fun HomePage(
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "设备组 · ${model.syncOnlineCount}/${model.syncTotalCount} 台在线",
+                            text = "设备组 ${model.syncOnlineCount}/${model.syncTotalCount} 台在线",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
@@ -1384,17 +1492,18 @@ private fun UninstallButton(model: PocketViewModel, key: String, name: String, v
     var confirming by rememberSaveable(key) { mutableStateOf(false) }
     val enabled = model.foreground && !model.busy
     val active = key == model.currentCharacter?.key
-    IconButton(onClick = { confirming = true }, enabled = enabled) {
-        Icon(Icons.Default.Delete, contentDescription = "卸载 $name v$version")
+    val uninstallLabel = "卸载 $name v$version"
+    TooltipIconButton(tooltip = uninstallLabel, onClick = { confirming = true }, enabled = enabled) {
+        Icon(Icons.Default.Delete, contentDescription = uninstallLabel)
     }
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text("卸载 $name v$version？") },
             text = { Text(buildString {
-                if (active) append("将先保存进度并停止当前陪伴。\n")
-                append(if (collection) "仅移除本机的集合包，保留成员角色包。" else "仅移除本机的这个版本，保留角色存档、聊天记录和其他版本。")
-                append("设备同步会跳过此版本，可通过导入 .petpkg 重新安装。")
+                if (active) append("将先保存进度并停止当前陪伴\n")
+                append(if (collection) "仅移除本机的合集包，保留成员角色包\n" else "仅移除本机的这个版本，保留角色存档、聊天记录和其他版本\n")
+                append("设备同步会跳过此版本，可通过导入 .petpkg 重新安装")
             }) },
             confirmButton = {
                 TextButton(enabled = enabled, onClick = {
@@ -1420,7 +1529,7 @@ private fun ResourcesPage(
             val installed = model.libraryEntries.associateBy { it.id }
             for (collection in model.collections) {
                 val available = collection.members.mapNotNull(installed::get)
-                Section(collection.name, "v${collection.version} · 已安装 ${available.size} / ${collection.members.size} 位成员") {
+                Section(collection.name, "v${collection.version} / 已安装 ${available.size} / ${collection.members.size} 位成员") {
                     model.signatures[collection.key]?.let { SignatureBadge(it) }
                     fun configure(field: String, value: Boolean) {
                         model.command("package.collection", json("key" to collection.key, field to value))
@@ -1449,7 +1558,7 @@ private fun ResourcesPage(
             EmptyStateCard(
                 icon = PocketIcons.Package,
                 title = "还没有已安装的角色包",
-                detail = "选择本地的 .petpkg v4 角色包，校验完整性后即可加入角色库。",
+                detail = "选择本地的 .petpkg v4 角色包，校验完整性后即可加入角色库",
                 action = {
                     Button(onClick = choosePackage, enabled = enabled) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1484,7 +1593,7 @@ private fun ResourcesPage(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    text = "${entry.id} · v${entry.version}",
+                                    text = "${entry.id} / v${entry.version}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1544,7 +1653,7 @@ private fun CharacterList(
             EmptyStateCard(
                 icon = Icons.Default.Person,
                 title = "没有匹配的角色",
-                detail = "换个关键词试试，或清除当前筛选。",
+                detail = "换个关键词试试，或清除当前筛选",
                 action = {
                     FilledTonalButton(onClick = { search = ""; filter = "" }) { Text("清除筛选") }
                 },
@@ -1595,7 +1704,7 @@ private fun CharacterList(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "版本 ${entry.version} · ${entry.id}",
+                                text = "版本 ${entry.version} / ${entry.id}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1921,7 +2030,7 @@ private fun ConversationList(
                     EmptyStateCard(
                         icon = PocketIcons.Chat,
                         title = "没有找到匹配的会话",
-                        detail = "换个关键词试试，或清除筛选查看全部聊天。",
+                        detail = "换个关键词试试，或清除筛选查看全部聊天",
                         action = {
                             OutlinedButton(onClick = { query = ""; filter = ConversationFilter.All }) {
                                 Text("清除筛选")
@@ -2108,7 +2217,7 @@ private fun LibraryPrompt(onBrowse: () -> Unit) {
     EmptyStateCard(
         icon = Icons.Default.Favorite,
         title = "从角色库唤醒伙伴",
-        detail = "选择一个已安装的角色，按需调整称呼与偏好，然后开始陪伴。",
+        detail = "选择一个已安装的角色，按需调整称呼与偏好，然后开始陪伴",
         action = {
             Button(onClick = onBrowse, shape = MaterialTheme.shapes.medium) {
                 Text("浏览角色库")
@@ -2138,6 +2247,8 @@ internal fun Section(
     title: String,
     detail: String = "",
     badge: String = "",
+    tip: String? = null,
+    tipRich: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -2155,7 +2266,14 @@ internal fun Section(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    if (tip.isNullOrBlank()) {
+                        Text(title, style = MaterialTheme.typography.titleMedium)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                            InfoTip(title = title, detail = tip, rich = tipRich)
+                        }
+                    }
                     if (detail.isNotBlank()) {
                         Text(
                             text = detail,
@@ -2269,29 +2387,42 @@ private fun WardrobePage(model: PocketViewModel, pocket: PocketState) {
 private fun PowerSettingsPage(model: PocketViewModel) {
     val settings = model.motionSettings
     val current = model.motionMode
+    val mode = settings.mode
     PageBody {
-        Section("动作表现", "当前生效：${current.title}。设置即时生效，适用于本机所有角色。") {
+        Section(
+            title = "省电与流畅度",
+            detail = "当前生效：${current.title}",
+            tip = "即时生效，适用于本机所有角色。${mode.title}：交互目标 ${mode.gestureFps} 帧/秒，动作 ${mode.actionFps} 帧/秒，待机呼吸 ${mode.breathingFps} 帧/秒；悬浮陪伴闲置 ${mode.idleMs / 1000} 秒后进入深度待机（保留眨眼、眼神和角色包动画），自动同步约每 ${mode.syncMinutes} 分钟核对一次，触摸角色即可恢复",
+            tipRich = true,
+        ) {
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                MotionMode.entries.forEachIndexed { index, mode ->
+                MotionMode.entries.forEachIndexed { index, option ->
                     SegmentedButton(
-                        selected = settings.mode == mode,
-                        onClick = { model.saveMotion(settings.copy(mode = mode)) },
+                        selected = settings.mode == option,
+                        onClick = { model.saveMotion(settings.copy(mode = option)) },
                         shape = SegmentedButtonDefaults.itemShape(index, MotionMode.entries.size),
                         icon = {},
-                    ) { Text(mode.title, style = MaterialTheme.typography.labelLarge) }
+                    ) { Text(option.title, style = MaterialTheme.typography.labelLarge) }
                 }
             }
-            val mode = settings.mode
-            Text("${mode.title} · 交互目标 ${mode.gestureFps} 帧/秒，动作 ${mode.actionFps} 帧/秒，待机呼吸 ${mode.breathingFps} 帧/秒。")
-            Text("悬浮陪伴闲置 ${mode.idleMs / 1000} 秒后进入深度待机，保留眨眼、眼神和角色包动画，自动同步约每 ${mode.syncMinutes} 分钟核对一次。触摸角色即可恢复。")
+            Text(
+                "交互 ${mode.gestureFps} 帧/秒，闲置 ${mode.idleMs / 1000} 秒进入深度待机",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         SectionLabel("自动调整")
         GroupedSurface {
-            SwitchRow("跟随系统省电", "系统开启省电模式时优先使用省电档", settings.followSaver,
+            SwitchRow("跟随系统省电", "系统省电时优先使用省电档", settings.followSaver,
                 onCheckedChange = { model.saveMotion(settings.copy(followSaver = it)) })
             GroupedDivider()
-            SwitchRow("充电时提升流畅度", "充电时自动切换到流畅优先，拔电后恢复所选档位", settings.boostCharging,
-                onCheckedChange = { model.saveMotion(settings.copy(boostCharging = it)) })
+            SwitchRow(
+                title = "充电时提升流畅度",
+                subtitle = "充电时自动切到流畅优先",
+                checked = settings.boostCharging,
+                tip = "充电时自动切换到流畅优先，拔电后恢复为上方所选档位",
+                onCheckedChange = { model.saveMotion(settings.copy(boostCharging = it)) },
+            )
         }
     }
 }

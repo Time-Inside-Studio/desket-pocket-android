@@ -89,7 +89,7 @@ internal fun PackageReview(model: PocketViewModel, preview: PackagePreview, enab
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (review) Text(preview.entry.name, style = MaterialTheme.typography.titleMedium)
-                Text("v${preview.entry.version} · " + stringResource(R.string.package_files, preview.files))
+                Text("v${preview.entry.version} / " + stringResource(R.string.package_files, preview.files))
                 Text(stringResource(R.string.package_publisher, preview.publisher))
                 preview.trust.keyId?.let { Text(stringResource(R.string.package_key, it)) }
                 preview.trust.key?.let { Fingerprint(it) }

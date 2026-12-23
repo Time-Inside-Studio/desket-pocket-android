@@ -438,7 +438,7 @@ internal fun ImmersiveBackgroundSettingsCard(
                 Text("选择合集", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (activeCollections.isEmpty()) {
                     Text(
-                        text = "暂无已安装的合集包，可先在资源包页面导入合集，或切换为「跟随角色」。",
+                        text = "暂无已安装的合集包，可先在资源包页面导入合集，或切换为「跟随角色」",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

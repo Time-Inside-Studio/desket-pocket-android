@@ -49,11 +49,11 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
     private var sandbox: JavaScriptSandbox? = null
 
     private suspend fun newIsolate(): JavaScriptIsolate {
-        check(JavaScriptSandbox.isSupported()) { "请更新 Android System WebView，然后重试。" }
+        check(JavaScriptSandbox.isSupported()) { "请更新 Android System WebView，然后重试" }
         val host = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).awaitResult { it.close() }
             .also { sandbox = it }
         check(host.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) {
-            "当前 Android System WebView 缺少 Core 所需的异步执行能力。"
+            "当前 Android System WebView 缺少 Core 所需的异步执行能力"
         }
         return host.createIsolate()
     }
@@ -132,12 +132,12 @@ internal class CoreBridge private constructor(
                 val received = packets.getJSONObject(index)
                 if (received.optString("method") == "presentation.event") add(received.getJSONObject("params"))
                 if (received.optLong("id") == id) {
-                    check(response == null) { "收到重复的 Core 回执。" }
+                    check(response == null) { "收到重复的 Core 回执" }
                     response = received
                 }
             }
         }
-        val reply = checkNotNull(response) { "缺少 Core 回执。" }
+        val reply = checkNotNull(response) { "缺少 Core 回执" }
         if (reply.has("error")) throw CommandRejected(reply.getString("error"))
         output.optJSONObject("save")?.let { snapshot ->
             withContext(Dispatchers.IO) { profile.save(snapshot) }

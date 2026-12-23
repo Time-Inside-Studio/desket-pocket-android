@@ -1,6 +1,6 @@
 # 项目协作规范
 
-先读根目录的 [README](README.md)，再按任务查阅 [开发指南](docs/contributing/README.md)。以当前仓库的构建入口、类型定义和测试为准。普通开发以单仓检出为起点，跨仓联调按专项指南准备。
+先读根目录的 [README](README.md)，再按任务查阅 [开发指南](docs/contributing/README.md)。涉及跨端产品概念、文案、设置结构与交互提示时，统一查阅 `desket-core/dev-specs/`（入口见 `desket-core/dev-specs/README.md`）。以当前仓库的构建入口、类型定义和测试为准。普通开发以单仓检出为起点，跨仓联调按专项指南准备。
 
 ## 配置与数据
 
@@ -25,6 +25,8 @@
 ## 界面与交互
 
 - 中文文案的句尾省略句号
+- 统一遵循 `desket-core/dev-specs/concepts-and-glossary.md` 与 `desket-core/dev-specs/settings-architecture.md`，文案与设置结构面向用户，避免在主界面裸露普通用户听不懂的技术术语；概念复杂时在旁边放置 Tip 图标 + Tooltip 展示技术概念详情
+- 所有纯图标按钮（Icon-Only Button）均须提供 Tooltip 提示与可访问名称，标准见 `desket-core/dev-specs/ui-tooltips-and-accessibility.md`
 - 使用平台原生或项目既有的声明式组件，复用主题、间距、字体和图标。通过本地化资源管理文案，按可用空间布局，保留清晰的主操作和反馈。
 - 为加载、空内容、错误、重试和完成设计可操作的状态。表单保留输入，提交期间合并重复操作。耗时工作在界面线程之外完成。
 - 检查明暗主题、窄屏、大字号、长文本和减少动态效果设置。为交互控件提供可访问名称、可见焦点、合理的触控区域与键盘或读屏路径。

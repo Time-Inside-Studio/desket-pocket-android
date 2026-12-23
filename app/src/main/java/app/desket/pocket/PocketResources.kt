@@ -231,7 +231,7 @@ internal suspend fun syncResources(
                         totalSize = size,
                         onCheckActive = { coroutine.ensureActive() },
                         onProgress = { bytes ->
-                            onProgress("下载资源包 · $packageId", ((bytes * 100L) / size).toInt().coerceIn(0, 100))
+                            onProgress("下载资源包 $packageId", ((bytes * 100L) / size).toInt().coerceIn(0, 100))
                         },
                     )
                     check(finalLen == size) { "资源包下载未完成，稍后将继续续传" }
@@ -249,7 +249,7 @@ internal suspend fun syncResources(
                 }
                 FileOutputStream(partFile, aligned > 0L).buffered().use { output ->
                     var position = aligned
-                    onProgress("下载资源包 · $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
+                    onProgress("下载资源包 $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
                     while (position < size) {
                         coroutine.ensureActive()
                         val data = Base64.getDecoder().decode(
@@ -258,7 +258,7 @@ internal suspend fun syncResources(
                         check(data.size.toLong() == minOf(resourceChunk.toLong(), size - position))
                         output.write(data)
                         position += data.size
-                        onProgress("下载资源包 · $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
+                        onProgress("下载资源包 $packageId", ((position * 100L) / size).toInt().coerceIn(0, 100))
                     }
                 }
             }
@@ -315,7 +315,7 @@ internal suspend fun syncResources(
                                 totalSize = totalSize,
                                 onCheckActive = { coroutine.ensureActive() },
                                 onProgress = { bytes ->
-                                    onProgress("上传资源包 · ${resource.id}", ((bytes * 100L) / totalSize).toInt().coerceIn(0, 100))
+                                    onProgress("上传资源包 ${resource.id}", ((bytes * 100L) / totalSize).toInt().coerceIn(0, 100))
                                 },
                             )
                         } catch (mismatch: PocketPeer.UploadOffsetMismatchException) {
@@ -329,14 +329,14 @@ internal suspend fun syncResources(
                         if (serverWritten > 0L) input.channel.position(serverWritten)
                         val buffer = ByteArray(resourceChunk)
                         var position = serverWritten
-                        onProgress("上传资源包 · ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
+                        onProgress("上传资源包 ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
                         while (position < totalSize) {
                             coroutine.ensureActive()
                             val count = input.read(buffer); if (count < 0) break
                             val data = Base64.getEncoder().encodeToString(buffer.copyOf(count))
                             val response = request(json("op" to "write", "id" to id, "offset" to position, "data" to data))
                             position += count; check(response.getLong("written") == position)
-                            onProgress("上传资源包 · ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
+                            onProgress("上传资源包 ${resource.id}", ((position * 100L) / totalSize).toInt().coerceIn(0, 100))
                         }
                     }
                 }

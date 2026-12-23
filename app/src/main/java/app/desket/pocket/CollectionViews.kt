@@ -94,7 +94,7 @@ internal fun CollectionDetails(model: PocketViewModel, group: CollectionEntry, o
                     }
                 }
             }
-            Text("已安装 " + members.size + " 位角色 · " + data.edges.size + " 条关系 · " + data.scenes.size + " 个场景")
+            Text("已安装 " + members.size + " 位角色 / " + data.edges.size + " 条关系 / " + data.scenes.size + " 个场景")
             val installed = members.map { it.id }.toSet()
             val missing = group.members.filterNot(installed::contains)
             if (missing.isNotEmpty()) Text("待安装：" + missing.joinToString("、"), style = MaterialTheme.typography.bodySmall)
@@ -112,11 +112,11 @@ internal fun CollectionDetails(model: PocketViewModel, group: CollectionEntry, o
             if (peers.isNotEmpty()) RelationshipPreview(focus.optString("name"), peers.take(14), -1) { focus = peers[it] }
             for (edge in nearby) {
                 fun name(key: String) = data.nodes.find { it.optString("id") == edge.optString(key) }?.optString("name").orEmpty()
-                Text(name("source") + " → " + name("target") + " · " + edge.optString("label"))
+                Text(name("source") + " → " + name("target") + " / " + edge.optString("label"))
                 if (edge.optString("text").isNotEmpty()) Text(edge.getString("text"), style = MaterialTheme.typography.bodySmall)
             }
             members.find { it.id == focus.optString("characterId") }?.let { role ->
-                FilledTonalButton(onClick = { onStart(role) }, enabled = !model.busy) { Text("陪伴 · " + role.name) }
+                FilledTonalButton(onClick = { onStart(role) }, enabled = !model.busy) { Text("陪伴 " + role.name) }
             }
         }
     }

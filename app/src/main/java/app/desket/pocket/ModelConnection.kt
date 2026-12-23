@@ -232,7 +232,7 @@ internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String
         content.append(text)
         onDelta(text)
     }
-    check(finish == "stop" || done && finish == null) { "模型回复中断或已达输出上限，请重新发送。" }
+    check(finish == "stop" || done && finish == null) { "模型回复中断或已达输出上限，请重新发送" }
     val choice = json("message" to json("content" to content.toString()), "finish_reason" to "stop")
     return json("choices" to JSONArray().put(choice)).putOpt("usage", usage)
 }

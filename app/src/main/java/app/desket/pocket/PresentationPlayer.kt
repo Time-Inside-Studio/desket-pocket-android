@@ -277,7 +277,7 @@ internal class PresentationPlayer {
 }
 
 internal fun decodeScene(frame: JSONObject): Scene {
-    check(frame.getInt("version") == 1) { "当前 Player 需要 Presentation IR v1。" }
+    check(frame.getInt("version") == 1) { "当前 Player 需要 Presentation IR v1" }
     val width = frame.getInt("width")
     val height = frame.getInt("height")
     check(width in 1..4096 && height in 1..4096)

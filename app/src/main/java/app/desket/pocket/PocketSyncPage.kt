@@ -124,7 +124,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
         if (model.hasSyncGroup) {
             val statusSummary = when {
                 model.syncRunning -> "正在同步…"
-                model.syncRealtime -> "实时长连接在线 · ${model.syncOnlineCount}/${model.syncTotalCount} 台"
+                model.syncRealtime -> "实时长连接在线 ${model.syncOnlineCount}/${model.syncTotalCount} 台"
                 model.syncOnlineCount > 0 -> "${model.syncOnlineCount}/${model.syncTotalCount} 台在线"
                 !automatic -> "已暂停自动同步"
                 else -> "等待设备上线"
@@ -158,7 +158,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 }
                 if (!review) {
                     Text(
-                        text = if (model.syncRunning) "正在同步变更…" else model.syncLast.ifEmpty { "加入后将自动保持实时同步，修改自动合并。" },
+                        text = if (model.syncRunning) "正在同步变更…" else model.syncLast.ifEmpty { "加入后将自动保持实时同步，修改自动合并" },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -185,7 +185,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             Text(model.syncMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (model.syncPending) {
-            Section("等待对方确认模型密钥", "请在对方设备的「设备同步」页面确认保存新密钥。") {
+            Section("等待对方确认模型密钥", "请在对方设备的「设备同步」页面确认保存新密钥") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { model.command("sync.status") }, enabled = enabled) { Text("查看结果") }
                     OutlinedButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("撤回") }
@@ -193,12 +193,18 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             }
         }
 
-        Section("同步内容 · ${scopes.size}/${allSyncScopes.size}", "随时可调整，更改立即生效。仅同步双方都已开启的项目，冲突会自动合并。") {
+        Section(
+            title = "同步内容 ${scopes.size}/${allSyncScopes.size}",
+            detail = "仅同步双方都已开启的项目",
+            tip = "随时可调整且立即生效，同时修改的内容会自动合并",
+            tipRich = true,
+        ) {
             SwitchRow(
-                "实时自动同步",
-                "前台使用实时长连接即时同步，后台或待机时按计划自动同步。",
+                title = "实时自动同步",
+                subtitle = "前台即时同步，后台按计划核对",
                 checked = automatic,
                 enabled = canEditSettings,
+                tip = "前台使用实时长连接即时同步，后台或待机时按当前省电档位定时自动同步",
             ) { save(auto = it) }
             SwitchRow(
                 "全部同步",
@@ -218,10 +224,10 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                         "care" -> "饱腹、精力、洁净，自动保留最新状态"
                         "preferences" -> "称呼、关系、口头禅和备注"
                         "groups" -> "自动补齐已结束的多人文字聊天"
-                        "messages" -> "自动合并最近 500 条单人文字对话，删除只影响本机"
+                        "messages" -> "合并最近 500 条单聊，删除仅影响本机"
                         "model" -> "聊天与整理记忆的模型接口配置"
-                        "characters", "collections" -> "自动补齐缺少的角色包与集合包"
-                        "credentials" -> "已有密钥保留在原设备，新密钥需手动发送并确认"
+                        "characters", "collections" -> "自动补齐角色包与合集包"
+                        "credentials" -> "新密钥需手动发送并确认"
                         else -> "关键词和条目自动合并"
                     }
                     SwitchRow(syncScopeLabels.getValue(kind), detail, checked = kind in scopes, enabled = canEditSettings) { checked ->
@@ -230,7 +236,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 }
             }
             if (review) {
-                Text("请核对同步内容，确认后即可开始自动同步。")
+                Text("请核对同步内容，确认后即可开始自动同步")
                 Button(onClick = { save(confirm = true) }, enabled = canEditSettings) { Text("确认同步设置") }
             }
         }
@@ -256,7 +262,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
         AlertDialog(
             onDismissRequest = { removeTarget = null },
             title = { Text("移出设备组？") },
-            text = { Text("将「$title」移出设备组后将停止同步，已同步的角色与聊天记录会保留。") },
+            text = { Text("将「$title」移出设备组后将停止同步，已同步的角色与聊天记录会保留") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -306,7 +312,7 @@ private fun DeviceMemberRow(
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = onRemove, enabled = enabled) {
+            TooltipIconButton(tooltip = "移出 $title", onClick = onRemove, enabled = enabled) {
                 Icon(Icons.Default.Delete, contentDescription = "移出 $title", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -423,7 +429,7 @@ private fun BoundCodeDisplay(invite: String) {
             }
         }
         Text(
-            text = if (showQr) "兼容二维码 · 请用另一台手机扫码" else "Desket Bound Code · 请用另一台手机扫码",
+            text = if (showQr) "兼容二维码 — 请用另一台手机扫码" else "Desket Bound Code — 请用另一台手机扫码",
             style = MaterialTheme.typography.labelLarge,
             textAlign = TextAlign.Center,
         )
@@ -449,7 +455,11 @@ private fun PairDevices(model: PocketViewModel, enabled: Boolean) {
             permissionDenied = true
         }
     }
-    Section("添加设备", "连接同一 Wi-Fi 或 Tailscale。扫电脑或其他手机的配对码即可加入同一个设备组。") {
+    Section(
+        title = "添加设备",
+        detail = "扫码加入同一设备组",
+        tip = "请先连接同一 Wi-Fi 或 Tailscale，再扫电脑或其他手机的配对码加入",
+    ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = {
@@ -469,7 +479,7 @@ private fun PairDevices(model: PocketViewModel, enabled: Boolean) {
                 modifier = Modifier.weight(1f),
             ) { Text("展示配对码") }
         }
-        if (permissionDenied) Text("请在系统设置中允许使用相机，或展示配对码让另一台手机扫码。", color = MaterialTheme.colorScheme.error)
+        if (permissionDenied) Text("请在系统设置中允许使用相机，或展示配对码让另一台手机扫码", color = MaterialTheme.colorScheme.error)
     }
 
     val invite = receiver.invitation
@@ -483,12 +493,18 @@ private fun PairDevices(model: PocketViewModel, enabled: Boolean) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 BoundCodeDisplay(invite)
-                Text(
-                    "同一局域网会自动发现设备（mDNS）。配对码 15 分钟内有效，使用一次或关闭后失效。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Text(
+                        "配对码 15 分钟内有效，用后或关闭即失效",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    InfoTip(
+                        title = "配对码",
+                        detail = "同一局域网默认通过 mDNS 自动发现设备，跨网络可通过 Tailscale 或手动地址连接",
+                    )
+                }
                 if (receiver.endpoints.size > 1) {
                     var expanded by remember { mutableStateOf(false) }
                     val selected = receiver.selectedEndpoints
@@ -526,7 +542,11 @@ private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
         SyncNetwork.IPV6 -> "IPv6"
         else -> "局域网"
     }
-    Section("网络地址", "当前通道：$link。通常会自动发现并择优连接，仅在切换网络连不上时手动填写。") {
+    Section(
+        title = "网络地址",
+        detail = "当前通道：$link",
+        tip = "通常会自动发现并择优连接，仅在切换网络连不上时手动填写",
+    ) {
         EditorField("目标设备地址", address, { address = it }, 96, placeholder = "192.168.1.2:39761")
         OutlinedButton(
             onClick = { model.command("sync.endpoint", json("address" to address.trim())) },
@@ -540,17 +560,21 @@ private fun ShareKey(model: PocketViewModel, ready: Boolean) {
     var apiKey by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
     val endpoint = model.modelSettings.optString("baseUrl")
-    Section("共享新模型密钥", "两台设备需使用同一个聊天服务，发送后需在对方设备上手动确认。") {
+    Section(
+        title = "共享新模型密钥",
+        detail = "发送后需在对方设备确认",
+        tip = "两台设备需使用同一个聊天服务，对方手动确认后才会写入本机安全凭据库",
+    ) {
         if (endpoint.startsWith("https://")) {
             Text(endpoint, style = MaterialTheme.typography.bodySmall)
             EditorField("新密钥", apiKey, { apiKey = it }, 2000, secret = true)
             Button(onClick = { confirm = true }, enabled = ready && apiKey.isNotBlank()) { Text("发送到组内设备") }
-        } else Text("请先在「链接与模型」设置聊天服务。")
+        } else Text("请先在「AI 聊天服务」设置聊天服务")
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("发送新密钥？") },
-        text = { Text("本机将立即保存并使用新密钥，对方设备确认后才会更新。") },
+        text = { Text("本机将立即保存并使用新密钥，对方设备确认后才会更新") },
         confirmButton = {
             TextButton(
                 onClick = {

@@ -126,7 +126,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             Intent(this, CompanionOverlay::class.java).setAction(action), options)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), options)
         val builder = Notification.Builder(this, "floating-companion").setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("Desket Pocket · 悬浮陪伴").setOngoing(true).setOnlyAlertOnce(true)
+            .setContentTitle("Desket Pocket 悬浮陪伴").setOngoing(true).setOnlyAlertOnce(true)
             .setContentText(if (hidden) "角色已隐藏，轻触恢复" else "轻触互动，长按菜单，双指缩放")
             .setContentIntent(if (hidden) command("restore") else open)
         if (hidden) builder.addAction(Notification.Action.Builder(null, "恢复显示", command("restore")).build())

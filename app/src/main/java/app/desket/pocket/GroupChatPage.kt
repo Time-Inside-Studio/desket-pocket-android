@@ -274,9 +274,11 @@ private fun NewGroupPicker(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canStart) chat.start(selection, topic) }),
                 )
-                FilledIconButton(
+                TooltipIconButton(
+                    tooltip = "开始群聊",
                     onClick = { chat.start(selection, topic) },
                     enabled = canStart,
+                    style = TooltipIconStyle.Filled,
                     modifier = Modifier.size(50.dp),
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "开始群聊", modifier = Modifier.size(20.dp))
@@ -318,7 +320,7 @@ private fun GroupConversationView(
         AlertDialog(
             onDismissRequest = { deleting = false },
             title = { Text("删除本机共同记录？") },
-            text = { Text("已确认的角色记忆和电脑记录将保留。") },
+            text = { Text("已确认的角色记忆和电脑记录将保留") },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = false
@@ -560,12 +562,14 @@ private fun GroupConversationView(
                                 }
                             }),
                         )
-                        FilledIconButton(
+                        TooltipIconButton(
+                            tooltip = "插话",
                             onClick = {
                                 chat.interject(text)
                                 text = ""
                             },
                             enabled = canInterject,
+                            style = TooltipIconStyle.Filled,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "插话", modifier = Modifier.size(20.dp))
@@ -600,7 +604,7 @@ private fun GroupConversationView(
                                 Text(if (memoryOpen) "收起记忆" else "共同记忆", style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        IconButton(onClick = { deleting = true }, enabled = !chat.generating) {
+                        TooltipIconButton(tooltip = "删除本机记录", onClick = { deleting = true }, enabled = !chat.generating) {
                             Icon(
                                 Icons.Default.Delete,
                                 contentDescription = "删除本机记录",
@@ -635,7 +639,7 @@ private fun MemoryCandidate(chat: GroupChat, record: JSONObject) {
     }
     var targets by remember(chat.current) { mutableStateOf(emptySet<String>()) }
     Text(
-        text = "编辑摘要并选择写入目标，确认后分别保存到各自的长期记忆。",
+        text = "编辑摘要并选择写入目标，确认后分别保存到各自的长期记忆",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -657,7 +661,7 @@ private fun MemoryCandidate(chat: GroupChat, record: JSONObject) {
             FilterChip(
                 selected = id in targets || id in confirmed,
                 onClick = { targets = if (id in targets) targets - id else targets + id },
-                label = { Text(person.getString("name") + if (id in confirmed) " · 已写入" else "") },
+                label = { Text(person.getString("name") + if (id in confirmed) "（已写入）" else "") },
                 enabled = !chat.generating && id !in confirmed,
             )
         }

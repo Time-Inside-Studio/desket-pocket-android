@@ -219,7 +219,8 @@ internal fun OverlayMenu(
                     Text("应用", style = MaterialTheme.typography.labelSmall)
                 }
             }
-            IconButton(
+            TooltipIconButton(
+                tooltip = "收起菜单",
                 onClick = onDismiss,
                 modifier = Modifier.size(32.dp),
             ) {
@@ -458,7 +459,7 @@ internal fun OverlayComposer(model: PocketViewModel, dismiss: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = dismiss, modifier = Modifier.size(30.dp)) {
+            TooltipIconButton(tooltip = "取消", onClick = dismiss, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Default.Close, contentDescription = "取消", modifier = Modifier.size(18.dp))
             }
         }
@@ -483,9 +484,11 @@ internal fun OverlayComposer(model: PocketViewModel, dismiss: () -> Unit) {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { send() }),
             )
-            FilledIconButton(
+            TooltipIconButton(
+                tooltip = "发送",
                 onClick = send,
                 enabled = !model.busy && draft.isNotBlank(),
+                style = TooltipIconStyle.Filled,
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送", modifier = Modifier.size(20.dp))
@@ -535,7 +538,7 @@ internal fun OverlayReply(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        IconButton(onClick = onReply) {
+        TooltipIconButton(tooltip = "回复", onClick = onReply) {
             Icon(PocketIcons.Chat, contentDescription = "回复", tint = primary, modifier = Modifier.size(20.dp))
         }
     }

@@ -802,7 +802,7 @@ internal fun ThemeAccentSettingsCard(model: PocketViewModel) {
             }
         }
         Text(
-            text = "选择默认或内置的深浅配色方案，支持 Android 系统取色与自由取色。",
+            text = "选择默认或内置的深浅配色方案，支持 Android 系统取色与自由取色",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

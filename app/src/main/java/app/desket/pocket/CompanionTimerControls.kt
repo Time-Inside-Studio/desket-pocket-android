@@ -43,22 +43,22 @@ internal fun CompanionTimerControls(model: PocketViewModel) {
         else try {
             timer.start(entry, pendingMinutes, model.conversationPalette?.accent?.toArgb())
         } catch (failure: RuntimeException) {
-            model.overlayError(failure.localizedMessage ?: "无法开始限时陪伴。")
+            model.overlayError(failure.localizedMessage ?: "无法开始限时陪伴")
         }
         pendingMinutes = 0
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { start() }
-    SectionLabel("实时活动")
+    SectionLabel("限时陪伴")
     GroupedSurface {
         if (deadline != null) {
             val time = DateFormat.getTimeFormat(context).format(Date(deadline))
-            DestinationRow("结束计时", "限时陪伴 · 结束时间 $time", Icons.Default.Favorite, destructive = true) { timer.end() }
+            DestinationRow("结束计时", "结束时间 $time", Icons.Default.Favorite, destructive = true) { timer.end() }
         } else {
-            DestinationRow("开始限时陪伴", if (entry == null) "启动角色后可开始限时陪伴" else "在状态栏实时更新和锁屏显示倒计时，轻点回到对话。",
+            DestinationRow("开始限时陪伴", if (entry == null) "启动角色后可用" else "在锁屏与状态栏显示倒计时",
                 Icons.Default.Favorite, enabled = entry != null && model.foreground && !model.busy) { choosing = true }
         }
         if (timer.supportsPromotion() && !timer.canPostPromoted()) {
-            DestinationRow("开启实时更新显示", "允许通知提升至状态栏胶囊/岛（若系统支持）。", Icons.Default.Favorite) {
+            DestinationRow("开启实时更新显示", "在状态栏胶囊或灵动岛显示计时", Icons.Default.Favorite) {
                 val intent = if (Build.VERSION.SDK_INT >= 36) {
                     Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 } else {
@@ -68,7 +68,7 @@ internal fun CompanionTimerControls(model: PocketViewModel) {
                     context.startActivity(intent)
                 } catch (_: RuntimeException) {
                     val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    try { context.startActivity(fallback) } catch (_: RuntimeException) { model.overlayError("请手动打开系统通知设置。") }
+                    try { context.startActivity(fallback) } catch (_: RuntimeException) { model.overlayError("请手动打开系统通知设置") }
                 }
             }
         }
@@ -91,12 +91,12 @@ internal fun CompanionTimerControls(model: PocketViewModel) {
     }
     if (permissionHelp) {
         AlertDialog(onDismissRequest = { permissionHelp = false }, title = { Text("需要允许通知") },
-            text = { Text("请在系统设置中允许 Desket Pocket 发送通知，并开启「限时陪伴」通知，然后重新选择时长。") },
+            text = { Text("请在系统设置中允许 Desket Pocket 发送通知，并开启「限时陪伴」通知，然后重新选择时长") },
             confirmButton = {
                 TextButton(onClick = {
                     permissionHelp = false
                     val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    try { context.startActivity(intent) } catch (_: RuntimeException) { model.overlayError("请手动打开系统通知设置。") }
+                    try { context.startActivity(intent) } catch (_: RuntimeException) { model.overlayError("请手动打开系统通知设置") }
                 }) { Text("前往设置") }
             }, dismissButton = { TextButton(onClick = { permissionHelp = false }) { Text("取消") } })
     }

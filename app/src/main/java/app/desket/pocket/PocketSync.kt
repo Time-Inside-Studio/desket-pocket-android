@@ -42,7 +42,7 @@ internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONO
             require(incoming.length() == 4) { "模型配置包含额外字段" }
             portableModel(incoming)
             listOf(change("服务地址", "baseUrl"), change("聊天模型", "model"), change("记忆模型", "memoryModel"),
-                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"} · 使用手机已有密钥").joinToString("\n")
+                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"}，使用手机已有密钥").joinToString("\n")
         }
         "preferences" -> listOf(change("称呼", "address"), change("关系", "relationship"),
             change("口头禅", "catchphrase"), change("备注", "notes")).joinToString("\n")
@@ -53,10 +53,10 @@ internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONO
             "整本替换：${current.getJSONArray("entries").length()} 条 → ${rows.length()} 条\n${titles.joinToString("、")}"
         }
         "memories", "events", "summaries" -> "整组替换：${current.getJSONArray("rows").length()} 条 → ${incoming.getJSONArray("rows").length()} 条"
-        "care" -> listOf("hunger", "energy", "cleanliness").zip(listOf("饱腹", "精力", "洁净")).joinToString(" · ") { (key, label) ->
+        "care" -> listOf("hunger", "energy", "cleanliness").zip(listOf("饱腹", "精力", "洁净")).joinToString(" / ") { (key, label) ->
             "$label ${current.getInt(key)} → ${incoming.getInt(key)}"
         }
-        "wardrobe" -> change("衣服", "outfit") + " · " + change("姿态", "pose")
+        "wardrobe" -> change("衣服", "outfit") + " / " + change("姿态", "pose")
         else -> error("未知同步类别")
     }
 }
@@ -282,7 +282,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             member.wsConnected -> "实时在线"
             !member.supportsWs && member.monitor != null -> "已连接"
             member.store.failures > 0 && automatic -> "等待重试"
-            member.last.isNotEmpty() -> "上次同步 · " + member.last
+            member.last.isNotEmpty() -> "上次同步：" + member.last
             else -> ""
         }
     }
@@ -542,7 +542,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         catch (_: Exception) { false }
     }
     fun report(text: String) {
-        last = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date()) + " · " + text
+        last = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date()) + " " + text
         store.report(last)
     }
 
@@ -959,7 +959,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     if (method == "sync.pull") {
                         val result = exchange(endpoint) { it.request("read", request) }
                         val incoming = result.getJSONObject("value")
-                        val title = if (kind == "model") "模型设置" else "${entry?.name} · ${profileScopes[kind] ?: if (kind == "worldbook") "个人世界书" else "相处偏好"}"
+                        val title = if (kind == "model") "模型设置" else "${entry?.name} / ${profileScopes[kind] ?: if (kind == "worldbook") "个人世界书" else "相处偏好"}"
                         preview = Preview(scope, incoming, syncHash(local), result.getString("revision"),
                             "$title\n${syncSummary(scope, local, incoming)}")
                     } else {

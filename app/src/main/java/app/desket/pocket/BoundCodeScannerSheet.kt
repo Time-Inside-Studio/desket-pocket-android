@@ -151,18 +151,23 @@ internal fun BoundCodeScannerSheet(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (hasFlash) {
-                        FilledTonalIconButton(
+                        val torchLabel = if (torch) "关闭手电筒" else "打开手电筒"
+                        TooltipIconButton(
+                            tooltip = torchLabel,
                             onClick = { torch = !torch },
+                            style = TooltipIconStyle.FilledTonal,
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (torch) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = if (torch) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             ),
                         ) {
-                            Icon(TorchIcon, contentDescription = if (torch) "关闭手电筒" else "打开手电筒", modifier = Modifier.size(20.dp))
+                            Icon(TorchIcon, contentDescription = torchLabel, modifier = Modifier.size(20.dp))
                         }
                     }
-                    FilledTonalIconButton(
+                    TooltipIconButton(
+                        tooltip = "关闭扫码",
                         onClick = { closeSmoothly() },
+                        style = TooltipIconStyle.FilledTonal,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -201,7 +206,7 @@ internal fun BoundCodeScannerSheet(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Text(
-                    text = "支持 Desket Bound Code 与兼容二维码 · 向下滑动关闭",
+                    text = "支持 Desket Bound Code 与兼容二维码，向下滑动关闭",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),

@@ -336,7 +336,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private fun recordIssue(method: String, failure: Throwable) {
         val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
         val status = Regex("HTTP [1-5][0-9]{2}").find(failure.message.orEmpty())?.value ?: failure.javaClass.simpleName
-        recentIssues = (listOf("$time · $method · $status") + recentIssues).take(5)
+        recentIssues = (listOf("$time / $method / $status") + recentIssues).take(5)
     }
     private val sync = PocketSync(application)
     val receiver = PocketListener(application, viewModelScope, { currentCharacter }, { sync.devices.size }, ::relayChange, ::memberFound) {
@@ -832,12 +832,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     error = rejected.message.orEmpty()
                 } catch (timeout: TimeoutCancellationException) {
                     recordIssue(command.method, timeout)
-                    failed(command, "操作超时，请重试。")
+                    failed(command, "操作超时，请重试")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
                     recordIssue(command.method, failure)
-                    failed(command, failure.localizedMessage ?: "操作暂时无法完成。")
+                    failed(command, failure.localizedMessage ?: "操作暂时无法完成")
                 } finally {
                     if (command.method == "chat.send") {
                         val sent = pendingChat
@@ -945,7 +945,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     fun send(outgoing: ChatDraft = draft, fromOverlay: Boolean = false): Boolean {
         if (outgoing.empty || busy || pendingChat != null) return false
-        if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）。"; return false }
+        if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）"; return false }
         val key = if (fromOverlay) "${currentCharacter?.id}:${state?.details?.optJSONObject("session")?.optString("id")}" else chatKey
         val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to key)
         pendingStandalone = !fromOverlay && conversation != null
@@ -1414,7 +1414,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "model.test" -> {
                 val start = SystemClock.elapsedRealtime()
                 withContext(Dispatchers.IO) { connection.test(command.params.getBoolean("memory")) }
-                notice = "测试成功 · ${SystemClock.elapsedRealtime() - start} ms"
+                notice = "测试成功 ${SystemClock.elapsedRealtime() - start} ms"
             }
             "archive.read" -> {
                 val current = inspection ?: character ?: return
@@ -1543,7 +1543,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (!accept(result)) {
             val restored = bridge.call("presentation.resync")
             if (render) loadTextures(restored)
-            check(accept(restored)) { "Player 场景恢复失败。" }
+            check(accept(restored)) { "Player 场景恢复失败" }
         }
         if (render && result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
             val frame = player.sample(SystemClock.elapsedRealtime())

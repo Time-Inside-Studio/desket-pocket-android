@@ -962,6 +962,8 @@ internal fun SwitchRow(
     checked: Boolean,
     enabled: Boolean = true,
     icon: ImageVector? = null,
+    tip: String? = null,
+    tipRich: Boolean = false,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     ListItem(
@@ -979,7 +981,16 @@ internal fun SwitchRow(
                 }
             }
         } else null,
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
+        headlineContent = {
+            if (tip.isNullOrBlank()) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
+                    InfoTip(title = title, detail = tip, rich = tipRich)
+                }
+            }
+        },
         supportingContent = if (subtitle.isBlank()) null else {
             { Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         },
@@ -1008,7 +1019,7 @@ internal fun SearchField(
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
         trailingIcon = if (value.isNotEmpty()) {
             {
-                IconButton(onClick = { onValueChange("") }) {
+                TooltipIconButton(tooltip = "清除", onClick = { onValueChange("") }) {
                     Icon(Icons.Default.Close, contentDescription = "清除")
                 }
             }

@@ -197,7 +197,7 @@ internal class PocketListener(private val context: Context, private val scope: C
             } catch (_: java.io.IOException) { server.close(); null }
         }
         val servers = bindPort(servicePort).ifEmpty { bindPort(alternateServicePort) }
-        check(servers.isNotEmpty()) { "没有可监听的地址，请检查 Wi-Fi 或有线局域网。" }
+        check(servers.isNotEmpty()) { "没有可监听的地址，请检查 Wi-Fi 或有线局域网" }
         return servers to fingerprint
     }
 
@@ -215,7 +215,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         expiry = scope.launch {
             delay(900_000)
             cancelInvitation()
-            status = "二维码已过期，请重新展码。"
+            status = "二维码已过期，请重新展码"
         }
     }
 
@@ -466,7 +466,7 @@ internal class PocketListener(private val context: Context, private val scope: C
             val previous = dispatch(json("route" to "read", "owner" to selected, "body" to json("scope" to target), "epoch" to epoch))
             check(accepts(request) && pending == null && previous.getString("revision") == body.getString("revision")) { "请重新核对本机内容" }
             val summary = syncSummary(target, previous.getJSONObject("value"), body.getJSONObject("value"))
-            preview = selected + " · " + target.optString("characterId") + "\n" + summary
+            preview = selected + " / " + target.optString("characterId") + "\n" + summary
             pending = request.put("route", "apply").put("id", id)
             return json("id" to id)
         }

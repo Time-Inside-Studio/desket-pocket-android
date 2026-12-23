@@ -222,7 +222,7 @@ internal fun ChatDrawer(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(line.text, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    Text("将这条消息交给记忆模型整理，会产生一次请求。", style = MaterialTheme.typography.bodySmall)
+                    Text("将这条消息交给记忆模型整理，会产生一次请求", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = { TextButton(enabled = enabled, onClick = {
@@ -369,7 +369,7 @@ internal fun ChatDrawer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            IconButton(onClick = onSessions) {
+                            TooltipIconButton(tooltip = "管理会话", onClick = onSessions) {
                                 Icon(PocketIcons.Sessions, contentDescription = "管理会话")
                             }
                             Text(
@@ -453,7 +453,7 @@ internal fun ChatDrawer(
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = if (standalone) "发句话即可开始对话，点 + 可补充当前行动。" else "拖动上沿调整高度，点 + 添加实际行动。",
+                                            text = if (standalone) "发句话即可开始对话，点 + 可补充当前行动" else "拖动上沿调整高度，点 + 添加实际行动",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -565,10 +565,11 @@ internal fun ChatDrawer(
                                                     Spacer(Modifier.width(8.dp))
                                                 }
                                                 if (line.fromUser && line.id != "sending" && model.modelSettings.optString("memoryModel").isNotBlank()) {
-                                                    IconButton(
+                                                    TooltipIconButton(
+                                                        tooltip = "记住这条消息",
                                                         onClick = { rememberLine = line },
                                                         enabled = enabled,
-                                                        modifier = Modifier.size(34.dp),
+                                                        modifier = Modifier.size(48.dp),
                                                     ) {
                                                         Icon(
                                                             PocketIcons.Memory,
@@ -697,11 +698,14 @@ private fun ChatComposer(
         OutlinedTextField(
             value = draft.action,
             onValueChange = { if (it.length <= 2000) model.draft = model.draft.copy(action = it) },
-            label = { Text("实际行动") },
+            label = { Text("附加动作") },
             placeholder = { Text("例如：递给对方一杯热茶") },
             trailingIcon = {
-                IconButton(onClick = { model.draft = model.draft.copy(action = ""); showAction(false) }) {
-                    Icon(Icons.Default.Close, contentDescription = "清除并收起实际行动")
+                TooltipIconButton(
+                    tooltip = "清除并收起附加动作",
+                    onClick = { model.draft = model.draft.copy(action = ""); showAction(false) },
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "清除并收起附加动作")
                 }
             },
             maxLines = 3,
@@ -715,8 +719,8 @@ private fun ChatComposer(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (!actionVisible && draft.action.isEmpty()) {
-            IconButton(onClick = { showAction(true); expand() }) {
-                Icon(Icons.Default.Add, contentDescription = "添加实际行动")
+            TooltipIconButton(tooltip = "添加附加动作", onClick = { showAction(true); expand() }) {
+                Icon(Icons.Default.Add, contentDescription = "添加附加动作")
             }
         }
         OutlinedTextField(
@@ -746,7 +750,13 @@ private fun ChatComposer(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { send() }),
         )
-        FilledIconButton(onClick = send, enabled = enabled && !draft.empty, modifier = Modifier.size(50.dp)) {
+        TooltipIconButton(
+            tooltip = "发送",
+            onClick = send,
+            enabled = enabled && !draft.empty,
+            style = TooltipIconStyle.Filled,
+            modifier = Modifier.size(50.dp),
+        ) {
             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送", modifier = Modifier.size(20.dp))
         }
     }
@@ -802,7 +812,7 @@ internal fun CompanionScene(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            FilledTonalIconButton(onClick = back) {
+            TooltipIconButton(tooltip = "返回", onClick = back, style = TooltipIconStyle.FilledTonal) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -828,7 +838,7 @@ internal fun CompanionScene(
                     }
                 }
             }
-            FilledTonalIconButton(onClick = openMenu) {
+            TooltipIconButton(tooltip = "陪伴菜单", onClick = openMenu, style = TooltipIconStyle.FilledTonal) {
                 Icon(Icons.Default.MoreVert, contentDescription = "陪伴菜单")
             }
         }
@@ -920,15 +930,25 @@ internal fun OverlaySwitch(model: PocketViewModel) {
     var request by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (Settings.canDrawOverlays(context)) model.enableOverlay(true)
-        else model.overlayError("开启悬浮窗需要允许在其他应用上层显示。")
+        else model.overlayError("开启悬浮窗需要允许在其他应用上层显示")
     }
-    SwitchRow("悬浮窗陪伴", "启动任意角色后，切到其他应用时继续陪伴", model.overlayEnabled,
-        icon = PocketIcons.Floating) { enabled ->
+    SwitchRow(
+        title = "悬浮窗陪伴",
+        subtitle = "切到其他应用时继续陪伴",
+        checked = model.overlayEnabled,
+        icon = PocketIcons.Floating,
+        tip = "需授予「在其他应用上层显示」权限；支持拖动、双指缩放与长按打开菜单",
+    ) { enabled ->
         if (enabled && !Settings.canDrawOverlays(context)) request = true else model.enableOverlay(enabled)
     }
     if (model.overlayHidden) {
-        IconButton(onClick = { model.setHidden(false) }, modifier = Modifier.padding(horizontal = 16.dp)) {
-            Icon(PocketIcons.Visibility, contentDescription = "恢复悬浮角色")
+        TextButton(
+            onClick = { model.setHidden(false) },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            Icon(PocketIcons.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("恢复显示悬浮角色")
         }
     }
     if (request) {
@@ -945,7 +965,7 @@ internal fun OverlaySwitch(model: PocketViewModel) {
                     try {
                         permission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
                     } catch (_: RuntimeException) {
-                        model.overlayError("请在系统设置中为 Desket Pocket 开启悬浮窗权限。")
+                        model.overlayError("请在系统设置中为 Desket Pocket 开启悬浮窗权限")
                     }
                 }) { Text("前往设置") }
             },
@@ -1004,7 +1024,7 @@ internal fun LiveCharacter(model: PocketViewModel, modifier: Modifier, interacti
 internal fun MeterSwitch(model: PocketViewModel) {
     SwitchRow(
         title = "显示状态条",
-        subtitle = "在首页、陪伴页与悬浮菜单显示饱腹、精力与洁净",
+        subtitle = "显示饱腹、精力与洁净状态",
         checked = model.showMeters,
         icon = PocketIcons.Tune,
         onCheckedChange = model::displayMeters,

@@ -189,7 +189,7 @@ internal class CompanionLiveUpdates(private val context: Context) {
         val bodyText = buildString {
             if (effectiveSubtitle.isNotBlank()) append(effectiveSubtitle)
             if (payload.detail.isNotBlank()) {
-                if (isNotEmpty()) append(" · ")
+                if (isNotEmpty()) append(" / ")
                 append(LiveProgressFormat.snippet(payload.detail, 72))
             }
         }.ifBlank { payload.subtitle.ifBlank { payload.title } }

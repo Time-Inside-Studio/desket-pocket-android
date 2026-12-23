@@ -53,7 +53,7 @@ internal class CompanionTimer(private val context: Context) {
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
-        check(allowed()) { "请在系统设置中允许限时陪伴通知。" }
+        check(allowed()) { "请在系统设置中允许限时陪伴通知" }
         val elapsed = SystemClock.elapsedRealtime()
         val next = TimerSession.start(entry.key, minutes, elapsed)
         val duration = next.untilElapsed - elapsed
@@ -75,8 +75,8 @@ internal class CompanionTimer(private val context: Context) {
         val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setColor(accent)
-            .setContentTitle("${entry.name.take(30)} · 陪伴中")
-            .setContentText("正在安静陪着你 · 轻点回到对话")
+            .setContentTitle("${entry.name.take(30)} 陪伴中")
+            .setContentText("正在安静陪着你，轻点回到对话")
             .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).setOnlyAlertOnce(true)
             .setContentIntent(openCompanion(context)).setDeleteIntent(dismissed)
             .setWhen(end).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)

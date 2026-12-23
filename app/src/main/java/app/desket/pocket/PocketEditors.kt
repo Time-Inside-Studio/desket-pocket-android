@@ -123,10 +123,11 @@ internal fun EditorField(
         supportingText = if (supporting.isNotBlank()) ({ Text(supporting) }) else null,
         trailingIcon = if (secret) {
             {
-                IconButton(onClick = { revealed = !revealed }) {
+                val labelText = if (revealed) "隐藏密钥" else "显示密钥"
+                TooltipIconButton(tooltip = labelText, onClick = { revealed = !revealed }) {
                     Icon(
                         imageVector = if (revealed) PocketIcons.Hide else PocketIcons.Visibility,
-                        contentDescription = if (revealed) "隐藏密钥" else "显示密钥",
+                        contentDescription = labelText,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -142,7 +143,7 @@ internal fun EditorField(
 }
 
 @Composable
-private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, update: (Boolean) -> Unit) {
+private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, tip: String? = null, tipRich: Boolean = false, update: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -153,7 +154,14 @@ private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, updat
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        if (tip.isNullOrBlank()) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        } else {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
+                InfoTip(title = label, detail = tip, rich = tipRich)
+            }
+        }
         Switch(checked = value, onCheckedChange = null, enabled = enabled)
     }
 }
@@ -165,7 +173,7 @@ private fun DeleteDialog(label: String, selected: String?, dismiss: () -> Unit, 
         onDismissRequest = dismiss,
         icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
         title = { Text("删除$label？") },
-        text = { Text("此操作会永久移除本机保存的该$label，无法撤销。") },
+        text = { Text("此操作会永久移除本机保存的该$label，无法撤销") },
         confirmButton = {
             TextButton(
                 onClick = { confirm(selected) },
@@ -267,7 +275,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             StatusPill(
-                                text = "${session.optInt("messageCount")} 条消息 · ${updated.format(DateTimeFormatter.ofPattern(if (date == today) "HH:mm" else "MM-dd"))}",
+                                text = "${session.optInt("messageCount")} 条消息 / ${updated.format(DateTimeFormatter.ofPattern(if (date == today) "HH:mm" else "MM-dd"))}",
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -288,14 +296,16 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                             }
                         }
                     }
-                    IconButton(
+                    TooltipIconButton(
+                        tooltip = "重新生成标题",
                         enabled = enabled && model.generatingTitle == null && session.optInt("messageCount") >= 2,
                         onClick = { model.regenerateTitle(id) },
                     ) {
                         if (model.generatingTitle == id) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp))
                         else Icon(Icons.Default.Refresh, contentDescription = "重新生成标题")
                     }
-                    IconButton(
+                    TooltipIconButton(
+                        tooltip = "编辑会话",
                         enabled = enabled,
                         onClick = {
                             edit = id
@@ -308,7 +318,8 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                     ) {
                         Icon(Icons.Default.Edit, contentDescription = "编辑会话")
                     }
-                    IconButton(
+                    TooltipIconButton(
+                        tooltip = "删除会话",
                         enabled = enabled && rows.size > 1,
                         onClick = { delete = id },
                     ) {
@@ -324,7 +335,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
     }
 
     edit?.let { id ->
-        val policies = listOf("timeline" to "时间线", "isolated" to "隔离", "global" to "全局")
+        val policies = listOf("timeline" to "顺延", "isolated" to "独立", "global" to "互通")
         AlertDialog(
             onDismissRequest = { edit = null },
             title = { Text("会话设置") },
@@ -338,7 +349,14 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                     Toggle("置顶会话", pinned) { pinned = it }
                     Toggle("归档会话", archived) { archived = it }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("记忆范围", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("记忆范围", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            InfoTip(
+                                title = "记忆范围",
+                                detail = "顺延（时间线）：仅参考此会话时间点之前的记忆；独立（隔离）：不读取其他会话的记忆，也不对外共享；互通（全局）：共享该角色的全部长期记忆",
+                                rich = true,
+                            )
+                        }
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             policies.forEachIndexed { index, (value, label) ->
                                 SegmentedButton(
@@ -455,7 +473,7 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                 EmptyStateCard(
                     icon = PocketIcons.Memory,
                     title = "暂无匹配的长期记忆",
-                    detail = "点击右下角记录重要偏好或事实，聊天时伙伴会自动召回。",
+                    detail = "点击右下角记录重要偏好或事实，聊天时伙伴会自动召回",
                 )
             } else {
                 for (row in rows) {
@@ -481,21 +499,23 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.weight(1f),
                                 )
-                                IconButton(
+                                TooltipIconButton(
+                                    tooltip = "编辑记忆",
                                     enabled = enabled,
                                     onClick = {
                                         edit = row.getString("id")
                                         editedText = row.getString("text")
                                         editedPinned = isPinned
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = "编辑记忆", modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(
+                                TooltipIconButton(
+                                    tooltip = "忘记记忆",
                                     enabled = enabled,
                                     onClick = { delete = row.getString("id") },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         Icons.Default.Delete,
@@ -646,7 +666,7 @@ internal fun EventsPage(model: PocketViewModel, pocket: PocketState) {
                         Icon(Icons.Default.Notifications, contentDescription = null)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("未开启系统通知权限", style = MaterialTheme.typography.titleSmall)
-                            Text("开启后才能准时收到重要事件提醒。", style = MaterialTheme.typography.bodySmall)
+                            Text("开启后才能准时收到重要事件提醒", style = MaterialTheme.typography.bodySmall)
                         }
                         FilledTonalButton(
                             onClick = { permissions.launch(android.Manifest.permission.POST_NOTIFICATIONS) },
@@ -661,7 +681,7 @@ internal fun EventsPage(model: PocketViewModel, pocket: PocketState) {
                 EmptyStateCard(
                     icon = PocketIcons.Event,
                     title = "暂无重要事件",
-                    detail = "记录生日、纪念日或重要日程，伙伴会按北京时间提醒你。",
+                    detail = "记录生日、纪念日或重要日程，伙伴会按北京时间提醒你",
                 )
             } else {
                 for (event in events) {
@@ -690,7 +710,7 @@ internal fun EventsPage(model: PocketViewModel, pocket: PocketState) {
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = "${event.getString("when").replace('T', ' ')} · 北京时间",
+                                        text = "${event.getString("when").replace('T', ' ')} 北京时间",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -705,11 +725,11 @@ internal fun EventsPage(model: PocketViewModel, pocket: PocketState) {
                                     if (remind > 0) StatusPill("提前 $remind 分钟")
                                 }
                             }
-                            IconButton(enabled = enabled, onClick = { load(event) }) {
-                                Icon(Icons.Default.Edit, contentDescription = "编辑事件")
+                            TooltipIconButton(tooltip = "编辑日程", enabled = enabled, onClick = { load(event) }) {
+                                Icon(Icons.Default.Edit, contentDescription = "编辑日程")
                             }
-                            IconButton(enabled = enabled, onClick = { delete = event.getString("id") }) {
-                                Icon(Icons.Default.Delete, contentDescription = "删除事件", tint = MaterialTheme.colorScheme.error)
+                            TooltipIconButton(tooltip = "删除日程", enabled = enabled, onClick = { delete = event.getString("id") }) {
+                                Icon(Icons.Default.Delete, contentDescription = "删除日程", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -880,11 +900,13 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
         PageBody(bottomPadding = 88.dp) {
             GroupedSurface {
                 SwitchRow(
-                    title = "启用个人世界书",
-                    subtitle = "当前上下文预算 ${book.optInt("budget")} 字",
+                    title = "启用个人背景资料",
+                    subtitle = "单次带入字数上限 ${book.optInt("budget")} 字",
                     checked = book.optBoolean("enabled"),
                     enabled = enabled,
                     icon = PocketIcons.Worldbook,
+                    tip = "俗称「世界书」：勾选「始终生效」的条目每轮对话都会带入，其余条目在聊到关键词时按优先级触发。字数上限越高，参考设定越多，但也会增加模型单次输入用量",
+                    tipRich = true,
                 ) {
                     if (enabled) model.command("book.settings", json("enabled" to it))
                 }
@@ -892,15 +914,15 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
 
             pocket.details.optString("collectionWarning").takeIf { it.isNotBlank() }?.let { Text(it) }
             pocket.details.optJSONObject("collection")?.let { group ->
-                SectionLabel(group.getString("name") + " · 集合世界书" + if (group.optBoolean("enabled")) "" else "（关闭）")
+                SectionLabel(group.getString("name") + " / 合集背景资料" + if (group.optBoolean("enabled")) "" else "（关闭）")
                 for (entry in group.rows("entries")) Text(entry.getString("title"))
             }
             SectionLabel("词条列表（${entries.size}）")
             if (entries.isEmpty()) {
                 EmptyStateCard(
                     icon = PocketIcons.Worldbook,
-                    title = "还没有世界书词条",
-                    detail = "添加背景设定、人物约定或关键词触发的知识词条，丰富对话上下文。",
+                    title = "还没有背景资料词条",
+                    detail = "添加背景设定、人物约定或关键词触发的知识词条，丰富对话上下文",
                 )
             } else {
                 for (entry in entries) {
@@ -935,13 +957,13 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
                                         containerColor = if (isEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                                         contentColor = if (isEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    if (isAlways) StatusPill("常驻")
+                                    if (isAlways) StatusPill("始终生效")
                                 }
                             }
-                            IconButton(enabled = enabled, onClick = openEntry) {
+                            TooltipIconButton(tooltip = "编辑条目", enabled = enabled, onClick = openEntry) {
                                 Icon(Icons.Default.Edit, contentDescription = "编辑条目")
                             }
-                            IconButton(enabled = enabled, onClick = { delete = entry.getString("id") }) {
+                            TooltipIconButton(tooltip = "删除条目", enabled = enabled, onClick = { delete = entry.getString("id") }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除条目", tint = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -1212,7 +1234,7 @@ internal fun RelationsPage(pocket: PocketState) {
             EmptyStateCard(
                 icon = PocketIcons.Relations,
                 title = "暂无人物关系",
-                detail = "当前角色包没有收录关联人物资料。",
+                detail = "当前角色包没有收录关联人物资料",
             )
             return@PageBody
         }
@@ -1247,7 +1269,7 @@ internal fun RelationsPage(pocket: PocketState) {
             ) {
                 val description = row.optString("summary", row.optString("description", row.optString("note")))
                 Text(
-                    text = description.ifBlank { "暂无更多关系描述。" },
+                    text = description.ifBlank { "暂无更多关系描述" },
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -1357,7 +1379,7 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
         AlertDialog(
             onDismissRequest = { confirmPrivate = false },
             title = { Text("开启成人素材？") },
-            text = { Text("仅限年满 18 岁的用户。${pocket.name} 的受限搭配将用于衣柜、对话和悬浮窗。使用在线模型时，可选搭配名称会发给模型服务。") },
+            text = { Text("仅限年满 18 岁的用户。${pocket.name} 的受限搭配将用于衣柜、对话和悬浮窗。使用在线模型时，可选搭配名称会发给模型服务") },
             confirmButton = {
                 TextButton(enabled = enabled, onClick = {
                     if (setPrivacy(true)) confirmPrivate = false
@@ -1391,8 +1413,13 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
             Spacer(Modifier.width(6.dp))
             Text("保存角色设置")
         }
-        Section("素材显示", "仅对本机的 ${pocket.name} 生效，切换后立即保存。可用搭配由角色包提供。") {
-            Toggle("成人素材（NSFW）", pocket.details.optBoolean("adultMode"), enabled) { checked ->
+        Section("素材显示", "仅对本机的 ${pocket.name} 生效", tip = "切换后立即保存，可用搭配由角色包提供") {
+            Toggle(
+                label = "成人内容",
+                value = pocket.details.optBoolean("adultMode"),
+                enabled = enabled,
+                tip = "开启后允许显示角色包内标记为成人向（NSFW）的素材，仅限已满 18 周岁使用",
+            ) { checked ->
                 if (checked) confirmPrivate = true else setPrivacy(false)
             }
         }
@@ -1423,13 +1450,23 @@ internal fun ModelPage(model: PocketViewModel) {
 
     PageBody {
         Section(
-            title = "1. API 服务连接",
-            detail = "支持 OpenAI 兼容 Chat Completions 接口，密钥加密存于 Android Keystore",
+            title = "1. 服务连接",
+            detail = "密钥仅保存在本机安全凭据库",
             badge = if (serviceSaved) "已保存" else "待保存",
+            tip = "支持兼容 OpenAI 协议的聊天服务，访问密钥仅加密保存在本机安全凭据库（Android Keystore）",
+            tipRich = true,
         ) {
-            EditorField("API 地址", address, { address = it }, 500, placeholder = "https://api.openai.com/v1")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("服务地址", style = MaterialTheme.typography.labelLarge)
+                InfoTip("服务地址", "通常为 https:// 开头的网址，一般包含 /v1 路径（例如 https://api.example.com/v1）")
+            }
+            EditorField("服务地址", address, { address = it }, 500, placeholder = "https://api.example.com/v1")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("访问密钥", style = MaterialTheme.typography.labelLarge)
+                InfoTip("访问密钥", "仅加密保存在本机系统凭据库（Android Keystore），不会写入日志或诊断报告；更换服务地址后建议重新填写")
+            }
             EditorField(
-                label = if (saved.optBoolean("hasKey")) "API Key（已保存，留空则保持不变）" else "API Key",
+                label = if (saved.optBoolean("hasKey")) "访问密钥（已保存，留空则保持不变）" else "访问密钥",
                 value = key,
                 update = { key = it },
                 limit = 4000,
@@ -1460,7 +1497,7 @@ internal fun ModelPage(model: PocketViewModel) {
 
         Section(
             title = "2. 用途与模型配置",
-            detail = if (serviceSaved) service else "请先在上方保存 API 服务",
+            detail = if (serviceSaved) service else "请先在上方保存服务配置",
         ) {
             Toggle("启用文字聊天模型", active) { active = it }
 
@@ -1486,11 +1523,14 @@ internal fun ModelPage(model: PocketViewModel) {
             ) { isMemory ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (isMemory) {
-                        EditorField("记忆总结模型", memoryModel, { memoryModel = it }, 500, placeholder = "输入或从下方选择模型 ID")
+                        EditorField("记忆整理模型", memoryModel, { memoryModel = it }, 500, placeholder = "输入或从下方选择模型 ID")
                     } else {
                         EditorField("文字聊天模型", name, { name = it }, 500, placeholder = "输入或从下方选择模型 ID")
-                        Toggle("流式回复", streaming) { streaming = it }
-                        Text("边生成边显示文字。服务只支持完整回复时可关闭。", style = MaterialTheme.typography.bodySmall)
+                        Toggle(
+                            label = "逐字显示回复",
+                            value = streaming,
+                            tip = "回复边生成边显示，减少等待感。底层启用流式传输（Streaming），若所选接口不支持可关闭",
+                        ) { streaming = it }
                     }
                 }
             }
@@ -1554,7 +1594,7 @@ internal fun ModelPage(model: PocketViewModel) {
         AlertDialog(
             onDismissRequest = { test = false },
             title = { Text("测试模型接口？") },
-            text = { Text("将向 $service 的 $selected 发送一条模拟测试消息，服务商可能按用量计费。") },
+            text = { Text("将向 $service 的 $selected 发送一条模拟测试消息，服务商可能按用量计费") },
             confirmButton = {
                 Button(onClick = { test = false; model.command("model.test", json("memory" to memory)) }) { Text("开始测试") }
             },
@@ -1586,7 +1626,12 @@ private fun AssistSettings(model: PocketViewModel, enabled: Boolean, serviceSave
     var suggestCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("suggest")) }
     var completeCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("complete")) }
 
-    Section("3. 对话辅助", "模型留空时跟随文字聊天模型。启用回复补全后，输入中的草稿会发送到所选模型。") {
+    Section(
+        title = "3. 对话辅助",
+        detail = "留空跟随聊天模型，回复补全会发送草稿",
+        tip = "开启「回复补全」后，你正在输入但尚未发送的草稿会实时发给所选模型，且会产生额外用量",
+        tipRich = true,
+    ) {
         AssistOption("自动生成标题", titleEnabled, { titleEnabled = it }, titleModel, { titleModel = it }, model.availableModels, enabled, titleGlobal, { titleGlobal = it }, titleCharacter, { titleCharacter = it }, characterKey != null)
         HorizontalDivider()
         AssistOption("回复推荐", suggestEnabled, { suggestEnabled = it }, suggestModel, { suggestModel = it }, model.availableModels, enabled, suggestGlobal, { suggestGlobal = it }, suggestCharacter, { suggestCharacter = it }, characterKey != null)
@@ -1630,7 +1675,7 @@ private fun AssistOption(
     hasCharacter: Boolean,
 ) {
     var promptsExpanded by rememberSaveable { mutableStateOf(false) }
-    Toggle(label, active, enabled, setActive)
+    Toggle(label, active, enabled, update = setActive)
     EditorField("$label 模型", selectedModel, setModel, 500, placeholder = "留空跟随文字聊天模型")
     if (availableModels.isNotEmpty()) {
         Row(
@@ -1647,7 +1692,7 @@ private fun AssistOption(
         Text(if (promptsExpanded) "收起提示词" else "编辑提示词")
     }
     if (promptsExpanded) {
-        Text("生成时先应用全局提示词，再叠加当前角色提示词。", style = MaterialTheme.typography.bodySmall)
+        Text("生成时先应用全局提示词，再叠加当前角色提示词", style = MaterialTheme.typography.bodySmall)
         EditorField("全局提示词", globalPrompt, setGlobalPrompt, 2000, multiline = true, supporting = "${globalPrompt.length}/2000")
         if (hasCharacter) {
             EditorField("当前角色提示词", characterPrompt, setCharacterPrompt, 2000, multiline = true, supporting = "${characterPrompt.length}/2000")
@@ -1680,7 +1725,12 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
     val valid = minimum != null && maximum != null && minimum in 0.5..24.0 && maximum in 0.5..24.0 && minimum <= maximum &&
         start != null && start in 0..23 && end != null && end in 0..23 && unanswered != null && unanswered in 1..100
 
-    Section("4. 主动关心", "使用聊天模型生成关心消息，会消耗模型用量；消息会显示在陪伴页、悬浮窗，也可通过后台通知送达。") {
+    Section(
+        title = "4. 主动关心",
+        detail = "消耗聊天模型用量",
+        tip = "由角色主动发起问候，消息会显示在陪伴页与悬浮窗，也可通过后台通知送达",
+        tipRich = true,
+    ) {
         val allowed = PocketNotices.careAllowed(context)
         Toggle("后台关心通知", model.careNotifications && allowed, enabled) { checked ->
             if (checked && android.os.Build.VERSION.SDK_INT >= 33 && !PocketNotices.allowed(context)) {
@@ -1691,10 +1741,10 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
             }
         }
         if (!allowed && (model.careNotifications || showPermissionHelp)) {
-            Text("请在系统设置中允许 Desket Pocket 发送通知，并开启「主动关心」通知类别。", style = MaterialTheme.typography.bodySmall)
+            Text("请在系统设置中允许 Desket Pocket 发送通知，并开启「主动关心」通知类别", style = MaterialTheme.typography.bodySmall)
         }
         if (characterKey == null || model.state == null) {
-            Text("启动角色后可设置该角色的主动关心。", style = MaterialTheme.typography.bodySmall)
+            Text("启动角色后可设置该角色的主动关心", style = MaterialTheme.typography.bodySmall)
         } else {
             Toggle("启用 ${model.state?.name.orEmpty()} 的主动关心", active, enabled) { active = it }
             EditorField("最短间隔（小时）", minHours, { minHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时")

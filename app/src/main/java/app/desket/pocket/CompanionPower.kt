@@ -104,9 +104,9 @@ internal object CompanionStats {
         val now = SystemClock.elapsedRealtime()
         val recent = seconds.indices.sumOf { if (seconds[it] >= 0 && now / 1000 - seconds[it] in 0L..59L) frames[it] else 0 }
         val duration = idleMs + (idleSince?.let { now - it } ?: 0L)
-        return "本次进程 · 悬浮绘制 $totalFrames 帧（近 60 秒 $recent 帧，锁屏/熄屏 $lockedFrames 帧）\n" +
-            "深度待机 ${duration / 1000} 秒 / $idleFrames 帧 · 动画唤醒 $animationWakes 次\n" +
-            "图层缓存 ${cacheBytes / 1024} KiB · 峰值 ${peakBytes / 1024} KiB\n" +
-            "同步核对 $syncAttempts 次 · 失败 $syncFailures 次 · 系统任务启动：同步 $syncWorkers 次，关心 $careWorkers 次"
+        return "本次进程：悬浮绘制 $totalFrames 帧（近 60 秒 $recent 帧，锁屏/熄屏 $lockedFrames 帧）\n" +
+            "深度待机 ${duration / 1000} 秒 / $idleFrames 帧，动画唤醒 $animationWakes 次\n" +
+            "图层缓存 ${cacheBytes / 1024} KiB / 峰值 ${peakBytes / 1024} KiB\n" +
+            "同步核对 $syncAttempts 次，失败 $syncFailures 次，系统任务启动：同步 $syncWorkers 次，关心 $careWorkers 次"
     }
 }

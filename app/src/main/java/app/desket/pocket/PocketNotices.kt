@@ -81,7 +81,7 @@ internal object PocketNotices {
         val notification = Notification.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(event.getString("title"))
-            .setContentText("Desket Pocket · 重要事件提醒")
+            .setContentText("Desket Pocket 重要事件提醒")
             .setContentIntent(openPocket(context)).setAutoCancel(true).build()
         manager.notify((character + key).hashCode(), notification)
         storage.edit().putBoolean("done:$character:$key", true).apply()
