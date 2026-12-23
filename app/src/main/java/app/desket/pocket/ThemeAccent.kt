@@ -70,8 +70,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal const val DefaultThemeAccentLightHex = "#4849CD"
-internal const val DefaultThemeAccentDarkHex = "#A6ACFF"
+internal const val DefaultThemeAccentLightHex = "#3B322C"
+internal const val DefaultThemeAccentDarkHex = "#DDD2C4"
 
 internal enum class ThemeAccentMode {
     Preset,
@@ -107,7 +107,9 @@ internal data class ThemeAccentHexPair(
 )
 
 internal val ThemeAccentPresets: List<ThemeAccentPreset> = listOf(
-    ThemeAccentPreset("default", "Desket 靛蓝", "Desket 默认", "#4849CD", "#A6ACFF"),
+    ThemeAccentPreset("default", "暖碳石墨", "Desket", "#3B322C", "#DDD2C4"),
+    ThemeAccentPreset("desket-caramel", "暖棕", "Desket", "#9B5722", "#E4A972"),
+    ThemeAccentPreset("desket-indigo", "靛蓝", "Desket", "#4849CD", "#A6ACFF"),
     ThemeAccentPreset("tailwind-blue", "晴空蓝", "Tailwind Blue", "#2563EB", "#60A5FA"),
     ThemeAccentPreset("tailwind-sky", "天青", "Tailwind Sky", "#0369A1", "#38BDF8"),
     ThemeAccentPreset("tailwind-teal", "青碧", "Tailwind Teal", "#0F766E", "#2DD4BF"),
@@ -475,7 +477,7 @@ internal fun resolveThemeAccentPair(settings: ThemeAccentSettings): ThemeAccentH
 internal fun resolveThemeAccentLabel(settings: ThemeAccentSettings): String = when (settings.mode) {
     ThemeAccentMode.System -> "系统取色"
     ThemeAccentMode.Custom -> "自定义"
-    ThemeAccentMode.Preset -> ThemeAccentPresets.find { it.id == settings.presetId }?.label ?: "Desket 靛蓝"
+    ThemeAccentMode.Preset -> ThemeAccentPresets.find { it.id == settings.presetId }?.label ?: "暖碳石墨"
 }
 
 internal fun readThemeAccentSettings(prefs: SharedPreferences): ThemeAccentSettings {
@@ -801,11 +803,6 @@ internal fun ThemeAccentSettingsCard(model: PocketViewModel) {
                 )
             }
         }
-        Text(
-            text = "选择默认或内置的深浅配色方案，支持 Android 系统取色与自由取色",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
 
         Row(
             modifier = Modifier

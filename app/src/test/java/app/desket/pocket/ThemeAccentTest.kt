@@ -10,8 +10,8 @@ class ThemeAccentTest {
     @Test
     fun defaultPresetMatchesUnifiedDesketIndigo() {
         val pair = resolveThemeAccentPair(ThemeAccentSettings())
-        assertEquals("#4849CD", pair.lightHex)
-        assertEquals("#A6ACFF", pair.darkHex)
+        assertEquals("#3B322C", pair.lightHex)
+        assertEquals("#DDD2C4", pair.darkHex)
     }
 
     @Test

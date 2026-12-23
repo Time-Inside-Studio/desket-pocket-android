@@ -51,7 +51,7 @@ internal data class LiveProgressPayload(
 )
 
 internal object LiveProgressFormat {
-    private const val DEFAULT_ACCENT = 0xFF4849CD.toInt()
+    private const val DEFAULT_ACCENT = 0xFF3B322C.toInt()
 
     fun accentOrDefault(accentColor: Int?): Int = accentColor ?: DEFAULT_ACCENT
 
