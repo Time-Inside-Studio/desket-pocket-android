@@ -332,24 +332,101 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun usageRequests() = connection.usage.read()
     var recentIssues by mutableStateOf(emptyList<String>())
         private set
+    var rawRecentIssues by mutableStateOf(emptyList<String>())
+        private set
+
+    fun clearRecentIssues() {
+        recentIssues = emptyList()
+        rawRecentIssues = emptyList()
+    }
 
     private fun recordIssue(method: String, failure: Throwable) {
         val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
-        val status = Regex("HTTP [1-5][0-9]{2}").find(failure.message.orEmpty())?.value ?: failure.javaClass.simpleName
-        recentIssues = (listOf("$time / $method / $status") + recentIssues).take(5)
+        val raw = failure.message.orEmpty()
+        val status = Regex("HTTP [1-5][0-9]{2}").find(raw)?.value ?: failure.javaClass.simpleName
+        recentIssues = (listOf("$time | $method | $status") + recentIssues).take(50)
+        rawRecentIssues = (listOf("$time | $method | $status | ${raw.take(240)}") + rawRecentIssues).take(50)
     }
     private val sync = PocketSync(application)
-    val receiver = PocketListener(application, viewModelScope, { currentCharacter }, { sync.devices.size }, ::relayChange, ::memberFound) {
+    private val syncGroup = PocketGroup(application)
+    val receiver = PocketListener(
+        application, viewModelScope, { currentCharacter }, { sync.devices.size },
+        ::relayChange, ::memberFound, ::handleRemoteRemoval,
+    ) {
         queued("sync.peer", it)
+    }
+
+    fun forgetDevice(outboundId: String? = null, incomingId: String? = null) {
+        if (busy) return
+        viewModelScope.launch {
+            syncSchedule.pause()
+            var pin = ""
+            if (outboundId != null) {
+                pin = sync.notifyAndForgetMember(outboundId, notify = true)
+            }
+            val inPin = receiver.notifyAndForget(owner = incomingId, pin = pin.ifEmpty { null }, notify = true)
+            if (pin.isEmpty()) pin = inPin
+            if (outboundId == null && pin.isNotEmpty() && PeerStore(getApplication()).contains(pin)) {
+                sync.notifyAndForgetMember(pin, notify = true)
+            }
+            withContext(Dispatchers.IO) {
+                if (pin.isNotEmpty()) syncGroup.forget(pin)
+                syncGroup.resetIfEmpty()
+            }
+            sync.refreshAfterGroupChange()
+            sync.setMessageText("已将设备移出设备组")
+            if (receiver.active) receiver.changed()
+            if (hasSyncGroup && !sync.needsReview && sync.automatic) {
+                receiver.stop()
+                receiver.start(sync.scopes)
+                startMeshLoop()
+                syncSchedule.activity(active, quietMinutes)
+                syncSchedule.schedule(50L)
+            } else {
+                receiver.stop()
+                stopMeshLoop()
+                syncSchedule.activity(false)
+            }
+        }
+    }
+
+    private fun handleRemoteRemoval(pin: String, owner: String = "") {
+        viewModelScope.launch {
+            syncSchedule.pause()
+            if (pin.isNotEmpty()) {
+                sync.notifyAndForgetMember(pin, notify = false)
+            }
+            receiver.notifyAndForget(owner = owner.ifEmpty { null }, pin = pin.ifEmpty { null }, notify = false)
+            withContext(Dispatchers.IO) {
+                if (pin.isNotEmpty()) syncGroup.removeLocally(pin)
+                syncGroup.resetIfEmpty()
+            }
+            sync.refreshAfterGroupChange()
+            sync.setMessageText("对方设备已将本机移出设备组")
+            if (hasSyncGroup && !sync.needsReview && sync.automatic) {
+                receiver.stop()
+                receiver.start(sync.scopes)
+                startMeshLoop()
+                syncSchedule.activity(active, quietMinutes)
+            } else {
+                receiver.stop()
+                stopMeshLoop()
+                syncSchedule.activity(false)
+            }
+        }
     }
     private var meshRetryJob: Job? = null
     private fun startMeshLoop() {
         if (meshRetryJob?.isActive == true) return
         if (!foreground || !unlocked || !sync.automatic || sync.needsReview || !hasSyncGroup) return
         meshRetryJob = viewModelScope.launch {
+            var backoffMs = 8_000L
             while (isActive && foreground && unlocked && sync.automatic && !sync.needsReview && hasSyncGroup) {
+                val before = sync.onlineCount
                 if (syncing?.isActive != true) connectMissing()
-                delay(8_000L)
+                if (sync.onlineCount > before) backoffMs = 8_000L
+                else backoffMs = (backoffMs * 2).coerceAtMost(300_000L)
+                delay(backoffMs)
             }
         }
     }
@@ -422,7 +499,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     var syncRunning by mutableStateOf(false)
         private set
     private var syncing: Job? = null
-    private val syncSchedule = PocketSyncSchedule(application, viewModelScope, sync, { syncing }, receiver::networkChanged) { periodic, minutes ->
+    private val syncSchedule = PocketSyncSchedule(
+        application, viewModelScope, sync, { syncing }, receiver::networkChanged,
+        onRemoteRemoved = { pin -> handleRemoteRemoval(pin) },
+    ) { periodic, minutes ->
         backgroundSync(periodic = periodic, minutes = minutes)
     }
     val groupChat = GroupChat(
@@ -494,6 +574,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     },
                     periodic = periodic, minutes = minutes, onFailure = ::recordIssue,
                     onConnected = syncSchedule::watchConnected,
+                    onRemoteRemoved = { pin -> handleRemoteRemoval(pin) },
                 )
                 if (failed.isNotEmpty()) CompanionStats.syncFailures++
                 if (syncLiveShown) {

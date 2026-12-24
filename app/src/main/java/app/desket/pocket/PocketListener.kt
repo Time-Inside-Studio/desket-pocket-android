@@ -33,6 +33,7 @@ internal class PocketListener(private val context: Context, private val scope: C
     private val outboundCount: () -> Int,
     private val relay: () -> Unit,
     private val found: (String) -> Unit,
+    private val onRemoteRemoved: (pin: String, owner: String) -> Unit = { _, _ -> },
     private val dispatch: suspend (JSONObject) -> JSONObject) {
     private val group = PocketGroup(context)
     private val store = context.getSharedPreferences("pocket-listener", Context.MODE_PRIVATE)
@@ -161,10 +162,49 @@ internal class PocketListener(private val context: Context, private val scope: C
     }
     fun forget(id: String) {
         stop()
-        group.forget(group.link(id))
+        val pin = group.link(id)
+        group.forget(pin)
+        group.unlink(id)
         store.edit().remove(id).apply()
         group.resetIfEmpty()
         devices = store.all.keys.filterNot { group.removed(group.link(it)) }.sorted()
+    }
+
+    suspend fun notifyAndForget(owner: String? = null, pin: String? = null, notify: Boolean = true): String {
+        val resolvedPin = pin?.takeIf { it.isNotEmpty() } ?: owner?.let { group.link(it) }.orEmpty()
+        val matchedOwners = store.all.keys.filter { key ->
+            (owner != null && key == owner) || (resolvedPin.isNotEmpty() && group.link(key) == resolvedPin)
+        }
+        val matchedSockets = wsClients.entries.filter { (_, entryOwner) ->
+            entryOwner in matchedOwners || (resolvedPin.isNotEmpty() && group.link(entryOwner) == resolvedPin)
+        }.map { it.key }
+        if (notify && matchedSockets.isNotEmpty()) {
+            val payload = json("type" to "removed", "by" to fingerprint).toString().toByteArray(Charsets.UTF_8)
+            withContext(Dispatchers.IO) {
+                for (sock in matchedSockets) {
+                    runCatching { sendWsFrame(sock, 0x1, payload) }
+                }
+            }
+            delay(60L)
+        }
+        if (matchedSockets.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (sock in matchedSockets) {
+                    runCatching { sendWsFrame(sock, 0x8, ByteArray(0)) }
+                    runCatching { sock.close() }
+                }
+            }
+        }
+        if (matchedOwners.isNotEmpty()) {
+            val editor = store.edit()
+            for (key in matchedOwners) {
+                editor.remove(key)
+                group.unlink(key)
+            }
+            editor.commit()
+            devices = store.all.keys.filterNot { group.removed(group.link(it)) }.sorted()
+        }
+        return resolvedPin
     }
 
     private fun listener(): Pair<List<SSLServerSocket>, String> {
@@ -289,7 +329,7 @@ internal class PocketListener(private val context: Context, private val scope: C
             header.append(byte.toChar())
         }
         val lines = header.toString().trimEnd().split("\r\n")
-        val path = Regex("(POST|GET|PUT) /desket/v1/([a-z]+|resources/file[?]id=[a-f0-9-]{36}) HTTP/1[.]1").matchEntire(lines.first()) ?: return
+        val path = Regex("(POST|GET|PUT) /desket/v1/([a-z]+|resources/file[?]id=[a-f0-9-]{36}|resources/object[?][A-Za-z0-9=&_-]{1,200}) HTTP/1[.]1").matchEntire(lines.first()) ?: return
         val (method, route) = path.destructured
         val headers = mutableMapOf<String, String>()
         val uniqueHeaders = setOf("authorization", "content-length", "content-type", "host", "sec-websocket-key")
@@ -344,6 +384,11 @@ internal class PocketListener(private val context: Context, private val scope: C
                             val msg = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull()
                             when (msg?.optString("type")) {
                                 "ping" -> sendWsFrame(client, 0x1, json("type" to "pong").toString().toByteArray(Charsets.UTF_8))
+                                "removed" -> {
+                                    val pin = group.link(owner)
+                                    withContext(Dispatchers.Main) { onRemoteRemoved(pin, owner) }
+                                    break
+                                }
                                 "change" -> withContext(Dispatchers.Main) { relay() }
                             }
                         }
@@ -356,11 +401,24 @@ internal class PocketListener(private val context: Context, private val scope: C
             return
         }
         if (method != "POST") {
-            require(route.startsWith("resources/file?id="))
             val owner = withContext(Dispatchers.Main) { authenticate(epoch, bearer) }
-            val packages = sessions[owner] ?: return
+            val packages = sessions[owner] ?: sessions.computeIfAbsent(owner) { ReceivingPackages(context) }
             client.soTimeout = 60000
             if (headers["expect"]?.lowercase() == "100-continue") client.outputStream.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray())
+            if (route.startsWith("resources/object?")) {
+                val query = route.substringAfter("?").split('&').mapNotNull { part ->
+                    val kv = part.split('=', limit = 2)
+                    if (kv.size == 2) kv[0] to kv[1] else null
+                }.toMap()
+                val result = try {
+                    packages.streamObject(query, method, headers, input, client.outputStream, scopes)
+                } catch (err: Exception) {
+                    json("error" to (err.message ?: "对象传输失败").take(180))
+                }
+                if (result != null) respond(client, result)
+                return
+            }
+            require(route.startsWith("resources/file?id="))
             val result = packages.stream(route.substringAfter("id="), method, headers, input, client.outputStream)
             if (result != null) respond(client, result)
             return
@@ -370,7 +428,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         require(size in 2..2097152)
         val payload = ByteArray(size)
         java.io.DataInputStream(input).readFully(payload)
-        val result = try {
+        val (result, statusLine) = try {
             val body = JSONObject(String(payload, Charsets.UTF_8))
             if (route == "resources") {
                 val (owner, allowed) = withContext(Dispatchers.Main) { authenticate(epoch, bearer) to scopes }
@@ -381,15 +439,19 @@ internal class PocketListener(private val context: Context, private val scope: C
                     changed()
                     relay()
                 }
-                response
-            } else withContext(Dispatchers.Main) { handle(epoch, route, bearer, body) }
-        } catch (failure: Exception) { json("error" to (failure.message ?: "同步失败").take(180)) }
-        respond(client, result)
+                response to "200 OK"
+            } else withContext(Dispatchers.Main) { handle(epoch, route, bearer, body) } to "200 OK"
+        } catch (revoked: PeerRevokedException) {
+            json("error" to (revoked.message ?: "设备未获授权").take(180), "revoked" to true) to "403 Forbidden"
+        } catch (failure: Exception) {
+            json("error" to (failure.message ?: "同步失败").take(180)) to "400 Bad Request"
+        }
+        respond(client, result, statusLine)
     }
-    private fun respond(client: SSLSocket, result: JSONObject) {
+    private fun respond(client: SSLSocket, result: JSONObject, statusOverride: String? = null) {
         val bytes = result.toString().toByteArray()
         require(bytes.size <= 2097152)
-        val status = if (result.has("error")) "400 Bad Request" else "200 OK"
+        val status = statusOverride ?: if (result.has("error")) (if (result.optBoolean("revoked")) "403 Forbidden" else "400 Bad Request") else "200 OK"
         val response = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: "+bytes.size+"\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
         client.outputStream.apply { write(response.toByteArray()); write(bytes); flush() }
     }
@@ -421,7 +483,22 @@ internal class PocketListener(private val context: Context, private val scope: C
             val secret = token()
             val label = body.optString("platform").takeIf { it in setOf("Android", "iOS", "PC") } ?: "Pocket"
             val id = "$label · " + UUID.randomUUID().toString().take(8)
-            body.optJSONObject("mesh")?.let { group.receive(it, owner = id, joining = true) }
+            val incomingMesh = body.optJSONObject("mesh")
+            val sourcePin = incomingMesh?.optString("self").orEmpty()
+            incomingMesh?.let { group.receive(it, owner = id, joining = true) }
+            if (sourcePin.isNotEmpty()) {
+                val stale = store.all.keys.filter { it != id && group.link(it) == sourcePin }
+                if (stale.isNotEmpty()) {
+                    val editor = store.edit()
+                    for (old in stale) {
+                        editor.remove(old)
+                        group.unlink(old)
+                    }
+                    editor.commit()
+                    wsClients.entries.filter { it.value in stale }.forEach { (sock, _) -> runCatching { sock.close() } }
+                }
+            }
+            group.rememberPlatform(id, label)
             check(store.edit().putString(id, secret.toByteArray().sha256()).commit())
             inviting = false
             expiry?.cancel()
@@ -432,6 +509,14 @@ internal class PocketListener(private val context: Context, private val scope: C
             return json("token" to secret, "addresses" to addresses, "mesh" to group.packet())
         }
         val selected = authenticate(epoch, bearer)
+        if (route == "leave") {
+            val pin = group.link(selected)
+            scope.launch {
+                delay(80L)
+                onRemoteRemoved(pin, selected)
+            }
+            return json("ok" to true)
+        }
         if (route == "hello") {
             group.rememberPlatform(selected, body.optString("platform"))
             if (group.receive(body.optJSONObject("mesh"), owner = selected, established = true)) {
@@ -440,7 +525,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                 relay()
             }
             return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray(scopes.toList()), "automatic" to true,
-            "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction")))
+            "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction", "objects")))
         }
         if (route == "changes") {
             withTimeoutOrNull(85000L) { revision.first { it != body.getString("cursor") } }
@@ -480,7 +565,8 @@ internal class PocketListener(private val context: Context, private val scope: C
     private fun authenticate(epoch: Long, bearer: String): String {
         check(active && generation == epoch)
         val digest = bearer.toByteArray().sha256()
-        return devices.firstOrNull { store.getString(it, null) == digest && !group.removed(group.link(it)) } ?: error("设备已移除，请重新扫码")
+        return devices.firstOrNull { store.getString(it, null) == digest && !group.removed(group.link(it)) }
+            ?: throw PeerRevokedException("设备已移除，请重新扫码")
     }
     fun accepts(request: JSONObject) = active && request.getLong("epoch") == generation && request.optString("owner") in devices && !group.removed(group.link(request.optString("owner")))
 }

@@ -650,6 +650,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         model = model,
                         highlighted = highlighted,
                         choosePackage = choosePackage,
+                        onConnectDevice = { open(Page.Sync) },
                         onStart = { entry ->
                             if (model.currentCharacter == entry) root(Page.Companion)
                             else if (model.selectCharacter(entry.key)) starting = entry.key
@@ -664,14 +665,14 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     }, onGroup = { id ->
                         model.groupChat.open(id)
                         open(Page.Groups)
-                    }, onImport = choosePackage)
+                    }, onImport = choosePackage, onConnectDevice = { open(Page.Sync) })
                     Page.Direct -> model.conversation?.let {
                         model.chatState?.let { chat ->
                             ChatDrawer(model, chat, ChatSize.Full, resize = {}, onSessions = { open(Page.Sessions) }, standalone = true)
                         }
                     }
                     Page.Groups -> GroupChatPage(model)
-                    Page.Resources -> ResourcesPage(model, enabled, choosePackage, ::showCharacter)
+                    Page.Resources -> ResourcesPage(model, enabled, choosePackage, { open(Page.Sync) }, ::showCharacter)
                     Page.Settings -> PageBody {
                         SectionLabel("外观与显示")
                         GroupedSurface {
@@ -745,10 +746,9 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 badge = if (!model.hasSyncGroup) "" else when {
                                     model.syncPending -> "待确认"
                                     model.syncRunning -> "同步中"
-                                    model.syncRealtime -> "实时在线"
-                                    model.syncOnlineCount > 0 -> "${model.syncOnlineCount} 台在线"
+                                    model.syncRealtime || model.syncOnlineCount > 0 -> "已连接"
                                     !model.syncAutomatic -> "已暂停"
-                                    else -> "等待上线"
+                                    else -> "未连接"
                                 },
                                 onClick = { open(Page.Sync) },
                             )
@@ -958,10 +958,9 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 badge = if (!model.hasSyncGroup) "" else when {
                                     model.syncPending -> "待确认"
                                     model.syncRunning -> "同步中"
-                                    model.syncRealtime -> "实时在线"
-                                    model.syncOnlineCount > 0 -> "${model.syncOnlineCount} 台在线"
+                                    model.syncRealtime || model.syncOnlineCount > 0 -> "已连接"
                                     !model.syncAutomatic -> "已暂停"
-                                    else -> "等待上线"
+                                    else -> "未连接"
                                 },
                                 onClick = { open(Page.Sync) },
                             )
@@ -1348,7 +1347,7 @@ private fun HomePage(
                 LibraryPrompt { onRoot(Page.Characters) }
             }
             !model.busy -> {
-                ImportPrompt(enabled, onImport)
+                ImportPrompt(enabled = enabled, choosePackage = onImport, onConnectDevice = { onOpen(Page.Sync) })
             }
         }
 
@@ -1361,11 +1360,19 @@ private fun HomePage(
             }
             val badgeText = when {
                 model.syncPending || model.syncNeedsReview -> "待确认"
-                model.syncRunning -> "同步中…"
-                model.syncRealtime -> "实时在线"
-                model.syncOnlineCount > 0 -> "${model.syncOnlineCount} 台在线"
+                model.syncRunning -> "同步中"
+                model.syncRealtime || model.syncOnlineCount > 0 -> "已连接"
                 !model.syncAutomatic -> "已暂停"
-                else -> "等待上线"
+                else -> "未连接"
+            }
+            val syncSubtitle = when {
+                model.syncPending || model.syncNeedsReview -> "有变更等待确认"
+                model.syncRunning -> "正在同步最新内容"
+                model.syncRealtime || model.syncOnlineCount > 0 -> "已连接，修改会自动同步"
+                !model.syncAutomatic -> "自动同步已暂停"
+                else -> model.syncLast.ifEmpty { "等待其他设备上线" }.let {
+                    if (model.syncLast.isEmpty()) it else "上次同步 $it"
+                }
             }
             Surface(
                 onClick = { onOpen(Page.Sync) },
@@ -1383,19 +1390,17 @@ private fun HomePage(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(9.dp)
                             .clip(CircleShape)
                             .background(statusColor),
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "设备组 ${model.syncOnlineCount}/${model.syncTotalCount} 台在线",
+                            text = "设备同步",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            text = if (model.syncRunning) "正在同步设备组数据…"
-                            else if (model.syncRealtime) "实时长连接已建立，修改自动合并"
-                            else model.syncLast.ifEmpty { "点击查看设备组与同步设置" },
+                            text = syncSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1406,6 +1411,8 @@ private fun HomePage(
                 }
             }
         }
+
+        if (pocket == null && model.libraryEntries.isEmpty()) return@PageBody
 
         SectionLabel("空间管理")
         GroupedSurface {
@@ -1520,6 +1527,7 @@ private fun ResourcesPage(
     model: PocketViewModel,
     enabled: Boolean,
     choosePackage: () -> Unit,
+    onConnectDevice: () -> Unit,
     onShowCharacter: (CharacterEntry) -> Unit,
 ) {
     PageBody(bottomPadding = 88.dp) {
@@ -1557,13 +1565,37 @@ private fun ResourcesPage(
         if (model.libraryEntries.isEmpty()) {
             EmptyStateCard(
                 icon = PocketIcons.Package,
-                title = "还没有已安装的角色包",
-                detail = "选择本地的 .petpkg v4 角色包，校验完整性后即可加入角色库",
+                title = "还没有已安装的资源包",
+                detail = "从本地选择资源包，或连接其他设备同步已有角色",
                 action = {
-                    Button(onClick = choosePackage, enabled = enabled) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("导入资源包")
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = choosePackage,
+                            enabled = enabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("选择资源包")
+                        }
+                        OutlinedButton(
+                            onClick = onConnectDevice,
+                            enabled = enabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Icon(PocketIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("设备同步")
+                        }
                     }
                 },
             )
@@ -1615,6 +1647,7 @@ private fun CharacterList(
     model: PocketViewModel,
     highlighted: String,
     choosePackage: () -> Unit,
+    onConnectDevice: () -> Unit,
     onStart: (CharacterEntry) -> Unit,
     onInspect: (CharacterEntry, Page) -> Unit,
 ) {
@@ -1631,7 +1664,44 @@ private fun CharacterList(
 
     PageBody(bottomPadding = 88.dp) {
         if (model.libraryEntries.isEmpty()) {
-            if (!model.busy) ImportPrompt(enabled, choosePackage)
+            if (!model.busy) {
+                EmptyStateCard(
+                    icon = Icons.Default.Person,
+                    title = "还没有角色",
+                    detail = "从本地选择资源包，或连接其他设备同步已有角色",
+                    action = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = choosePackage,
+                                enabled = enabled,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("选择资源包")
+                            }
+                            OutlinedButton(
+                                onClick = onConnectDevice,
+                                enabled = enabled,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Icon(PocketIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("设备同步")
+                            }
+                        }
+                    },
+                )
+            }
             return@PageBody
         }
 
@@ -1916,7 +1986,7 @@ internal fun formatImDividerTime(time: Long): String {
 @Composable
 private fun ConversationList(
     model: PocketViewModel, enabled: Boolean, onDirect: (CharacterEntry) -> Unit,
-    onGroup: (String) -> Unit, onImport: () -> Unit,
+    onGroup: (String) -> Unit, onImport: () -> Unit, onConnectDevice: () -> Unit,
 ) {
     val entries = remember(model.libraryEntries, model.currentCharacter) {
         model.libraryEntries.groupBy { it.id }.values.map { versions ->
@@ -1990,7 +2060,42 @@ private fun ConversationList(
         if (entries.isEmpty()) {
             item(key = "import", contentType = "prompt") {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    ImportPrompt(enabled, onImport)
+                    EmptyStateCard(
+                        icon = PocketIcons.Chat,
+                        title = "还没有角色",
+                        detail = "导入角色包，或连接其他设备同步已有角色",
+                        action = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Button(
+                                    onClick = onImport,
+                                    enabled = enabled,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    shape = MaterialTheme.shapes.medium,
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("导入角色包")
+                                }
+                                OutlinedButton(
+                                    onClick = onConnectDevice,
+                                    enabled = enabled,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    shape = MaterialTheme.shapes.medium,
+                                ) {
+                                    Icon(PocketIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("连接设备同步角色")
+                                }
+                            }
+                        },
+                    )
                 }
             }
         } else {
@@ -2142,41 +2247,85 @@ private fun ConversationList(
 }
 
 @Composable
-private fun ImportPrompt(enabled: Boolean, choosePackage: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+private fun ImportPrompt(
+    enabled: Boolean,
+    choosePackage: () -> Unit,
+    onConnectDevice: () -> Unit,
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        Box(
+            modifier = Modifier.size(128.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(
-                    painter = painterResource(R.drawable.desket_icon),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("添加第一个伙伴", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        text = "从本地导入 .petpkg 角色包开始陪伴",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Box(
+                modifier = Modifier
+                    .size(128.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.22f),
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
+            Image(
+                painter = painterResource(R.drawable.desket_icon),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(RoundedCornerShape(22.dp)),
+            )
+        }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OnboardingStepRow("1", "选择本地 .petpkg 角色包并核对摘要")
-                OnboardingStepRow("2", "在角色库启动角色，轻触互动或换装")
-                OnboardingStepRow("3", "按需开启悬浮窗陪伴或配置对话模型")
-            }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "欢迎来到 Desket Pocket",
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "导入角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
 
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = immersiveCardContainerColor(),
+            border = immersiveCardBorder(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OnboardingStepRow("1", "导入或同步角色包", "支持从本地选取角色包，或连接其他设备自动补齐")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                OnboardingStepRow("2", "启动角色开始陪伴", "轻触立绘互动、换装试穿，离线也能使用包内本地台词")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                OnboardingStepRow("3", "按需接入模型与同步", "配置 AI 聊天服务解锁逐字回复、主动关心与长期记忆")
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Button(
                 onClick = choosePackage,
                 enabled = enabled,
@@ -2187,28 +2336,43 @@ private fun ImportPrompt(enabled: Boolean, choosePackage: () -> Unit) {
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("选择资源包")
+                Text("导入角色包")
+            }
+            OutlinedButton(
+                onClick = onConnectDevice,
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Icon(PocketIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("连接设备同步角色")
             }
         }
     }
 }
 
 @Composable
-private fun OnboardingStepRow(step: String, text: String) {
+private fun OnboardingStepRow(step: String, title: String, detail: String) {
     Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
+                .background(MaterialTheme.colorScheme.primary),
             contentAlignment = Alignment.Center,
         ) {
-            Text(step, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(step, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary)
         }
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -2216,11 +2380,11 @@ private fun OnboardingStepRow(step: String, text: String) {
 private fun LibraryPrompt(onBrowse: () -> Unit) {
     EmptyStateCard(
         icon = Icons.Default.Favorite,
-        title = "从角色库唤醒伙伴",
-        detail = "选择一个已安装的角色，按需调整称呼与偏好，然后开始陪伴",
+        title = "选择一位伙伴",
+        detail = "从角色库选择伙伴，继续上次的陪伴与对话",
         action = {
             Button(onClick = onBrowse, shape = MaterialTheme.shapes.medium) {
-                Text("浏览角色库")
+                Text("打开角色库")
             }
         },
     )

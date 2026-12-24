@@ -203,6 +203,52 @@ internal class CharacterPackages(private val root: File, private val publisherSo
         file.takeIf { it.isFile && it.length() in 1L..16L * 1024 * 1024 }
     }.getOrNull()
 
+    fun previewFile(archiveFile: File, expectedType: String? = null, checkpoint: () -> Unit = {}, validImage: (File) -> Boolean): PackagePreview {
+        val stage = File(root, ".preview-${UUID.randomUUID()}").apply { check(mkdir()) }
+        try {
+            val paths = mutableSetOf<String>()
+            var bytes = 0L
+            // Use ZipFile (Central Directory) so STORED entries with data descriptors (e.g. from yazl) extract cleanly.
+            java.util.zip.ZipFile(archiveFile).use { zip ->
+                val buffer = ByteArray(32 * 1024)
+                val foldedPaths = mutableSetOf<String>()
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    checkpoint()
+                    val item = entries.nextElement()
+                    val name = relativePath(item.name.trimEnd('/'))
+                    check(foldedPaths.add(name.lowercase(java.util.Locale.ROOT)) && foldedPaths.size <= 90_004) { "归档路径重复或过多" }
+                    if (item.isDirectory) {
+                        check(name == "payload" || name.startsWith("payload/")) { "归档目录无效" }
+                        continue
+                    }
+                    check(paths.add(name) && paths.size <= 10_003) { "归档包含重复路径或文件数量超限" }
+                    check(name in setOf("manifest.json", "files.json", "signature.json") || name.startsWith("payload/")) { "归档包含未知文件" }
+                    val target = File(stage, name)
+                    target.parentFile?.mkdirs()
+                    zip.getInputStream(item).use { input ->
+                        target.outputStream().use { output ->
+                            var length = 0L
+                            while (true) {
+                                checkpoint()
+                                val count = input.read(buffer)
+                                if (count == -1) break
+                                length += count
+                                bytes += count
+                                check(length <= (if (name.startsWith("payload/")) maxFile else 1024L * 1024) && bytes <= maxPackage) { "角色包大小超限" }
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                }
+            }
+            return finalizePreview(stage, paths, expectedType, checkpoint, validImage)
+        } catch (error: Exception) {
+            stage.deleteRecursively()
+            throw error
+        }
+    }
+
     fun preview(source: InputStream, expectedType: String? = null, checkpoint: () -> Unit = {}, validImage: (File) -> Boolean): PackagePreview {
         val stage = File(root, ".preview-${UUID.randomUUID()}").apply { check(mkdir()) }
         try {
@@ -238,6 +284,21 @@ internal class CharacterPackages(private val root: File, private val publisherSo
                     }
                 }
             }
+            return finalizePreview(stage, paths, expectedType, checkpoint, validImage)
+        } catch (error: Exception) {
+            stage.deleteRecursively()
+            throw error
+        }
+    }
+
+    private fun finalizePreview(
+        stage: File,
+        paths: Set<String>,
+        expectedType: String?,
+        checkpoint: () -> Unit,
+        validImage: (File) -> Boolean,
+    ): PackagePreview {
+        try {
             val manifest = JSONObject(strictMetadata(File(stage, "manifest.json").readBytes()))
             val type = manifest.getString("packageType")
             check(type in setOf("character", "collection") && manifest.get("packageFormatVersion") == 4 && (expectedType == null || type == expectedType) &&
@@ -313,13 +374,15 @@ internal class CharacterPackages(private val root: File, private val publisherSo
         }
     }
 
-    fun install(preview: PackagePreview, approval: String? = null): CharacterEntry = synchronized(installLock) {
+    fun install(preview: PackagePreview, approval: String? = null, trustedSync: Boolean = false): CharacterEntry = synchronized(installLock) {
         val stage = preview.stage
         check(stage.parentFile == root && stage.name.startsWith(".preview-"))
         val store = publishers()
         val trust = store.inspect(stage, preview.trust.key)
-        check(trust == preview.trust && trust.status != SignatureStatus.MissingKey) { "签名状态已变化，请重新预览" }
-        check(trust.status == SignatureStatus.Verified || approval == preview.token) { "请再次确认信任和安装风险" }
+        if (!trustedSync) {
+            check(trust == preview.trust && trust.status != SignatureStatus.MissingKey) { "签名状态已变化，请重新预览" }
+            check(trust.status == SignatureStatus.Verified || approval == preview.token) { "请再次确认信任和安装风险" }
+        }
         val incoming = descriptor(stage)
         val index = File(stage, "files.json").readBytes()
         check((File(stage, "manifest.json").readBytes() + index).sha256() == preview.entry.key) { "预览内容已变化" }
@@ -337,7 +400,7 @@ internal class CharacterPackages(private val root: File, private val publisherSo
             check(existing.optString("publisherId") == incoming.getString("publisherId")) { "已安装包的发布者不同" }
             if (existing.optString("version") != incoming.getString("version")) continue
             check(folder.name == preview.entry.key) { "同版本已安装且内容有差异，请核对资源版本" }
-            if (trust.status == SignatureStatus.Signed) store.trust(checkNotNull(trust.key))
+            if (!trustedSync && trust.status == SignatureStatus.Signed) store.trust(checkNotNull(trust.key))
             pendingFile(preview.entry.key).delete()
             discard(preview)
             return@synchronized preview.entry
@@ -349,7 +412,7 @@ internal class CharacterPackages(private val root: File, private val publisherSo
         val target = File(root, preview.entry.key)
         check(preview.stage.renameTo(target)) { "角色包安装失败" }
         try {
-            if (trust.status == SignatureStatus.Signed) store.trust(checkNotNull(trust.key))
+            if (!trustedSync && trust.status == SignatureStatus.Signed) store.trust(checkNotNull(trust.key))
         } catch (failure: Exception) {
             check(target.renameTo(stage)) { "信任记录写入失败，请检查资源库" }
             throw failure
@@ -357,6 +420,27 @@ internal class CharacterPackages(private val root: File, private val publisherSo
         pendingFile(preview.entry.key).delete()
         removalMarker(incoming.getString("packageType"), incoming.getString("packageId"), incoming.getString("version")).delete()
         preview.entry
+    }
+
+    fun installStagedObjects(stage: File, expectedType: String, expectedContentHash: String): CharacterEntry {
+        // The protocol uses framed v4 metadata. finalizePreview retains the local directory key.
+        check(packageContentHash(stage) == expectedContentHash) { "资源包清单摘要不匹配" }
+        val previewDir = File(root, ".preview-${UUID.randomUUID()}")
+        try {
+            if (!stage.renameTo(previewDir)) {
+                check(stage.copyRecursively(previewDir)) { "资源包暂存失败" }
+                stage.deleteRecursively()
+            }
+            val paths = previewDir.walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(previewDir).invariantSeparatorsPath }.toSet()
+            val preview = finalizePreview(previewDir, paths, expectedType, {}) { image ->
+                val bounds = imageBounds(image)
+                bounds.outWidth > 0 && bounds.outHeight > 0
+            }
+            return install(preview, trustedSync = true)
+        } finally {
+            previewDir.deleteRecursively()
+        }
     }
 
     private fun removalMarker(type: String, id: String, version: String): File {

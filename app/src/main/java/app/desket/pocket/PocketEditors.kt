@@ -540,8 +540,8 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
             if (rows.isEmpty()) {
                 EmptyStateCard(
                     icon = PocketIcons.Memory,
-                    title = "暂无匹配的长期记忆",
-                    detail = "点击右下角记录重要偏好或事实，聊天时伙伴会自动召回",
+                    title = "暂无长期记忆",
+                    detail = "记录重要偏好或事实，聊天时伙伴会自动召回",
                 )
             } else {
                 for (row in rows) {
@@ -758,8 +758,8 @@ internal fun EventsPage(model: PocketViewModel, pocket: PocketState) {
             if (events.isEmpty()) {
                 EmptyStateCard(
                     icon = PocketIcons.Event,
-                    title = "暂无重要事件",
-                    detail = "记录生日、纪念日或重要日程，伙伴会按北京时间提醒你",
+                    title = "暂无重要日程",
+                    detail = "记录生日、纪念日或约定时间，伙伴会按北京时间提醒你",
                 )
             } else {
                 for (event in events) {
@@ -999,8 +999,8 @@ internal fun WorldbookPage(model: PocketViewModel, pocket: PocketState) {
             if (entries.isEmpty()) {
                 EmptyStateCard(
                     icon = PocketIcons.Worldbook,
-                    title = "还没有背景资料词条",
-                    detail = "添加背景设定、人物约定或关键词触发的知识词条，丰富对话上下文",
+                    title = "暂无背景资料",
+                    detail = "添加背景设定、人物约定或关键词触发的设定，丰富对话上下文",
                 )
             } else {
                 for (entry in entries) {
@@ -1224,7 +1224,7 @@ internal fun ArchivePage(model: PocketViewModel, pocket: PocketState, onPreferen
                 SearchField(query, { query = it }, "搜索随包文档", limit = 120)
                 val filtered = model.archiveDocuments.filter { it.title.contains(query, true) || it.relative.contains(query, true) }
                 if (filtered.isEmpty()) {
-                    Text("没有匹配的文档", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("没有匹配的随包资料", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (document in filtered) {

@@ -467,7 +467,7 @@ internal fun ChatDrawer(
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            text = if (standalone) "发句话即可开始对话，点 + 可补充当前行动" else "拖动上沿调整高度，点 + 添加实际行动",
+                                            text = if (standalone) "发句话即可开始对话，点 + 可添加附加动作" else "拖动抽屉上沿调整高度，点 + 可添加附加动作",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

@@ -28,6 +28,8 @@ import kotlin.coroutines.EmptyCoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal class PeerRevokedException(message: String) : IllegalStateException(message)
+
 internal class PocketPeer private constructor(
     val endpoints: List<String>,
     val fingerprint: String,
@@ -62,7 +64,9 @@ internal class PocketPeer private constructor(
 
     fun at(endpoint: String, route: TailnetRoute?) = PocketPeer(listOf(endpoint), fingerprint, bearer, loopback, shortCode, route, membership = membership)
     fun inGroup(group: PocketGroup) = apply { membership = group }
-    private fun checkMembership() { check(membership?.removed(fingerprint) != true) { "设备已移出组" } }
+    private fun checkMembership() {
+        if (membership?.removed(fingerprint) == true) throw PeerRevokedException("设备已移出组")
+    }
     fun credentials() = "$fingerprint.$bearer"
 
     private fun matches(certificate: X509Certificate): Boolean = MessageDigest.isEqual(pin,
@@ -98,14 +102,15 @@ internal class PocketPeer private constructor(
         var lastError: IOException? = null
         for (target in ordered) {
             val invitation = at(target, route)
-            try {
-                val response = invitation.request(if (shortCode) "pin" else "pair", payload, fastConnect = ordered.size > 1)
-                group?.receive(response.optJSONObject("mesh"), fingerprint, joining = true)
-                val remote = response.optJSONArray("addresses")?.strings().orEmpty()
-                return PocketPeer(listOf(target), fingerprint, response.getString("token"), loopback, tailnet = route, advertised = remote)
+            val response = try {
+                invitation.request(if (shortCode) "pin" else "pair", payload, fastConnect = ordered.size > 1)
             } catch (io: IOException) {
                 lastError = io
+                continue
             }
+            group?.receive(response.optJSONObject("mesh"), fingerprint, joining = true)
+            val remote = response.optJSONArray("addresses")?.strings().orEmpty()
+            return PocketPeer(listOf(target), fingerprint, response.getString("token"), loopback, tailnet = route, advertised = remote)
         }
         throw lastError ?: IOException("同步地址暂时不可达")
     }
@@ -284,9 +289,20 @@ internal class PocketPeer private constructor(
             }
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            val probeTimeout = if (network == SyncNetwork.TAILSCALE) 4000 else 2000
-            connection.connectTimeout = if (route == "hello" || fastConnect) probeTimeout else 5000
-            connection.readTimeout = when (route) { "resources" -> 120000; "changes" -> 105000; "hello" -> probeTimeout; else -> 8000 }
+            val probeTimeout = if (network == SyncNetwork.TAILSCALE) 4000 else 2500
+            connection.connectTimeout = when {
+                route == "leave" -> 1500
+                route == "pair" -> if (network == SyncNetwork.TAILSCALE) 5000 else 4000
+                route == "hello" || fastConnect -> probeTimeout
+                else -> 5000
+            }
+            connection.readTimeout = when (route) {
+                "resources" -> 120000
+                "changes" -> 105000
+                "leave" -> 1500
+                "hello" -> probeTimeout
+                else -> 8000
+            }
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(bytes.size)
@@ -295,11 +311,10 @@ internal class PocketPeer private constructor(
             onOpen?.invoke(connection)
             connection.outputStream.use { it.write(bytes) }
             val code = connection.responseCode
-            if (code == 403) error("邀请已失效或设备已移出组，请核对同步状态")
-            check(code == 200 || code == 400) { "电脑端返回 HTTP $code" }
+            check(code == 200 || code == 400 || code == 403) { "对方设备返回 HTTP $code" }
             val input = if (code == 200) connection.inputStream else connection.errorStream
             val output = ByteArrayOutputStream()
-            checkNotNull(input).use { stream ->
+            input?.use { stream ->
                 val buffer = ByteArray(8192)
                 while (true) {
                     val read = stream.read(buffer)
@@ -308,8 +323,20 @@ internal class PocketPeer private constructor(
                     output.write(buffer, 0, read)
                 }
             }
-            val result = JSONObject(output.toString("UTF-8"))
-            check(code == 200 && !result.has("error")) { result.optString("error", "同步失败").take(180) }
+            val result = runCatching { JSONObject(output.toString("UTF-8")) }.getOrDefault(JSONObject())
+            if (code == 403) {
+                val msg = result.optString("error").take(180)
+                val isRevoked = route !in setOf("pair", "pin") && (result.optBoolean("revoked") || msg.contains("移出") || msg.contains("授权") || msg.isEmpty())
+                if (isRevoked) throw PeerRevokedException(msg.ifEmpty { "对方设备已移出配对，请重新扫码" })
+                error(msg.ifEmpty { "邀请已失效，请重新展码" })
+            }
+            if (code != 200 || result.has("error")) {
+                val msg = result.optString("error", "同步失败").take(180)
+                if (result.optBoolean("revoked") || (route !in setOf("pair", "pin") && msg.contains("移出"))) {
+                    throw PeerRevokedException(msg)
+                }
+                error(msg)
+            }
             return result
         } finally {
             connection.disconnect()
@@ -456,6 +483,97 @@ internal class PocketPeer private constructor(
         }
     }
 
+    /** Downloads a single content-addressed blob directly into target while computing SHA-256 in-flight. */
+    fun downloadObject(
+        packageHash: String,
+        sha256: String,
+        expectedBytes: Long,
+        target: File,
+        onCheckActive: () -> Unit = {},
+    ) {
+        val connection = openPeerConnection("resources/object?hash=$packageHash&sha=$sha256")
+        val tmp = File(target.parentFile, "${target.name}.${java.util.UUID.randomUUID()}.tmp")
+        try {
+            connection.connectTimeout = if (network == SyncNetwork.TAILSCALE) 10_000 else 6_000
+            connection.readTimeout = 60_000
+            connection.requestMethod = "GET"
+            val code = connection.responseCode
+            if (code != 200) {
+                val detail = runCatching {
+                    val body = (connection.errorStream ?: connection.inputStream)?.bufferedReader()?.use { it.readText() }
+                    body?.takeIf { it.isNotBlank() }?.let { JSONObject(it).optString("error").takeIf { msg -> msg.isNotBlank() } }
+                }.getOrNull()
+                error(if (detail != null) "对象下载失败 HTTP $code：$detail" else "对象下载失败 HTTP $code")
+            }
+            val md = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            tmp.parentFile?.mkdirs()
+            connection.inputStream.use { input ->
+                FileOutputStream(tmp).buffered(256 * 1024).use { output ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        onCheckActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        check(total <= expectedBytes) { "对象大小超出声明" }
+                        md.update(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+            check(total == expectedBytes && actualSha == sha256) { "对象校验失败" }
+            if (target.exists()) target.delete()
+            check(tmp.renameTo(target)) { "对象保存失败" }
+        } catch (err: Exception) {
+            tmp.delete()
+            throw err
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Uploads a single content-addressed blob directly without zip compression. */
+    fun uploadObject(
+        transferId: String,
+        sha256: String,
+        source: File,
+        expectedBytes: Long,
+        onCheckActive: () -> Unit = {},
+    ) {
+        val connection = openPeerConnection("resources/object?id=$transferId&sha=$sha256")
+        try {
+            connection.connectTimeout = if (network == SyncNetwork.TAILSCALE) 10_000 else 6_000
+            connection.readTimeout = 60_000
+            connection.requestMethod = "PUT"
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(expectedBytes)
+            connection.setRequestProperty("Content-Type", "application/octet-stream")
+            FileInputStream(source).use { input ->
+                connection.outputStream.use { output ->
+                    val buffer = ByteArray(256 * 1024)
+                    var sent = 0L
+                    while (sent < expectedBytes) {
+                        onCheckActive()
+                        val want = minOf(buffer.size.toLong(), expectedBytes - sent).toInt()
+                        val count = input.read(buffer, 0, want)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        sent += count
+                    }
+                    output.flush()
+                }
+            }
+            val code = connection.responseCode
+            val stream = if (code == 200) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            check(code == 200) { "对象上传失败 HTTP $code ${text.take(120)}" }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     companion object {
         private const val maxBytes = 2 * 1024 * 1024
 
@@ -497,6 +615,7 @@ internal class PeerStore(private val context: Context, private val member: Strin
     private val ids get() = directory.getStringSet("devices", emptySet()).orEmpty().toSet()
     private val settings get() = records(selection)
     fun contains(fingerprint: String): Boolean {
+        if (group.removed(fingerprint)) return false
         if (fingerprint in ids) return true
         val legacy = records("legacy").getString("peer", null) ?: return false
         return "legacy" in ids && secret.decrypt(legacy).substringBefore('.') == fingerprint
@@ -573,5 +692,34 @@ internal class PeerStore(private val context: Context, private val member: Strin
         val remaining = ids - selection
         select(remaining.sorted().firstOrNull().orEmpty(), remaining)
         check(old.edit().clear().commit()) { "配对信息清除失败" }
+    }
+
+    fun forgetMember(fingerprintOrId: String): String {
+        if (fingerprintOrId.isEmpty()) return ""
+        val matched = mutableSetOf<String>()
+        var resolvedFp = if (fingerprintOrId != "legacy") fingerprintOrId else ""
+        for (id in ids) {
+            if (id == fingerprintOrId) {
+                matched.add(id)
+                if (id == "legacy") {
+                    val raw = records("legacy").getString("peer", null)
+                    if (raw != null) resolvedFp = runCatching { secret.decrypt(raw).substringBefore('.') }.getOrDefault("")
+                }
+            } else if (id == "legacy") {
+                val raw = records("legacy").getString("peer", null)
+                val fp = raw?.let { runCatching { secret.decrypt(it).substringBefore('.') }.getOrNull() }
+                if (fp == fingerprintOrId) {
+                    matched.add(id)
+                    resolvedFp = fp
+                }
+            }
+        }
+        val remaining = (ids - matched).filterNot(group::removed).toSet()
+        val nextSelection = if (selection in remaining) selection else remaining.sorted().firstOrNull().orEmpty()
+        select(nextSelection, remaining)
+        for (id in matched) {
+            records(id).edit().clear().commit()
+        }
+        return resolvedFp
     }
 }

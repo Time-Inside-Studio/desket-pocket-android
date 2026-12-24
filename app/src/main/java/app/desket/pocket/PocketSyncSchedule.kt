@@ -19,13 +19,13 @@ internal fun syncDelay(method: String): Long? = when (method) {
     else -> null
 }
 
+// Back off rapidly to 5 minutes once a peer fails 3+ times (treated as offline/unreachable).
 internal fun retryDelay(failures: Int): Long = when (failures) {
     1 -> 1_000L
     2 -> 3_000L
-    3 -> 8_000L
-    4 -> 15_000L
-    5 -> 30_000L
-    else -> 60_000L
+    3 -> 10_000L
+    4 -> 60_000L
+    else -> 300_000L
 }
 
 internal data class MemberCheck(val checkedAt: Long, val failures: Int) {
@@ -56,6 +56,7 @@ internal class PocketSyncSchedule(
     private val sync: PocketSync,
     private val running: () -> Job?,
     private val networkChanged: () -> Unit,
+    private val onRemoteRemoved: (pin: String) -> Unit = {},
     private val start: (Boolean, Int) -> Unit,
 ) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -165,6 +166,7 @@ internal class PocketSyncSchedule(
                 scope = scope,
                 onRemoteChange = { schedule(50L) },
                 onDisconnect = { if (!urgent && quietMinutes == 0) periodic() },
+                onRemoteRemoved = onRemoteRemoved,
             )
         } else {
             sync.stopWatching()

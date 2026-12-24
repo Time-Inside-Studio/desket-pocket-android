@@ -3,6 +3,7 @@ package app.desket.pocket
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.math.BigInteger
@@ -52,11 +53,23 @@ internal class PocketGroup(private val context: Context) {
         set(value) { state.edit().putString("endpoints", value.take(4).joinToString(",")).apply() }
     private val peers get() = JSONObject(state.getString("peers", "{}")!!)
     private val blocked get() = state.getStringSet("removed", emptySet()).orEmpty().toSet()
+    private val epochs: MutableMap<String, Int>
+        get() {
+            val raw = runCatching { JSONObject(state.getString("epochs", "{}") ?: "{}") }.getOrDefault(JSONObject())
+            val out = mutableMapOf<String, Int>()
+            for (k in raw.keys()) {
+                if (!k.matches(format)) continue
+                val v = raw.optInt(k, -1)
+                if (v in 0..1_000_000) out[k] = v
+            }
+            return out
+        }
     fun nearby(member: String): List<String> = if (removed(member)) emptyList() else listOfNotNull(state.getString("near.$member", null))
     fun routes(member: String): List<String> = if (removed(member) || !peers.has(member)) emptyList() else peers.getJSONArray(member).strings()
     fun removed(member: String) = member in blocked
     fun link(owner: String) = state.getString("owner.$owner", "").orEmpty()
     fun link(owner: String, member: String) { state.edit().putString("owner.$owner", member).apply() }
+    fun unlink(owner: String) { state.edit().remove("owner.$owner").remove("platform.$owner").apply() }
     fun platform(owner: String) = state.getString("platform.$owner", "").orEmpty()
     fun rememberPlatform(owner: String, value: String) {
         if (value in setOf("iOS", "Android", "PC")) state.edit().putString("platform.$owner", value).apply()
@@ -67,15 +80,38 @@ internal class PocketGroup(private val context: Context) {
         if (address !in nearby(member)) state.edit().putString("near.$member", address).apply()
     }
     fun resetIfEmpty() {
-        if (peers.length() != 0 || context.getSharedPreferences("pocket-listener", Context.MODE_PRIVATE).all.isNotEmpty() ||
-            context.getSharedPreferences("pocket-devices", Context.MODE_PRIVATE).getStringSet("devices", emptySet()).orEmpty().isNotEmpty()) return
-        state.edit().remove("id").remove("removed").apply()
+        val listenerEmpty = context.getSharedPreferences("pocket-listener", Context.MODE_PRIVATE).all.isEmpty()
+        val devicePrefs = context.getSharedPreferences("pocket-devices", Context.MODE_PRIVATE)
+        val outboundList = devicePrefs.getStringSet("devices", emptySet()).orEmpty()
+        val activeOutbound = outboundList.filterNot(::removed)
+        if (!listenerEmpty || activeOutbound.isNotEmpty()) return
+        if (outboundList.isNotEmpty()) devicePrefs.edit().remove("devices").remove("selection").apply()
+        state.edit().remove("id").remove("peers").remove("removed").remove("epochs").apply()
+    }
+    fun removeLocally(member: String) {
+        if (member.isEmpty()) return
+        val rows = peers
+        rows.remove(member)
+        state.edit().putString("peers", rows.toString()).remove("near.$member").apply()
     }
     fun forget(member: String) {
         if (member.isEmpty()) return
         val rows = peers
         rows.remove(member)
-        state.edit().putStringSet("removed", blocked + member).putString("peers", rows.toString()).apply()
+        val nextEpochs = epochs
+        for (item in blocked) if (item.matches(format) && item !in nextEpochs) nextEpochs[item] = 1
+        if (member.matches(format)) {
+            val prev = nextEpochs[member] ?: 0
+            nextEpochs[member] = if (prev % 2 == 1) prev else prev + 1
+        }
+        val nextRemoved = nextEpochs.filterValues { it % 2 == 1 }.keys + if (member.matches(format)) setOf(member) else emptySet()
+        val epochJson = JSONObject().apply { nextEpochs.forEach { (k, v) -> put(k, v) } }
+        state.edit()
+            .putStringSet("removed", nextRemoved)
+            .putString("epochs", epochJson.toString())
+            .putString("peers", rows.toString())
+            .remove("near.$member")
+            .apply()
     }
     fun keys(): KeyStore = synchronized(PocketGroup::class.java) {
         val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -102,19 +138,59 @@ internal class PocketGroup(private val context: Context) {
     fun packet(): JSONObject? {
         if (pin.isEmpty()) return null
         val rows = peers
-        return json("id" to id, "self" to pin, "endpoints" to JSONArray(endpoints), "removed" to JSONArray(blocked.toList()),
-            "peers" to JSONArray(rows.keys().asSequence().map { json("pin" to it, "endpoints" to JSONArray(rows.getJSONArray(it).strings().take(4))) }.toList()))
+        val activeKeys = rows.keys().asSequence().filterNot(::removed).toList()
+        if (activeKeys.isEmpty()) {
+            return json("id" to "", "self" to pin, "endpoints" to JSONArray(endpoints), "removed" to JSONArray(), "peers" to JSONArray())
+        }
+        val currentEpochs = epochs
+        val out = json("id" to id, "self" to pin, "endpoints" to JSONArray(endpoints), "removed" to JSONArray(blocked.toList()),
+            "peers" to JSONArray(activeKeys.map { json("pin" to it, "endpoints" to JSONArray(rows.getJSONArray(it).strings().take(4))) }))
+        if (currentEpochs.isNotEmpty()) {
+            out.put("epochs", JSONObject().apply { currentEpochs.forEach { (k, v) -> put(k, v) } })
+        }
+        return out
     }
     fun receive(data: JSONObject?, expected: String = "", owner: String = "", joining: Boolean = false, established: Boolean = false): Boolean {
         if (data == null || pin.isEmpty()) return false
         val source = data.getString("self")
         val group = data.optString("id")
         val known = expected.ifEmpty { link(owner) }
-        require(source.matches(format) && source != pin && (known.isEmpty() || source == known))
-        require(group.isEmpty() || group.matches(format) && (established || id.isEmpty() || group == id)) { "设备已在其他设备组中" }
-        val removed = blocked + (if (joining) emptyList() else data.optJSONArray("removed")?.strings().orEmpty().filter { it.matches(format) }.take(128))
-        require(source !in removed && pin !in removed && removed.size <= 128) { "设备已移出组" }
         val rows = peers
+        val otherPeers = rows.keys().asSequence().any { it != source }
+        val canAdoptGroup = joining && !otherPeers && group.matches(format)
+        require(source.matches(format) && source != pin && (known.isEmpty() || source == known))
+        require(group.isEmpty() || group.matches(format) && (established || id.isEmpty() || group == id || canAdoptGroup)) { "设备已在其他设备组中" }
+        val oldEpochs = epochs
+        val nextEpochs = oldEpochs.toMutableMap()
+        for (item in blocked) if (item.matches(format) && item !in nextEpochs) nextEpochs[item] = 1
+        val inputEpochs = mutableMapOf<String, Int>()
+        data.optJSONObject("epochs")?.let { raw ->
+            for (k in raw.keys()) {
+                if (inputEpochs.size >= 128) break
+                if (!k.matches(format)) continue
+                val v = raw.optInt(k, -1)
+                if (v in 0..1_000_000) inputEpochs[k] = v
+            }
+        }
+        if (joining) {
+            // Explicit QR pairing pardons a previously removed peer by advancing its epoch to an even number.
+            val sourceVer = maxOf(nextEpochs[source] ?: 0, inputEpochs[source] ?: 0)
+            if (sourceVer > 0) nextEpochs[source] = if (sourceVer % 2 == 1) sourceVer + 1 else sourceVer
+            val selfVer = maxOf(nextEpochs[pin] ?: 0, inputEpochs[pin] ?: 0)
+            if (selfVer > 0) nextEpochs[pin] = if (selfVer % 2 == 1) selfVer + 1 else selfVer
+        } else {
+            for ((k, v) in inputEpochs) {
+                if ((nextEpochs[k] ?: 0) < v && (nextEpochs.size < 128 || k in nextEpochs)) nextEpochs[k] = v
+            }
+            for (item in data.optJSONArray("removed")?.strings().orEmpty().filter { it.matches(format) }.take(128)) {
+                if (item !in nextEpochs && nextEpochs.size < 128) nextEpochs[item] = 1
+            }
+        }
+        val removed = nextEpochs.filterValues { it % 2 == 1 }.keys.toSet()
+        require(removed.size <= 128) { "组内移除记录过多" }
+        if (!joining && (source in removed || pin in removed)) {
+            throw PeerRevokedException("设备已移出组")
+        }
         val old = rows.toString()
         removed.forEach { rows.remove(it) }
         fun add(key: String, routes: JSONArray?) {
@@ -137,9 +213,12 @@ internal class PocketGroup(private val context: Context) {
         add(source, data.optJSONArray("endpoints"))
         if (!joining) data.rows("peers").take(32).forEach { add(it.optString("pin"), it.optJSONArray("endpoints")) }
         if (owner.isNotEmpty()) link(owner, source)
-        val groupId = listOf(id, group).filter { it.isNotBlank() }.minOrNull() ?: pin
-        if (old == rows.toString() && blocked == removed && id == groupId) return false
-        state.edit().putString("id", groupId).putString("peers", rows.toString()).putStringSet("removed", removed).apply()
+        val groupId = if (canAdoptGroup) group else (listOf(id, group).filter { it.isNotBlank() }.minOrNull() ?: pin)
+        if (old == rows.toString() && blocked == removed && oldEpochs == nextEpochs && id == groupId) return false
+        val editor = state.edit().putString("id", groupId).putString("peers", rows.toString()).putStringSet("removed", removed)
+        if (nextEpochs.isEmpty()) editor.remove("epochs")
+        else editor.putString("epochs", JSONObject().apply { nextEpochs.forEach { (k, v) -> put(k, v) } }.toString())
+        editor.apply()
         return true
     }
     private val challenges = mutableMapOf<String, Pair<String, Long>>()
@@ -236,9 +315,17 @@ internal class PocketGroup(private val context: Context) {
     }
     private var registration: NsdManager.RegistrationListener? = null
     private var browser: NsdManager.DiscoveryListener? = null
+    private var advertiseLock: WifiManager.MulticastLock? = null
+    private fun acquireMulticastLock(tag: String): WifiManager.MulticastLock? = runCatching {
+        context.applicationContext.getSystemService(WifiManager::class.java)
+            ?.createMulticastLock(tag)
+            ?.apply { setReferenceCounted(false); acquire() }
+    }.getOrNull()
     @Suppress("DEPRECATION")
     fun advertise(boundPort: Int = servicePort, onFound: (String) -> Unit) {
         val manager = context.getSystemService(NsdManager::class.java) ?: return
+        advertiseLock?.let { if (it.isHeld) runCatching { it.release() } }
+        advertiseLock = acquireMulticastLock("desket-mdns-group")
         val salt = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
         val info = NsdServiceInfo().apply {
             serviceName = "dk-" + salt + "-" + (salt + pin).toByteArray().sha256().take(16)
@@ -309,6 +396,7 @@ internal class PocketGroup(private val context: Context) {
                 }
             }
         }
+        val multicastLock = acquireMulticastLock("desket-mdns-pair")
         return try {
             manager.discoverServices("_desket-sync._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
             latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -317,6 +405,7 @@ internal class PocketGroup(private val context: Context) {
             found.toList()
         } finally {
             runCatching { manager.stopServiceDiscovery(listener) }
+            runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
         }
     }
     fun stop() {
@@ -325,5 +414,7 @@ internal class PocketGroup(private val context: Context) {
         registration = null
         browser?.let { runCatching { context.getSystemService(NsdManager::class.java)?.stopServiceDiscovery(it) } }
         browser = null
+        advertiseLock?.let { if (it.isHeld) runCatching { it.release() } }
+        advertiseLock = null
     }
 }

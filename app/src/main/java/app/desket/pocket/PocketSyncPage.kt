@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,8 +142,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                     DeviceMemberRow(
                         title = title,
                         subtitle = if (peer.id == model.exchangingPeer) "正在同步…"
-                        else if (realtime) "实时在线"
-                        else if (online) "在线"
+                        else if (realtime || online) "已连接"
                         else model.memberDetail(peer.id).ifEmpty { "等待上线" },
                         online = online,
                         enabled = canEditSettings,
@@ -150,7 +154,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                     val title = deviceTitle(id, receiver.platform(id))
                     DeviceMemberRow(
                         title = title,
-                        subtitle = if (realtime) "实时在线" else "等待连接",
+                        subtitle = if (realtime) "已连接" else "等待连接",
                         online = realtime,
                         enabled = canEditSettings,
                         onRemove = { removeTarget = "in:$id" to title },
@@ -267,10 +271,9 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 TextButton(
                     onClick = {
                         if (key.startsWith("in:")) {
-                            receiver.forget(key.removePrefix("in:"))
-                            if (!review) receiver.start(scopes)
+                            model.forgetDevice(incomingId = key.removePrefix("in:"))
                         } else {
-                            model.command("sync.forget", json("id" to key.removePrefix("out:")))
+                            model.forgetDevice(outboundId = key.removePrefix("out:"))
                         }
                         removeTarget = null
                     },
@@ -324,6 +327,15 @@ private fun BoundCodeDisplay(invite: String) {
     val marks = remember(invite) { DesketBoundCode.encodeMarks(invite) }
     var compatQr by remember(invite) { mutableStateOf(marks == null) }
     val showQr = compatQr || marks == null
+    var qrBitmap by remember(invite) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(invite) {
+        qrBitmap = withContext(Dispatchers.Default) {
+            val size = 256
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(invite, com.google.zxing.BarcodeFormat.QR_CODE, size, size)
+            val pixels = IntArray(size * size) { if (matrix[it % size, it / size]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+            android.graphics.Bitmap.createBitmap(pixels, size, size, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+    }
     val transition = rememberInfiniteTransition(label = "bound-code-spin")
     val angle by transition.animateFloat(
         initialValue = 0f,
@@ -334,13 +346,20 @@ private fun BoundCodeDisplay(invite: String) {
 
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showQr) {
-            val code = remember(invite) {
-                val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(invite, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512)
-                val pixels = IntArray(512 * 512) { if (matrix[it % 512, it / 512]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
-                android.graphics.Bitmap.createBitmap(pixels, 512, 512, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
-            }
             Surface(shape = RoundedCornerShape(20.dp), color = Color.White) {
-                Image(code, "兼容二维码", Modifier.size(236.dp).padding(12.dp))
+                val code = qrBitmap
+                if (code != null) {
+                    Image(
+                        bitmap = code,
+                        contentDescription = "通用二维码",
+                        modifier = Modifier.size(236.dp).padding(12.dp),
+                        filterQuality = FilterQuality.None,
+                    )
+                } else {
+                    Box(Modifier.size(236.dp), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp))
+                    }
+                }
             }
         } else {
             Box(
@@ -429,13 +448,13 @@ private fun BoundCodeDisplay(invite: String) {
             }
         }
         Text(
-            text = if (showQr) "兼容二维码 — 请用另一台手机扫码" else "Desket Bound Code — 请用另一台手机扫码",
+            text = if (showQr) "通用二维码，请用另一台设备扫码" else "圆环配对码，请用另一台设备扫码",
             style = MaterialTheme.typography.labelLarge,
             textAlign = TextAlign.Center,
         )
         if (marks != null) {
             TextButton(onClick = { compatQr = !compatQr }) {
-                Text(if (compatQr) "切换回 Desket Bound Code" else "切换为普通二维码")
+                Text(if (compatQr) "切换为圆环配对码" else "切换为通用二维码")
             }
         }
     }

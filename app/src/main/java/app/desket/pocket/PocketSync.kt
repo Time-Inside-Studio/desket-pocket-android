@@ -290,7 +290,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
     fun detail(id: String): String {
         val member = if (id == selected) this else members[id] ?: return ""
         return when {
-            member.wsConnected -> "实时在线"
+            member.wsConnected -> "已连接"
             !member.supportsWs && member.monitor != null -> "已连接"
             member.store.failures > 0 && automatic -> "等待重试"
             member.last.isNotEmpty() -> "上次同步：" + member.last
@@ -341,6 +341,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         scope: kotlinx.coroutines.CoroutineScope,
         onRemoteChange: () -> Unit,
         onDisconnect: () -> Unit,
+        onRemoteRemoved: (pin: String) -> Unit = {},
     ) {
         for (member in listOf(this) + members.values) {
             val pair = member.monitor ?: continue
@@ -364,8 +365,12 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                                 }
                             },
                             onEvent = { event ->
-                                if (event.optString("type") == "change") {
-                                    scope.launch {
+                                when (event.optString("type")) {
+                                    "removed" -> scope.launch {
+                                        if (version != member.watchVersion) return@launch
+                                        onRemoteRemoved(peer.fingerprint)
+                                    }
+                                    "change" -> scope.launch {
                                         if (version != member.watchVersion) return@launch
                                         member.changeHint = event
                                         onRemoteChange()
@@ -408,6 +413,9 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (_: PeerRevokedException) {
+                        if (version != member.watchVersion) return@launch
+                        onRemoteRemoved(peer.fingerprint)
                     } catch (_: Exception) {
                         if (version != member.watchVersion) return@launch
                         member.monitor = null
@@ -432,6 +440,44 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         private set
     var selected by mutableStateOf(store.selection)
         private set
+    suspend fun notifyAndForgetMember(targetIdOrPin: String, notify: Boolean): String {
+        val targetId = targetIdOrPin.ifEmpty { selected }
+        val member = if (targetId == selected) this else members[targetId]
+        val memberStore = member?.store ?: PeerStore(context, targetId)
+        val socket = member?.liveSocket
+        val resolvedFp = withContext(Dispatchers.IO) {
+            val loaded = runCatching { memberStore.load() }.getOrNull()
+            if (notify) {
+                val pin = group.pin
+                if (socket != null) {
+                    runCatching { socket.sendJson(json("type" to "removed", "by" to pin)) }
+                }
+                if (loaded != null) {
+                    val tailnet = activeTailnet(context)
+                    runCatching { loaded.at(loaded.address, tailnet).request("leave", json("pin" to pin)) }
+                } else if (socket != null) {
+                    delay(60L)
+                }
+            }
+            val fp = loaded?.fingerprint ?: targetId
+            store.forgetMember(fp)
+        }
+        if (targetId == selected || (resolvedFp.isNotEmpty() && resolvedFp == selected)) {
+            stopMemberWatch()
+        }
+        members.remove(targetId)?.stopMemberWatch()
+        if (resolvedFp.isNotEmpty()) members.remove(resolvedFp)?.stopMemberWatch()
+        reloadDevice()
+        return resolvedFp
+    }
+
+    fun setMessageText(text: String) {
+        message = text
+    }
+
+    fun refreshAfterGroupChange() {
+        reloadDevice()
+    }
     private fun reloadDevice() {
         stopWatching()
         members.clear()
@@ -608,6 +654,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         periodic: Boolean = false, minutes: Int = 0,
         onFailure: (String, Exception) -> Unit = { _, _ -> },
         onConnected: () -> Unit = {},
+        onRemoteRemoved: (pin: String) -> Unit = {},
     ): Set<String> {
         if (needsReview || pending || preview != null || scopes.isEmpty() || !manual && !automatic) return emptySet()
         val failed = mutableSetOf<String>()
@@ -632,6 +679,10 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                 else member.store.checked(true)
             }
             catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: PeerRevokedException) {
+                member.stopMemberWatch()
+                onRemoteRemoved(device.id)
+            }
             catch (error: Exception) {
                 if (!connected && !member.wsConnected) member.monitor = null
                 member.store.checked(false)
@@ -776,7 +827,8 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             reportStep("检查资源包")
             attempt("资源包") {
                 try {
-                    val count = syncResources(context, peer, resources, store, manual) { detail, pct ->
+                    val supportsObjects = remote.optJSONArray("capabilities")?.strings()?.contains("objects") == true
+                    val count = syncResources(context, peer, resources, store, manual, supportsObjects) { detail, pct ->
                         onProgress("资源包同步", detail, pct, false)
                     }
                     if (count > 0) { refresh(); notes.add("已传输 $count 个资源包，请在资源包中查看安装状态") }
@@ -845,14 +897,17 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     check(!pending && preview == null)
                     val invite = if (params.has("pin")) PocketPeer.discovered(params.getString("address"), params.getString("fingerprint"), params.getString("pin"))
                         else PocketPeer.parse(params.getString("invite"))
-                    check(!store.contains(invite.fingerprint)) { "此设备已在设备组中" }
                     val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
                     val local = withContext(Dispatchers.IO) { localAddresses(tailnet) }
                     val paired = withContext(Dispatchers.IO) {
                         group.keys()
+                        group.resetIfEmpty()
+                        if (group.pin.isNotEmpty()) check(invite.fingerprint != group.pin) { "不能扫描本机自己的配对码" }
                         val direct = invite.endpoints.filterNot { it.startsWith("0.0.0.0:") }
                         val peer = if (direct.isNotEmpty()) {
-                            runCatching { invite.pair(tailnet, local, group) }.getOrElse { firstErr ->
+                            try {
+                                invite.pair(tailnet, local, group)
+                            } catch (firstErr: java.io.IOException) {
                                 val discovered = group.discoverPin(invite.fingerprint)
                                 if (discovered.isNotEmpty()) invite.pair(tailnet, local, group, discovered)
                                 else throw firstErr

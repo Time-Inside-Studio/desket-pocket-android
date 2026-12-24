@@ -70,7 +70,7 @@ class PocketSyncTest {
             assertEquals(150L, syncDelay(method))
         }
         for (method in listOf("role.touch", "session.select", "book.entry", "sync.apply", "role.refresh")) assertEquals(null, syncDelay(method))
-        assertEquals(listOf(1L, 3L, 8L, 15L, 30L, 60L), (1..6).map { retryDelay(it) / 1000 })
+        assertEquals(listOf(1L, 3L, 10L, 60L, 300L, 300L), (1..6).map { retryDelay(it) / 1000 })
     }
 
     @Test fun alarmsKeepTheEarliestDeadlineAndPendingMutation() {
@@ -307,6 +307,25 @@ class PocketSyncTest {
             assertEquals(dlSize, peer.downloadFile(dl.getString("id"), fullFile, 0L, dlSha, dlSize))
             val fullBytes = fullFile.readBytes()
             assertEquals(dlSha, fullBytes.sha256())
+
+            // The desktop advertises the framed v4 hash. Both transfers must produce the same local key.
+            val hash = resItem.getString("hash")
+            val plan = peer.request("resources", json("categories" to cats, "op" to "plan", "hash" to hash))
+            val stage = folder.newFolder("objects")
+            for ((key, file) in listOf("manifest" to "manifest.json", "files" to "files.json")) {
+                stage.resolve(file).writeBytes(java.util.Base64.getDecoder().decode(plan.getString(key)))
+            }
+            assertEquals(hash, packageContentHash(stage))
+            for (row in plan.rows("items")) {
+                val dest = stage.resolve(row.getString("path"))
+                peer.downloadObject(hash, row.getString("sha256"), row.getLong("bytes"), dest)
+                assertEquals(row.getString("sha256"), dest.readBytes().sha256())
+            }
+            val packages = CharacterPackages(folder.newFolder())
+            val preview = packages.previewFile(fullFile) { it.length() > 0 }
+            assertEquals(hash, packageContentHash(preview.stage))
+            assertEquals(preview.entry.key, (stage.resolve("manifest.json").readBytes() + stage.resolve("files.json").readBytes()).sha256())
+            packages.discard(preview)
 
             // Simulate half-downloaded .part file and resume via HTTP Range 206
             val split = (dlSize / 2L).toInt()

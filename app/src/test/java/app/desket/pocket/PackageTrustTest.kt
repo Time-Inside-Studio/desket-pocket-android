@@ -62,6 +62,29 @@ class PackageTrustTest {
         return bytes.toByteArray().inputStream()
     }
 
+    @Test fun objectSyncUsesV4HashAndPreservesTheArchiveInstallationKey() {
+        val root = folder.newFolder()
+        val library = CharacterPackages(root)
+        val fixture = archive(signed = false).readBytes()
+        fun stage() = library.preview(fixture.inputStream()) { false }
+        val first = stage()
+        val hash = packageContentHash(first.stage)
+        assertThrows(IllegalStateException::class.java) {
+            library.installStagedObjects(first.stage, "collection", first.entry.key)
+        }
+        val installed = library.installStagedObjects(first.stage, "collection", hash)
+        assertEquals(first.entry.key, installed.key)
+        assertEquals(hash, packageContentHash(root.resolve(installed.key)))
+        assertEquals(installed, library.installStagedObjects(stage().stage, "collection", hash))
+        val broken = stage()
+        broken.stage.resolve("payload/relations.json").writeText("{}")
+        assertThrows(IllegalStateException::class.java) {
+            library.installStagedObjects(broken.stage, "collection", hash)
+        }
+        assertEquals(1, library.collections().size)
+        assertTrue(root.listFiles().orEmpty().none { it.name.startsWith(".preview-") })
+    }
+
     @Test fun approvalPinsTheVerifiedKeyAndRevocationSurvivesReopen() {
         val root = folder.newFolder()
         val library = CharacterPackages(root)

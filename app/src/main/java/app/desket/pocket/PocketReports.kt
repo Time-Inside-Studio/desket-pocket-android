@@ -5,16 +5,20 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -97,82 +101,93 @@ internal fun UsagePage(model: PocketViewModel) {
 @Composable
 internal fun FeedbackPage(model: PocketViewModel) {
     val context = LocalContext.current
-    var topic by rememberSaveable { mutableStateOf("对话与模型") }
-    var frequency by rememberSaveable { mutableStateOf("偶尔") }
-    var details by rememberSaveable { mutableStateOf("") }
-    var diagnostics by rememberSaveable { mutableStateOf("") }
-    PageBody {
-        Section("快速调查", "选择遇到问题的功能，检查本机状态并生成反馈报告") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in listOf("对话与模型", "悬浮窗", "耗电与动作", "设备同步", "资源与立绘", "其他")) {
-                    FilterChip(topic == item, { topic = item; diagnostics = "" }, { Text(item) })
+    var redact by rememberSaveable { mutableStateOf(true) }
+    var copied by remember { mutableStateOf(false) }
+    val settings = model.modelSettings
+    val overlayPermission = Settings.canDrawOverlays(context)
+    val serviceUrl = settings.optString("baseUrl").let {
+        if (it.isBlank()) "未配置" else if (redact) "https://[已隐藏]" else it
+    }
+    val syncAddr = model.syncPeer.let {
+        if (it.isBlank()) "无" else if (redact) "[已隐藏]" else it
+    }
+    val issues = if (redact) model.recentIssues else model.rawRecentIssues
+    val logContent = remember(redact, issues, model.hasSyncGroup, model.syncOnlineCount, model.syncTotalCount, model.syncMessage, model.state) {
+        buildString {
+            appendLine("Desket Pocket Diagnostic Log")
+            appendLine("app=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("os=Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
+            appendLine("core=${BuildConfig.DESKET_CORE}")
+            appendLine("redacted=$redact")
+            appendLine("characters=${model.libraryEntries.size} collections=${model.collections.size} active=${model.state != null}")
+            appendLine("chat_enabled=${settings.optBoolean("enabled")} streaming=${settings.optBoolean("streaming")} service=$serviceUrl")
+            appendLine("overlay=${model.overlayEnabled} overlay_permission=$overlayPermission")
+            appendLine("motion=${model.motionSettings.mode.title} active_motion=${model.motionMode.title}")
+            appendLine("sync_group=${model.hasSyncGroup} online=${model.syncOnlineCount}/${model.syncTotalCount} endpoint=$syncAddr conflicts=${model.syncConflicts.size}")
+            appendLine(CompanionStats.report())
+            if (model.syncMessage.isNotBlank()) {
+                appendLine("sync_message=${if (redact) "[已隐藏]" else model.syncMessage}")
+            }
+            appendLine()
+            appendLine("events (${issues.size}):")
+            if (issues.isEmpty()) appendLine("(无异常记录)")
+            else issues.forEach { appendLine(it) }
+        }.trimEnd()
+    }
+    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(logContent.toByteArray(Charsets.UTF_8))
                 }
             }
-            Text("出现频率", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in listOf("首次", "偶尔", "每次")) {
-                    FilterChip(frequency == item, { frequency = item }, { Text(item) })
-                }
-            }
-            OutlinedTextField(details, { details = it.take(1200) }, Modifier.fillMaxWidth(), minLines = 3,
-                label = { Text("操作步骤、实际表现和预期结果") })
-            Button(onClick = {
-                val settings = model.modelSettings
-                val overlayPermission = Settings.canDrawOverlays(context)
-                val suggestions = when (topic) {
-                    "对话与模型" -> when {
-                        settings.optString("baseUrl").isBlank() -> "在「链接与模型」保存 API 服务和用途配置"
-                        !settings.optBoolean("enabled") -> "在「用途与模型配置」启用文字聊天"
-                        else -> "在「链接与模型」测试聊天接口，核对返回状态"
-                    }
-                    "悬浮窗" -> when {
-                        !overlayPermission -> "在系统设置中授权「在其他应用上层显示」"
-                        !model.overlayEnabled -> "在「设置 → 陪伴」开启悬浮窗陪伴"
-                        model.state == null -> "从角色库启动角色，再切换至其他应用"
-                        model.overlayHidden -> "从常驻通知恢复已隐藏的悬浮窗"
-                        else -> "切换到桌面并检查系统后台运行权限"
-                    }
-                    "耗电与动作" -> "在「省电与动作表现设置」选择省电档，让悬浮窗静置一分钟后重新调查，对比深度待机帧数和同步次数"
-                    "设备同步" -> when {
-                        model.syncPeer.isBlank() && model.receiver.devices.isEmpty() -> "在「设备同步」中展码或扫码加入设备组"
-                        model.syncConflicts.isNotEmpty() -> "在「设备同步」核对冲突并选择保留的版本"
-                        else -> "核对两端的同步范围，在手机点「立即同步」"
-                    }
-                    "资源与立绘" -> "在「资源包管理」核对已安装的版本与角色库中选择的版本"
-                    else -> "记录触发问题的操作和时间，核对近期问题"
-                }
-                diagnostics = buildString {
-                    appendLine("Desket Pocket ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) — Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
-                    appendLine("Core ${BuildConfig.DESKET_CORE}")
-                    appendLine("角色：${if (model.state == null) "待启动" else "运行中"}")
-                    appendLine("在线对话：${if (settings.optBoolean("enabled")) "开启" else "关闭"} / 流式：${if (settings.optBoolean("streaming")) "开启" else "关闭"}")
-                    appendLine("悬浮窗：${if (model.overlayEnabled) "开启" else "关闭"} / 权限：${if (overlayPermission) "已授权" else "待授权"}")
-                    appendLine("设备同步：${if (model.syncPeer.isBlank() && model.receiver.devices.isEmpty()) "未加入设备组" else "已加入设备组"} / 冲突 ${model.syncConflicts.size} 项")
-                    appendLine("动作表现：${model.motionSettings.mode.title} / 当前生效：${model.motionMode.title}")
-                    appendLine(CompanionStats.report())
-                    appendLine("建议：$suggestions")
-                    if (model.recentIssues.isNotEmpty()) append(model.recentIssues.joinToString("\n", "本次运行的近期问题：\n"))
-                }.trim()
-            }) { Text(if (diagnostics.isEmpty()) "开始调查" else "重新调查") }
         }
-        AnimatedVisibility(
-            visible = diagnostics.isNotEmpty(),
-            enter = PocketMotion.expandReveal(),
-            exit = PocketMotion.shrinkConceal(),
+    }
+    PageBody {
+        Section(
+            "导出诊断日志",
+            if (redact) "已自动隐藏服务地址、设备地址与详细错误内容，不含访问密钥和聊天记录"
+            else "未开启脱敏，将包含服务地址、设备地址与原始错误信息，但仍不含访问密钥和聊天记录",
         ) {
-            val report = "$topic / $frequency\n${details.trim()}\n$diagnostics"
-            Section("报告预览", "请核对描述中的个人信息，确认后复制或分享给开发者") {
-                Text(report, style = MaterialTheme.typography.bodyMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Desket Pocket", report))
-                    }) { Text("复制报告") }
-                    Button(onClick = {
-                        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)
-                        context.startActivity(Intent.createChooser(intent, "分享反馈报告"))
-                    }) { Text("分享报告") }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("隐藏隐私信息（推荐）", style = MaterialTheme.typography.bodyLarge)
+                Switch(checked = redact, onCheckedChange = { redact = it })
+            }
+            Text(
+                "应用版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) / 异常记录：${model.recentIssues.size} 条",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(Date())
+                    saveLog.launch("desket-pocket-$stamp.log")
+                }) { Text("导出日志文件") }
+                OutlinedButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Desket Pocket Log", logContent))
+                    copied = true
+                }) { Text(if (copied) "已复制" else "复制日志") }
+                OutlinedButton(onClick = {
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, logContent)
+                    context.startActivity(Intent.createChooser(intent, "分享诊断日志"))
+                }) { Text("分享") }
+                if (model.recentIssues.isNotEmpty()) {
+                    TextButton(onClick = { model.clearRecentIssues() }) {
+                        Text("清空本次记录", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
+        }
+        Section("日志预览") {
+            Text(
+                text = logContent,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
         }
     }
 }

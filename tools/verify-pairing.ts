@@ -57,6 +57,10 @@ const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], 
       resources ??= createPocketResources({ packageService: appData.packageService });
       return resources.handle(...args);
     },
+    handleObject(...args: unknown[]) {
+      resources ??= createPocketResources({ packageService: appData.packageService });
+      return resources.handleObject(...args);
+    },
     handleFile(...args: unknown[]) {
       resources ??= createPocketResources({ packageService: appData.packageService });
       return resources.handleFile(...args);
