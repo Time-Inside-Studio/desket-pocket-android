@@ -22,7 +22,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -62,6 +64,9 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
@@ -122,10 +127,16 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun PocketScreen(model: PocketViewModel) {
     PocketTheme(themeAccent = model.themeAccent) {
-        Box(Modifier.fillMaxSize()) {
-            PocketWorkspace(model)
-            if (model.showBrandIntro) {
-                BrandIntroOverlay(onComplete = model::markBrandIntroSeen)
+        androidx.compose.material3.Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                PocketWorkspace(model)
+                if (model.showBrandIntro) {
+                    BrandIntroOverlay(onComplete = model::markBrandIntroSeen)
+                }
             }
         }
     }
@@ -196,9 +207,9 @@ internal fun ChatDrawer(
     val enabled = model.foreground && !model.busy
     val older = pocket.details.optJSONArray("historyPage")
     val page = if (older == null || pending != null) pocket.messages else List(older.length()) { index ->
-        val row = older.getJSONObject(index)
-        ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"), row.optLong("time"))
+        chatLineFromJson(older.getJSONObject(index))
     }
+    var debugLine by remember { mutableStateOf<ChatLine?>(null) }
     val rows = if (pending == null) page else page + ChatLine("sending", true, pending.preview, System.currentTimeMillis())
     val offset = pocket.details.optInt("historyOffset")
     val total = pocket.details.optInt("historyTotal", pocket.details.optJSONObject("session")?.optInt("messageCount") ?: 0)
@@ -215,6 +226,51 @@ internal fun ChatDrawer(
             actionVisible = false
             if (drawer == ChatSize.Compact) resize(ChatSize.Half)
         }
+    }
+    debugLine?.let { line ->
+        val context = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { debugLine = null },
+            title = { Text("消息调试信息") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("格式化内容", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(line.text, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("原始数据与模型返回", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            line.rawJson.ifBlank { "(无原始记录)" },
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    context.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("Message Debug", line.rawJson.ifBlank { line.text }))
+                }) { Text("复制原始") }
+            },
+            dismissButton = {
+                TextButton(onClick = { debugLine = null }) { Text("关闭") }
+            },
+        )
     }
     rememberLine?.let { line ->
         AlertDialog(
@@ -410,41 +466,6 @@ internal fun ChatDrawer(
                                     }) { Text(stringResource(R.string.memory_undo)) }
                                 }
                             }
-                            AnimatedVisibility(visible = hasEarlier || hasNewer) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (hasEarlier) {
-                                        FilledTonalButton(
-                                            enabled = enabled,
-                                            onClick = {
-                                                model.command("session.history", json("offset" to offset + rows.size))
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier.heightIn(min = 34.dp),
-                                        ) {
-                                            Text("查看更早消息", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                    if (hasNewer) {
-                                        FilledTonalButton(
-                                            enabled = enabled,
-                                            onClick = {
-                                                model.command("session.history", json("offset" to (offset - 24).coerceAtLeast(0)))
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier.heightIn(min = 34.dp),
-                                        ) {
-                                            Text("查看较新消息", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                }
-                            }
-
                             val chatAvatar = model.chatCharacter?.key?.let { model.characterAvatars[it] }
                             if (rows.isEmpty()) {
                                 Box(
@@ -490,9 +511,6 @@ internal fun ChatDrawer(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
                                                 verticalAlignment = Alignment.Top,
                                             ) {
-                                                if (standalone) {
-                                                    CharacterAvatar(chatAvatar, pocket.name, false, 32.dp, circular = true)
-                                                }
                                                 Surface(
                                                     modifier = Modifier.widthIn(max = bubbleWidth),
                                                     shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
@@ -568,44 +586,128 @@ internal fun ChatDrawer(
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start,
-                                                verticalAlignment = if (standalone && !line.fromUser) Alignment.Top else Alignment.Bottom,
+                                                verticalAlignment = Alignment.Bottom,
                                             ) {
-                                                if (standalone && !line.fromUser) {
-                                                    if (!sameCluster) {
-                                                        CharacterAvatar(chatAvatar, pocket.name, false, 32.dp, circular = true)
-                                                    } else {
-                                                        Spacer(Modifier.width(32.dp))
-                                                    }
-                                                    Spacer(Modifier.width(8.dp))
-                                                }
-                                                if (line.fromUser && line.id != "sending" && pocket.details.optJSONObject("memorySettings")?.optBoolean("allowOnline") == true &&
-                                                    pocket.details.getJSONObject("session").optString("memoryPolicy") != "isolated") {
-                                                    TooltipIconButton(
-                                                        tooltip = "记住这条消息",
-                                                        onClick = { rememberLine = line },
-                                                        enabled = enabled,
-                                                        modifier = Modifier.size(48.dp),
+                                                val canRemember = line.fromUser && line.id != "sending" &&
+                                                    pocket.details.optJSONObject("memorySettings")?.optBoolean("allowOnline") == true &&
+                                                    pocket.details.getJSONObject("session").optString("memoryPolicy") != "isolated"
+                                                val ctx = LocalContext.current
+                                                var menuOpen by remember(line.id) { mutableStateOf(false) }
+                                                Box {
+                                                    @OptIn(ExperimentalFoundationApi::class)
+                                                    Surface(
+                                                        modifier = Modifier
+                                                            .widthIn(max = bubbleWidth)
+                                                            .combinedClickable(
+                                                                onClick = {},
+                                                                onLongClick = {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    menuOpen = true
+                                                                },
+                                                            ),
+                                                        shape = bubbleShape,
+                                                        color = if (line.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                        contentColor = if (line.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                                     ) {
-                                                        Icon(
-                                                            PocketIcons.Memory,
-                                                            contentDescription = "记住这条消息",
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                                        )
-                                                    }
-                                                }
-                                                Surface(
-                                                    modifier = Modifier.widthIn(max = bubbleWidth),
-                                                    shape = bubbleShape,
-                                                    color = if (line.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                    contentColor = if (line.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                                ) {
-                                                    SelectionContainer {
                                                         Text(
                                                             text = line.text,
                                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                                             style = MaterialTheme.typography.bodyLarge,
                                                         )
+                                                    }
+                                                    androidx.compose.material3.DropdownMenu(
+                                                        expanded = menuOpen,
+                                                        onDismissRequest = { menuOpen = false },
+                                                    ) {
+                                                        if (canRemember) {
+                                                            androidx.compose.material3.DropdownMenuItem(
+                                                                text = { Text("整理为记忆") },
+                                                                onClick = {
+                                                                    menuOpen = false
+                                                                    rememberLine = line
+                                                                },
+                                                            )
+                                                        }
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("复制") },
+                                                            onClick = {
+                                                                menuOpen = false
+                                                                ctx.getSystemService(android.content.ClipboardManager::class.java)
+                                                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Message", line.text))
+                                                            },
+                                                        )
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("显示调试信息") },
+                                                            onClick = {
+                                                                menuOpen = false
+                                                                debugLine = line
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (model.showChatDebugInfo && (line.durationMs != null || line.inputTokens != null || line.outputTokens != null)) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 2.dp, start = 6.dp, end = 6.dp),
+                                                    horizontalArrangement = if (line.fromUser) Arrangement.spacedBy(8.dp, Alignment.End) else Arrangement.spacedBy(8.dp, Alignment.Start),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    line.durationMs?.let { ms ->
+                                                        val label = if (ms >= 1000L) String.format(java.util.Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                                            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                                        }
+                                                    }
+                                                    line.inputTokens?.let { tok ->
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                                            Text("$tok", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                                        }
+                                                    }
+                                                    line.outputTokens?.let { tok ->
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                                            Text("$tok", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (hasEarlier || hasNewer) {
+                                        item(key = "history-paging", contentType = "paging") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                if (hasEarlier) {
+                                                    FilledTonalButton(
+                                                        enabled = enabled,
+                                                        onClick = {
+                                                            model.command("session.history", json("offset" to offset + rows.size))
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                        modifier = Modifier.heightIn(min = 34.dp),
+                                                    ) {
+                                                        Text("查看更早消息", style = MaterialTheme.typography.labelMedium)
+                                                    }
+                                                }
+                                                if (hasNewer) {
+                                                    FilledTonalButton(
+                                                        enabled = enabled,
+                                                        onClick = {
+                                                            model.command("session.history", json("offset" to (offset - 24).coerceAtLeast(0)))
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                        modifier = Modifier.heightIn(min = 34.dp),
+                                                    ) {
+                                                        Text("查看较新消息", style = MaterialTheme.typography.labelMedium)
                                                     }
                                                 }
                                             }
@@ -643,7 +745,7 @@ internal fun ChatDrawer(
         ) {
             Column {
                 ChatComposer(model, pocket.name, enabled, actionVisible,
-                    showAction = { actionVisible = it }, expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) }, send = send)
+                    showAction = { actionVisible = it }, expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) }, sessions = onSessions, send = send)
             }
         }
     }
@@ -657,6 +759,7 @@ private fun ChatComposer(
     actionVisible: Boolean,
     showAction: (Boolean) -> Unit,
     expand: () -> Unit,
+    sessions: () -> Unit,
     send: () -> Unit,
 ) {
     val draft = model.draft
@@ -733,9 +836,31 @@ private fun ChatComposer(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (!actionVisible && draft.action.isEmpty()) {
-            TooltipIconButton(tooltip = "添加附加动作", onClick = { showAction(true); expand() }) {
-                Icon(Icons.Default.Add, contentDescription = "添加附加动作")
+        var plusMenuOpen by remember { mutableStateOf(false) }
+        Box {
+            TooltipIconButton(tooltip = "对话选项", onClick = { plusMenuOpen = true }, enabled = enabled) {
+                Icon(Icons.Default.Add, contentDescription = "对话选项")
+            }
+            androidx.compose.material3.DropdownMenu(
+                expanded = plusMenuOpen,
+                onDismissRequest = { plusMenuOpen = false },
+            ) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(if (actionVisible || draft.action.isNotEmpty()) "收起附加动作" else "添加附加动作") },
+                    onClick = {
+                        plusMenuOpen = false
+                        val next = !(actionVisible || draft.action.isNotEmpty())
+                        showAction(next)
+                        if (next) expand()
+                    },
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("管理会话") },
+                    onClick = {
+                        plusMenuOpen = false
+                        sessions()
+                    },
+                )
             }
         }
         OutlinedTextField(

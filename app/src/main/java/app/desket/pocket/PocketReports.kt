@@ -111,10 +111,12 @@ internal fun FeedbackPage(model: PocketViewModel) {
     val syncAddr = model.syncPeer.let {
         if (it.isBlank()) "无" else if (redact) "[已隐藏]" else it
     }
-    val issues = if (redact) model.recentIssues else model.rawRecentIssues
-    val logContent = remember(redact, issues, model.hasSyncGroup, model.syncOnlineCount, model.syncTotalCount, model.syncMessage, model.state) {
+    val jsonlEvents = remember(redact, model.recentIssues, model.rawRecentIssues) {
+        DiagnosticLogger.exportJsonl(redact = redact)
+    }
+    val logContent = remember(redact, jsonlEvents, model.hasSyncGroup, model.syncOnlineCount, model.syncTotalCount, model.syncMessage, model.state) {
         buildString {
-            appendLine("Desket Pocket Diagnostic Log")
+            appendLine("Desket Pocket Diagnostics (desket-diagnostics v${DiagnosticLogger.SCHEMA_VERSION})")
             appendLine("app=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("os=Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
             appendLine("core=${BuildConfig.DESKET_CORE}")
@@ -124,17 +126,18 @@ internal fun FeedbackPage(model: PocketViewModel) {
             appendLine("overlay=${model.overlayEnabled} overlay_permission=$overlayPermission")
             appendLine("motion=${model.motionSettings.mode.title} active_motion=${model.motionMode.title}")
             appendLine("sync_group=${model.hasSyncGroup} online=${model.syncOnlineCount}/${model.syncTotalCount} endpoint=$syncAddr conflicts=${model.syncConflicts.size}")
+            appendLine("logger_events=${DiagnosticLogger.totalCount()} errors=${DiagnosticLogger.errorCount()} warns=${DiagnosticLogger.warnCount()} disk_bytes=${DiagnosticLogger.diskUsageBytes()}")
             appendLine(CompanionStats.report())
             if (model.syncMessage.isNotBlank()) {
                 appendLine("sync_message=${if (redact) "[已隐藏]" else model.syncMessage}")
             }
             appendLine()
-            appendLine("events (${issues.size}):")
-            if (issues.isEmpty()) appendLine("(无异常记录)")
-            else issues.forEach { appendLine(it) }
+            appendLine("events.jsonl (${DiagnosticLogger.totalCount()}):")
+            if (jsonlEvents.isBlank()) appendLine("(无日志记录)")
+            else appendLine(jsonlEvents)
         }.trimEnd()
     }
-    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -145,8 +148,8 @@ internal fun FeedbackPage(model: PocketViewModel) {
     }
     PageBody {
         Section(
-            "导出诊断日志",
-            if (redact) "已自动隐藏服务地址、设备地址与详细错误内容，不含访问密钥和聊天记录"
+            "导出日志与诊断",
+            if (redact) "已按字段白名单隐藏服务地址、设备地址、密钥与聊天内容"
             else "未开启脱敏，将包含服务地址、设备地址与原始错误信息，但仍不含访问密钥和聊天记录",
         ) {
             Row(
@@ -158,14 +161,19 @@ internal fun FeedbackPage(model: PocketViewModel) {
                 Switch(checked = redact, onCheckedChange = { redact = it })
             }
             Text(
-                "应用版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) / 异常记录：${model.recentIssues.size} 条",
+                "应用版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) / 格式：desket-diagnostics v${DiagnosticLogger.SCHEMA_VERSION}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "结构化事件：${DiagnosticLogger.totalCount()} 条（错误 ${DiagnosticLogger.errorCount()} / 警告 ${DiagnosticLogger.warnCount()}）/ 本地日志：${android.text.format.Formatter.formatShortFileSize(context, DiagnosticLogger.diskUsageBytes())}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(Date())
-                    saveLog.launch("desket-pocket-$stamp.log")
+                    saveLog.launch("desket-pocket-$stamp.jsonl")
                 }) { Text("导出日志文件") }
                 OutlinedButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java)
@@ -174,9 +182,9 @@ internal fun FeedbackPage(model: PocketViewModel) {
                 }) { Text(if (copied) "已复制" else "复制日志") }
                 OutlinedButton(onClick = {
                     val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, logContent)
-                    context.startActivity(Intent.createChooser(intent, "分享诊断日志"))
+                    context.startActivity(Intent.createChooser(intent, "分享日志与诊断"))
                 }) { Text("分享") }
-                if (model.recentIssues.isNotEmpty()) {
+                if (DiagnosticLogger.totalCount() > 0) {
                     TextButton(onClick = { model.clearRecentIssues() }) {
                         Text("清空本次记录", color = MaterialTheme.colorScheme.error)
                     }

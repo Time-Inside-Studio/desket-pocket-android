@@ -73,9 +73,9 @@ private data class AboutOpenSourceProject(
 
 private val ABOUT_REPOSITORIES = listOf(
     AboutRepository("Desket Core", "Time-Inside-Studio/desket-core", "https://github.com/Time-Inside-Studio/desket-core"),
-    AboutRepository("Desket PC", "Time-Inside-Studio/desket", "https://github.com/Time-Inside-Studio/desket"),
-    AboutRepository("Desket Pocket (Android)", "Time-Inside-Studio/desket-pocket-android", "https://github.com/Time-Inside-Studio/desket-pocket-android"),
-    AboutRepository("Desket Pocket (Apple)", "Time-Inside-Studio/desket-pocket-apple", "https://github.com/Time-Inside-Studio/desket-pocket-apple"),
+    AboutRepository("Desket (for Windows / macOS)", "Time-Inside-Studio/desket", "https://github.com/Time-Inside-Studio/desket"),
+    AboutRepository("Desket Pocket (for Android)", "Time-Inside-Studio/desket-pocket-android", "https://github.com/Time-Inside-Studio/desket-pocket-android"),
+    AboutRepository("Desket Pocket (for iOS / iPadOS)", "Time-Inside-Studio/desket-pocket-apple", "https://github.com/Time-Inside-Studio/desket-pocket-apple"),
 )
 
 private val ABOUT_AUTHORS = listOf(

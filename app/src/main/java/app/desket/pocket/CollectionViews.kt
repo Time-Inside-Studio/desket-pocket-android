@@ -1,13 +1,18 @@
 package app.desket.pocket
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
@@ -70,30 +75,119 @@ private fun CollectionImage(model: PocketViewModel, group: CollectionEntry, path
     bitmap?.let { Image(it, null, modifier, contentScale = ContentScale.Crop) }
 }
 
+private const val SCENE_MASK_WIDTH = 240
+private const val SCENE_MASK_HEIGHT = 135
+private const val SCENE_MASK_BYTES = 4050
+
+internal data class CollectionPosterLayer(
+    val member: CharacterEntry,
+    val image: ImageBitmap,
+    val mask: ByteArray?,
+)
+
+private fun hitSceneLayer(layers: List<CollectionPosterLayer>, x: Float, y: Float): CharacterEntry? {
+    if (x < 0f || y < 0f || x >= 1f || y >= 1f) return null
+    val index = (y * SCENE_MASK_HEIGHT).toInt() * SCENE_MASK_WIDTH + (x * SCENE_MASK_WIDTH).toInt()
+    val byteIdx = index shr 3
+    val bit = 1 shl (index and 7)
+    for (i in layers.lastIndex downTo 0) {
+        val mask = layers[i].mask ?: continue
+        if (mask.size == SCENE_MASK_BYTES && byteIdx < mask.size && ((mask[byteIdx].toInt() and 0xFF) and bit) != 0) {
+            return layers[i].member
+        }
+    }
+    return null
+}
+
+@Composable
+internal fun CollectionHeroBanner(
+    model: PocketViewModel,
+    group: CollectionEntry,
+    members: List<CharacterEntry>,
+    onStart: (CharacterEntry) -> Unit,
+) {
+    val data = details(model, group, members)
+    val theme = data?.theme
+    val art = theme?.optJSONObject("scene")?.optString("background")
+    val file = art?.let { theme.optJSONObject("assets")?.optJSONObject(it)?.optString("file") }
+    val order = theme?.optJSONObject("scene")?.optJSONArray("layerOrder").strings()
+    val sorted = remember(members, order) {
+        members.distinctBy { it.id }.sortedWith(
+            compareBy<CharacterEntry>({ order.indexOf(it.id).let { idx -> if (idx < 0) Int.MAX_VALUE else idx } }, { it.name })
+        ).take(12)
+    }
+    val layers by produceState(emptyList<CollectionPosterLayer>(), sorted, group.key) {
+        val loaded = mutableListOf<CollectionPosterLayer>()
+        for (member in sorted) {
+            model.collectionLayerData(member, group)?.let { (bmp, mask) ->
+                loaded.add(CollectionPosterLayer(member, bmp, mask))
+            }
+        }
+        value = loaded
+    }
+    val accent = theme.tint("accent") ?: MaterialTheme.colorScheme.primary
+    val bgTint = theme.tint("background") ?: MaterialTheme.colorScheme.secondaryContainer
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(accent.copy(alpha = 0.28f), bgTint.copy(alpha = 0.18f))
+                )
+            )
+            .pointerInput(layers, model.busy) {
+                if (model.busy) return@pointerInput
+                detectTapGestures { offset ->
+                    if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+                    val target = hitSceneLayer(layers, offset.x / size.width, offset.y / size.height)
+                    if (target != null) onStart(target)
+                }
+            },
+    ) {
+        if (!file.isNullOrEmpty()) {
+            CollectionImage(model, group, "payload/" + file.removePrefix("payload/"), Modifier.matchParentSize())
+        }
+        for (layer in layers) {
+            Image(layer.image, layer.member.name, Modifier.matchParentSize(), contentScale = ContentScale.Fit)
+        }
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0.45f to androidx.compose.ui.graphics.Color.Transparent,
+                        1f to androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.62f),
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = group.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = androidx.compose.ui.graphics.Color.White,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun CollectionDetails(model: PocketViewModel, group: CollectionEntry, onStart: (CharacterEntry) -> Unit) {
     val members = model.libraryEntries.filter { model.collections.resolve(it) == group }.distinctBy { it.id }
     val data = details(model, group, members) ?: return
     val theme = data.theme
-    val art = theme?.optJSONObject("scene")?.optString("background")
-    val file = art?.let { theme.optJSONObject("assets")?.optJSONObject(it)?.optString("file") }
     val colors = MaterialTheme.colorScheme
     MaterialTheme(colorScheme = colors.copy(primary = theme.tint("accent") ?: colors.primary,
         surfaceContainerLow = theme.tint("background") ?: colors.surfaceContainerLow, onSurface = theme.tint("foreground") ?: colors.onSurface)) {
-        Section(group.name, group.description, "v" + group.version) {
-            if (!file.isNullOrEmpty()) {
-                val order = theme.optJSONObject("scene")?.optJSONArray("layerOrder").strings()
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                    CollectionImage(model, group, "payload/" + file.removePrefix("payload/"), Modifier.matchParentSize())
-                    for (member in members.sortedBy { order.indexOf(it.id) }.take(12)) {
-                        val layer by produceState<ImageBitmap?>(null, member, group.key) {
-                            value = null
-                            value = model.collectionLayer(member, group)
-                        }
-                        layer?.let { Image(it, member.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
-                    }
-                }
-            }
+        Section(group.name, "", "v" + group.version) {
+            CollectionHeroBanner(model, group, members, onStart)
             Text("已安装 " + members.size + " 位角色 / " + data.edges.size + " 条关系 / " + data.scenes.size + " 个场景")
             val installed = members.map { it.id }.toSet()
             val missing = group.members.filterNot(installed::contains)

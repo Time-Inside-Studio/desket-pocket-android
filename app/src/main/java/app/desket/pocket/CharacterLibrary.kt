@@ -146,7 +146,7 @@ internal class CharacterPackages(private val root: File, private val publisherSo
             "profile" to data("profile"), "persona" to data("persona"))
     }
 
-    fun collectionLayer(entry: CharacterEntry, group: CollectionEntry) = runCatching {
+    fun collectionLayerData(entry: CharacterEntry, group: CollectionEntry): Pair<ImageBitmap, ByteArray?>? = runCatching {
         require(entry.key.matches(Regex("[a-f0-9]{64}")))
         val folder = File(root, entry.key)
         val manifest = File(folder, relativePath(descriptor(folder).getString("contentManifest")))
@@ -157,10 +157,19 @@ internal class CharacterPackages(private val root: File, private val publisherSo
         val theme = JSONObject(themeFile.readText(Charsets.UTF_8))
         val scope = theme.getJSONObject("scope")
         require(scope.getString("characterId") == entry.id && scope.getString("collectionId") == group.id)
-        val id = theme.getJSONObject("collectionLayer").getString("asset")
+        val layerObj = theme.getJSONObject("collectionLayer")
+        val id = layerObj.getString("asset")
         val path = relativePath(theme.getJSONObject("assets").getJSONObject(id).getString("file"))
-        decodeBitmap(File(manifest.parentFile, path), 500_000L)
+        val bitmap = decodeBitmap(File(manifest.parentFile, path), 500_000L) ?: return@runCatching null
+        val maskB64 = layerObj.optString("mask")
+        val mask = if (maskB64.isNotEmpty()) {
+            runCatching { android.util.Base64.decode(maskB64, android.util.Base64.DEFAULT) }
+                .getOrNull()?.takeIf { it.size == 4050 }
+        } else null
+        bitmap to mask
     }.getOrNull()
+
+    fun collectionLayer(entry: CharacterEntry, group: CollectionEntry) = collectionLayerData(entry, group)?.first
 
     fun avatar(key: String): ImageBitmap? = avatarBitmap(key, 512)?.asImageBitmap()
 

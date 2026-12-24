@@ -141,7 +141,7 @@ private enum class Page(val title: String) {
     Widgets("小组件与限时陪伴"),
     Power("省电与流畅度"),
     Usage("使用统计"),
-    Feedback("问题与反馈"),
+    Feedback("日志与诊断"),
     About("关于 Desket Pocket"),
     Sync("设备同步"),
     Archive("角色档案"),
@@ -736,6 +736,13 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 icon = PocketIcons.Memory,
                                 onClick = { open(Page.Usage) },
                             )
+                            GroupedDivider()
+                            SwitchRow(
+                                title = "显示聊天调试信息",
+                                subtitle = "在消息下方显示耗时与 token 图标",
+                                checked = model.showChatDebugInfo,
+                                onCheckedChange = model::updateShowChatDebugInfo,
+                            )
                         }
                         SectionLabel("内容与多设备")
                         GroupedSurface {
@@ -887,7 +894,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 )
                             }
                         }
-                        SectionLabel("角色与资源")
+                        SectionLabel("角色与内容")
                         GroupedSurface {
                             DestinationRow("群聊", "选择 2–4 位角色，查看群聊记录与共同记忆", PocketIcons.Chat) { open(Page.Groups) }
                             GroupedDivider()
@@ -898,38 +905,22 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 enabled = profile != null,
                                 onClick = { open(Page.Relations) },
                             )
-                            GroupedDivider()
-                            DestinationRow(
-                                title = "资源包与来源验证",
-                                detail = "导入、查看和卸载角色包与合集包",
-                                icon = PocketIcons.Package,
-                                badge = "${model.libraryEntries.size + model.collections.size} 个",
-                                onClick = { open(Page.Resources) },
-                            )
                         }
-                        SectionLabel("连接与设备")
-                        GroupedSurface {
-                            DestinationRow(
-                                title = "AI 聊天服务",
-                                detail = "配置服务地址、访问密钥与模型",
-                                icon = PocketIcons.Link,
-                                badge = modelBadge,
-                                onClick = { open(Page.Model) },
-                            )
-                            GroupedDivider()
-                            DestinationRow(
-                                title = "设备同步",
-                                detail = if (model.hasSyncGroup) "管理我的设备与自动同步" else "扫码或展示配对码加入我的设备",
-                                icon = PocketIcons.Link,
-                                badge = if (!model.hasSyncGroup) "" else when {
-                                    model.syncPending -> "待确认"
-                                    model.syncRunning -> "同步中"
-                                    model.syncRealtime || model.syncOnlineCount > 0 -> "已连接"
-                                    !model.syncAutomatic -> "已暂停"
-                                    else -> "未连接"
-                                },
-                                onClick = { open(Page.Sync) },
-                            )
+                        if (profile != null) {
+                            SectionLabel(profile.name)
+                            GroupedSurface {
+                                DestinationRow("角色档案", "查看角色资料与基本信息", Icons.Default.Person) { open(Page.Archive) }
+                                GroupedDivider()
+                                DestinationRow("角色设置", "相处设定、作息与主动关心", Icons.Default.Settings) { open(Page.Preferences) }
+                                GroupedDivider()
+                                DestinationRow("会话管理", "新建、切换与整理会话", PocketIcons.Sessions, enabled = pocket != null) { open(Page.Sessions) }
+                                GroupedDivider()
+                                DestinationRow("长期记忆", "管理长期记忆与自动记录", PocketIcons.Memory, enabled = pocket != null) { open(Page.Memory) }
+                                GroupedDivider()
+                                DestinationRow("重要日程", "查看与管理重要日程", PocketIcons.Event, enabled = pocket != null) { open(Page.Events) }
+                                GroupedDivider()
+                                DestinationRow("背景资料", "浏览世界观与背景设定", PocketIcons.Worldbook, enabled = pocket != null) { open(Page.Worldbook) }
+                            }
                         }
                     }
                     Page.Model -> ModelPage(model)
@@ -1023,7 +1014,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Worldbook -> pocket?.let { WorldbookPage(model, it) }
                 }
 
-                if (profile == null && !model.busy && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback)) {
+                val needsActiveCompanion = currentPage == Page.Companion && pocket == null
+                if ((needsActiveCompanion || (profile == null && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback))) && !model.busy) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }
@@ -1269,21 +1261,23 @@ private fun HomePage(
                 }
 
                 // Quick Companion Shortcuts (2x2 Grid)
-                SectionLabel("快捷入口")
+                SectionLabel("快捷陪伴")
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         QuickHubCard(
                             icon = PocketIcons.Wardrobe,
-                            title = "衣柜换装",
-                            subtitle = "服饰与姿态",
+                            title = "衣柜试穿",
+                            subtitle = "搭配与表情",
+                            tint = Color(0xFFEC4899),
                             enabled = enabled,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpen(Page.Wardrobe) },
                         )
                         QuickHubCard(
                             icon = PocketIcons.Memory,
-                            title = "记忆总结",
+                            title = "长期记忆",
                             subtitle = "长期记忆库",
+                            tint = Color(0xFFA855F7),
                             enabled = true,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpen(Page.Memory) },
@@ -1292,16 +1286,18 @@ private fun HomePage(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         QuickHubCard(
                             icon = PocketIcons.Event,
-                            title = "重要事件",
+                            title = "重要日程",
                             subtitle = "日程与提醒",
+                            tint = Color(0xFFF97316),
                             enabled = true,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpen(Page.Events) },
                         )
                         QuickHubCard(
                             icon = PocketIcons.Worldbook,
-                            title = "个人世界书",
+                            title = "背景资料",
                             subtitle = "背景设定词条",
+                            tint = Color(0xFF14B8A6),
                             enabled = true,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpen(Page.Worldbook) },
@@ -1345,6 +1341,7 @@ private fun HomePage(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.large,
                 color = immersiveCardContainerColor(),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = immersiveCardBorder(),
             ) {
                 Row(
@@ -1398,7 +1395,7 @@ private fun HomePage(
             )
             GroupedDivider()
             DestinationRow(
-                title = "链接与模型",
+                title = "AI 聊天服务",
                 detail = "文字聊天与记忆总结接口配置",
                 icon = PocketIcons.Link,
                 badge = modelBadge,
@@ -1420,6 +1417,7 @@ private fun QuickHubCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    tint: Color,
     enabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1430,6 +1428,7 @@ private fun QuickHubCard(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
         color = immersiveCardContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = immersiveCardBorder(),
     ) {
         Row(
@@ -1440,11 +1439,11 @@ private fun QuickHubCard(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tint.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1682,7 +1681,17 @@ private fun CharacterList(
                 FilledTonalButton(onClick = { filter = "" }, enabled = selected != null) { Text("全部作品") }
                 for (group in groups) FilledTonalButton(onClick = { filter = group.id }, enabled = group != selected) { Text(group.name) }
             }
-            if (selected != null) CollectionDetails(model, selected, onStart)
+            if (selected != null) {
+                CollectionDetails(model, selected, onStart)
+            } else {
+                for (group in groups) {
+                    val members = model.libraryEntries.filter { groups.resolve(it) == group }.distinctBy { it.id }
+                    if (members.isNotEmpty()) {
+                        SectionLabel(group.name)
+                        CollectionHeroBanner(model, group, members, onStart)
+                    }
+                }
+            }
         }
 
         if (entries.isEmpty()) {
@@ -1914,7 +1923,7 @@ private fun MosaicTile(name: String, bitmap: ImageBitmap?, modifier: Modifier) {
     }
 }
 
-private enum class ConversationFilter(val label: String) { All("全部"), Direct("私聊"), Group("群聊") }
+private enum class ConversationFilter(val label: String) { All("全部"), Direct("单聊"), Group("群聊") }
 
 private data class ConversationRow(
     val id: String,

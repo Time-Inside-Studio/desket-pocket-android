@@ -16,6 +16,11 @@ class PocketApplication : Application(), ViewModelStoreOwner {
     internal val liveUpdates by lazy { CompanionLiveUpdates(this) }
     private val clients = mutableSetOf<Any>()
 
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLogger.init(this)
+    }
+
     internal fun acquire(client: Any): PocketViewModel {
         clients.add(client)
         return ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory.getInstance(this))[PocketViewModel::class.java]

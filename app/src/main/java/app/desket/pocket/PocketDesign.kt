@@ -853,6 +853,7 @@ internal fun immersiveCardBorder(defaultBorder: BorderStroke? = null): BorderStr
 internal fun GroupedSurface(
     modifier: Modifier = Modifier,
     containerColor: Color = immersiveCardContainerColor(),
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
     border: BorderStroke? = immersiveCardBorder(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -860,6 +861,7 @@ internal fun GroupedSurface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = containerColor,
+        contentColor = contentColor,
         border = border,
     ) {
         Column(content = content)
@@ -1049,6 +1051,7 @@ internal fun EmptyStateCard(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
         color = immersiveCardContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = immersiveCardBorder(),
     ) {
         Column(

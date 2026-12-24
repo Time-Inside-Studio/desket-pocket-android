@@ -30,7 +30,53 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal data class ChatLine(val id: String, val fromUser: Boolean, val text: String, val time: Long = 0L)
+internal data class ChatLine(
+    val id: String,
+    val fromUser: Boolean,
+    val text: String,
+    val time: Long = 0L,
+    val rawJson: String = "",
+    val durationMs: Long? = null,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+)
+
+internal fun chatLineFromJson(row: JSONObject): ChatLine {
+    val debug = row.optJSONObject("debug")
+    val usage = row.optJSONObject("usage") ?: debug?.optJSONObject("usage")
+    val meta = row.optJSONObject("meta")
+    val durationMs = listOf(
+        row.optLong("durationMs", -1L),
+        row.optLong("elapsedMs", -1L),
+        row.optLong("latencyMs", -1L),
+        debug?.optLong("durationMs", -1L) ?: -1L,
+        meta?.optLong("durationMs", -1L) ?: -1L,
+    ).firstOrNull { it >= 0L }
+    val inputTokens = listOf(
+        row.optInt("inputTokens", -1),
+        row.optInt("promptTokens", -1),
+        usage?.optInt("promptTokens", -1) ?: -1,
+        usage?.optInt("inputTokens", -1) ?: -1,
+        usage?.optInt("prompt_tokens", -1) ?: -1,
+    ).firstOrNull { it >= 0 }
+    val outputTokens = listOf(
+        row.optInt("outputTokens", -1),
+        row.optInt("completionTokens", -1),
+        usage?.optInt("completionTokens", -1) ?: -1,
+        usage?.optInt("outputTokens", -1) ?: -1,
+        usage?.optInt("completion_tokens", -1) ?: -1,
+    ).firstOrNull { it >= 0 }
+    return ChatLine(
+        id = row.getString("id"),
+        fromUser = row.getString("role") == "user",
+        text = row.getString("text"),
+        time = row.optLong("time"),
+        rawJson = runCatching { row.toString(2) }.getOrDefault(row.toString()),
+        durationMs = durationMs,
+        inputTokens = inputTokens,
+        outputTokens = outputTokens,
+    )
+}
 
 internal data class ChatDraft(val dialogue: String = "", val action: String = "") {
     val empty get() = dialogue.isBlank() && action.isBlank()
@@ -321,6 +367,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         packages.collectionLayer(entry, group)
     }
 
+    suspend fun collectionLayerData(entry: CharacterEntry, group: CollectionEntry) = withContext(Dispatchers.IO) {
+        packages.collectionLayerData(entry, group)
+    }
+
     suspend fun collectionImage(group: CollectionEntry, path: String) = withContext(Dispatchers.IO) {
         packages.catalog.image(group, path)
     }
@@ -329,6 +379,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun selectedScene(id: String) = sceneChoices.getString(id, "").orEmpty()
     fun selectScene(id: String, scene: String) { sceneChoices.edit().putString(id, scene).apply() }
 
+    private val chatDebugPrefs = application.getSharedPreferences("pocket-chat-ui", android.content.Context.MODE_PRIVATE)
+    var showChatDebugInfo by mutableStateOf(chatDebugPrefs.getBoolean("showChatDebugInfo", false))
+        private set
+    fun updateShowChatDebugInfo(enabled: Boolean) {
+        showChatDebugInfo = enabled
+        chatDebugPrefs.edit().putBoolean("showChatDebugInfo", enabled).apply()
+    }
+
     fun usageRequests() = connection.usage.read()
     var recentIssues by mutableStateOf(emptyList<String>())
         private set
@@ -336,6 +394,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
 
     fun clearRecentIssues() {
+        DiagnosticLogger.clear()
         recentIssues = emptyList()
         rawRecentIssues = emptyList()
     }
@@ -344,6 +403,12 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
         val raw = failure.message.orEmpty()
         val status = Regex("HTTP [1-5][0-9]{2}").find(raw)?.value ?: failure.javaClass.simpleName
+        DiagnosticLogger.error(
+            module = "pocket.runtime",
+            code = method,
+            error = failure,
+            details = mapOf("status" to status),
+        )
         recentIssues = (listOf("$time | $method | $status") + recentIssues).take(50)
         rawRecentIssues = (listOf("$time | $method | $status | ${raw.take(240)}") + rawRecentIssues).take(50)
     }
@@ -1836,7 +1901,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             status = view.getString("status"),
             messages = List(history.length()) { index ->
                 val row = history.getJSONObject(index)
-                ChatLine(row.getString("id"), row.getString("role") == "user", row.getString("text"), row.optLong("time"))
+                chatLineFromJson(row)
             },
             details = view,
         )
