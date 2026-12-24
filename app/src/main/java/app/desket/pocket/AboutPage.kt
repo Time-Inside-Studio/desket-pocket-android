@@ -37,6 +37,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -411,7 +412,7 @@ internal fun AboutPageContent() {
             }
         }
 
-        SectionLabel("开源协议")
+        SectionLabel(stringResource(R.string.about_license))
         GroupedSurface {
             Column(
                 modifier = Modifier
@@ -420,13 +421,14 @@ internal fun AboutPageContent() {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "MITNC（MIT 非商业协议）",
+                    text = stringResource(R.string.about_license_name),
+                    modifier = Modifier.clickable { openUrl("https://github.com/Time-Inside-Studio/desket-pocket-android/blob/master/LICENSE") },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "本项目采用 MITNC 协议，仅限个人学习、研究及非商业用途，未经授权禁止商用。参考、引用或修改本项目时，须明确提及 Desket 与 Time Inside Studio 并附原仓库链接",
+                    text = stringResource(R.string.about_license_notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="beta_notice_title">Beta version notice</string>
-    <string name="beta_notice_description">This is a beta version and does not represent the quality of the final release. It may contain more bugs than usual; please report any issues you encounter.\nThis project is free and open source. If you paid for it, please report the source immediately!\nPlease do not distribute it before the official public release. Thank you for understanding!</string>
+    <string name="beta_notice_description">This is a beta version and does not represent the quality of the final release. It may contain more bugs than usual; please report any issues you encounter.\nThe source code is available under MITNC-1.0. The official beta build is free to download from official channels.\nPlease follow the project license and identify this as a beta version when sharing. Thank you for understanding!</string>
     <string name="beta_notice_confirm">I understand</string>
+    <string name="about_license">License</string>
+    <string name="about_license_name">MIT + NO CLAUDE License (MITNC-1.0)</string>
+    <string name="about_license_notice">MITNC-1.0 permits use, modification, distribution, and commercial use under its terms. Copies and substantial portions must retain the copyright notice, permission notice, and Section 2, which sets out the exclusion of Anthropic and related parties and the reservation of rights.</string>
 </resources>

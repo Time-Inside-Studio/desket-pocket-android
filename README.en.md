@@ -53,3 +53,7 @@ See the [Contributing Guide](docs/contributing/README.md) (Chinese) for project 
 | [desket](https://github.com/Time-Inside-Studio/desket) | Desktop client for Windows and macOS (includes package authoring tools) |
 | [desket-core](https://github.com/Time-Inside-Studio/desket-core) | Shared TypeScript core library |
 | [desket-pocket-apple](https://github.com/Time-Inside-Studio/desket-pocket-apple) | Apple client (iPhone / iPad) |
+
+## License
+
+The project’s own code is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Third-party components and resources are governed by their respective licenses.

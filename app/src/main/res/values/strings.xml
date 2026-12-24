@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Desket Pocket</string>
     <string name="beta_notice_title">测试版说明</string>
-    <string name="beta_notice_description">该版本为测试版本，不作为正式发布版本质量呈现，可能会有较多 Bug，欢迎反馈使用问题。\n本项目免费开源，如果您付费购买，请立刻举报其来源！\n正式公开发布前请不要随意传播，感谢理解！</string>
+    <string name="beta_notice_description">该版本为测试版本，不作为正式发布版本质量呈现，可能会有较多 Bug，欢迎反馈使用问题。\n项目源码按 MITNC-1.0 协议提供，官方测试版免费提供，建议通过官方渠道获取\n分享测试版时请遵循项目许可，并注明测试版本，感谢理解</string>
     <string name="beta_notice_confirm">我知道了</string>
     <string name="model_guide_title">模型配置引导</string>
     <string name="model_guide_detail">推荐为聊天选择主力模型，为对话辅助选择轻量模型</string>
@@ -74,4 +74,7 @@
     <string name="memory_batch">整理下一批（%1$d 条）</string>
     <string name="memory_retry">整理已暂停，点击重试</string>
     <string name="memory_guide">在对话中输入「记住：…」「忘记：…」可直接管理手记，手动添加可重新记住已遗忘的内容</string>
+    <string name="about_license">项目许可</string>
+    <string name="about_license_name">MIT + NO CLAUDE License (MITNC-1.0)</string>
+    <string name="about_license_notice">符合协议条件的个人及组织可以使用、修改、分发和商业使用本项目，须保留版权声明、许可声明及第 2 条约定。第 2 条规定了针对 Anthropic 及相关主体的授权排除和权利保留</string>
 </resources>
