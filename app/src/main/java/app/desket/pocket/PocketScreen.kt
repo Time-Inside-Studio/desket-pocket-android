@@ -125,7 +125,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun PocketScreen(model: PocketViewModel) {
+internal fun PocketScreen(model: PocketViewModel, showBetaNotice: Boolean, dismissBetaNotice: () -> Unit) {
     PocketTheme(themeAccent = model.themeAccent) {
         androidx.compose.material3.Surface(
             modifier = Modifier.fillMaxSize(),
@@ -138,6 +138,16 @@ internal fun PocketScreen(model: PocketViewModel) {
                     BrandIntroOverlay(onComplete = model::markBrandIntroSeen)
                 }
             }
+        }
+        if (showBetaNotice && !model.showBrandIntro) {
+            AlertDialog(
+                onDismissRequest = dismissBetaNotice,
+                title = { Text(stringResource(R.string.beta_notice_title)) },
+                text = { Text(stringResource(R.string.beta_notice_description), Modifier.verticalScroll(rememberScrollState())) },
+                confirmButton = {
+                    TextButton(onClick = dismissBetaNotice) { Text(stringResource(R.string.beta_notice_confirm)) }
+                },
+            )
         }
     }
 }

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Desket Pocket</string>
+    <string name="beta_notice_title">测试版说明</string>
+    <string name="beta_notice_description">该版本为测试版本，不作为正式发布版本质量呈现，可能会有较多 Bug，欢迎反馈使用问题。\n本项目免费开源，如果您付费购买，请立刻举报其来源！\n正式公开发布前请不要随意传播，感谢理解！</string>
+    <string name="beta_notice_confirm">我知道了</string>
     <string name="model_guide_title">模型配置引导</string>
     <string name="model_guide_detail">推荐为聊天选择主力模型，为对话辅助选择轻量模型</string>
     <string name="model_guide_primary">主力生成模型</string>

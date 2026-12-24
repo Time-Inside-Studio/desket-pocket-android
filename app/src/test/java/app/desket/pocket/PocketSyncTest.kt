@@ -19,6 +19,65 @@ import org.junit.rules.TemporaryFolder
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun keysFollowMatchingProvidersOnlyAndDoNotRepeat() = runBlocking {
+        val base = "https://example.test/v1"
+        var version = ""
+        var remoteVersion = "0"
+        var writes = 0
+        var reads = 0
+        fun endpoint(remote: Boolean, request: JSONObject): JSONObject {
+            val current = if (remote) remoteVersion else version
+            return when (request.getString("op")) {
+                "index" -> json("providers" to JSONArray().put(json("id" to "shared", "baseUrl" to base, "version" to current))
+                    .put(json("id" to "other", "baseUrl" to if (remote) base else "https://other.example/v1", "version" to current)))
+                "get" -> {
+                    assertEquals("shared", request.getString("id"))
+                    assertEquals(current, request.getString("version"))
+                    reads++
+                    if (reads == 3) json("clear" to true) else json("apiKey" to "fixture")
+                }
+                "put" -> {
+                    assertEquals("shared", request.getString("id"))
+                    assertEquals(current, request.getString("expected"))
+                    assertEquals(reads == 3, request.optBoolean("clear"))
+                    if (remote) remoteVersion = request.getString("version") else version = request.getString("version")
+                    writes++
+                    json("state" to "applied")
+                }
+                else -> error("unexpected operation")
+            }
+        }
+        suspend fun sync() = reconcileModelKeys({ endpoint(false, it) }, { endpoint(true, it) })
+        sync(); sync()
+        assertEquals(1, writes)
+        version = nextKeyVersion(version)
+        sync()
+        assertEquals(version, remoteVersion)
+        remoteVersion = nextKeyVersion(version)
+        sync(); sync()
+        assertEquals(remoteVersion, version)
+        assertEquals(3, writes)
+        assertEquals(3, reads)
+    }
+
+    @Test fun modelProvidersKeepIdentityProtectValidServicesAndMergeIndependently() {
+        fun row(id: String, name: String = id) = json("id" to id, "name" to name, "model" to "chat",
+            "baseUrl" to "https://example.test/v1", "memoryModel" to "memory", "enabled" to true, "hasKey" to true, "apiKey" to "fixture")
+        fun model(vararg rows: JSONObject) = portableModel(row("b").put("activeProviderId", "b").put("providers", JSONArray(rows.toList())))
+        val one = model(row("b"))
+        assertEquals(1, one.getJSONArray("providers").length())
+        assertFalse(one.toString().contains("Key"))
+        val empty = json("baseUrl" to "", "model" to "chat", "memoryModel" to "", "enabled" to false)
+        assertEquals(SyncDirection.PUSH, syncDirection("model", one, empty, syncHash(one)))
+        assertEquals(SyncDirection.PULL, syncDirection("model", empty, one, syncHash(one)))
+        val previous = fieldHashes(model(row("a"), row("b")))
+        fun merge(left: JSONObject, right: JSONObject) = mergeSnapshot("model", left, right, previous, false)
+        assertEquals(syncHash(model(row("b"), row("c"))), syncHash(merge(one, model(row("a"), row("b"), row("c")))!!))
+        assertEquals("b", merge(model(row("a", "A"), row("b")), model(row("a"), row("b", "B")))!!.getString("activeProviderId"))
+        assertEquals(null, merge(model(row("a", "A"), row("b")), model(row("a", "B"), row("b"))))
+        assertThrows(IllegalArgumentException::class.java) { model(row("b"), row("b")) }
+    }
+
     @Test fun eventsPreferLanAndDeduplicateAuthenticatedLinks() {
         val events = DeviceEvents()
         val lan = Any()
@@ -298,6 +357,20 @@ class PocketSyncTest {
             assertEquals(true, same.getBoolean("unchanged"))
             assertFalse(same.has("value"))
             for (key in model.keys()) assertEquals(model.get(key), saved.get(key))
+            val row = JSONObject(model.toString()).put("id", "legacy").put("name", "Demo").put("hasKey", true)
+            val one = portableModel(JSONObject(model.toString()).put("activeProviderId", "legacy").put("providers", JSONArray().put(row)))
+            val updated = peer.request("apply", json("scope" to scope.getJSONObject("scope"), "revision" to current, "value" to one))
+            assertEquals("applied", updated.getString("state"))
+            val roundTrip = peer.request("read", json("scope" to scope.getJSONObject("scope"))).getJSONObject("value")
+            assertEquals(syncHash(one), syncHash(roundTrip))
+            val keyScope = json("id" to one.getString("activeProviderId"), "baseUrl" to model.getString("baseUrl"))
+            val initial = peer.request("modelkeys", json("op" to "index")).rows("providers").single()
+            assertEquals("", initial.getString("version"))
+            val version = nextKeyVersion("")
+            val put = JSONObject(keyScope.toString()).put("op", "put").put("expected", "").put("version", version).put("apiKey", "fixture")
+            assertEquals("applied", peer.request("modelkeys", put).getString("state"))
+            assertEquals("fixture", peer.request("modelkeys", keyScope.put("op", "get").put("version", version)).getString("apiKey"))
+            assertFalse(peer.request("read", json("scope" to scope.getJSONObject("scope"))).toString().contains("fixture"))
             val profiles = json("kind" to "summaries", "characterId" to "test.role", "version" to "1.0.0")
             val previous = peer.request("revision", json("scope" to profiles)).getString("revision")
             val summary = json("rows" to JSONArray().put(json("id" to "default", "summary" to "相约海边")))

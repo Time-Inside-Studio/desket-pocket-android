@@ -87,6 +87,7 @@ internal class PocketListener(private val context: Context, private val scope: C
     private var inviting = false
     private var expiry: Job? = null
     private var scopes = emptySet<String>()
+    private var allowCredentials = false
     private var pending: JSONObject? = null
     private val outcomes = mutableMapOf<String, JSONObject>()
     var preview by mutableStateOf("")
@@ -291,6 +292,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         }
         if (active || !invite && devices.isEmpty() && outboundCount() == 0) return
         val epoch = ++generation
+        allowCredentials = "credentials" in allowed
         scopes = allowed - "credentials"
         active = true
         job = scope.launch(Dispatchers.IO) {
@@ -564,12 +566,25 @@ internal class PocketListener(private val context: Context, private val scope: C
                 changed()
                 relay(null)
             }
-            return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray(scopes.toList()), "automatic" to true,
-            "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction", "objects")))
+            return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray((if (allowCredentials) scopes + "credentials" else scopes).toList()), "automatic" to true,
+            "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction", "objects", "modelKeysV1")))
         }
         if (route == "changes") {
             withTimeoutOrNull(85000L) { revision.first { it != body.getString("cursor") } }
             return json("cursor" to revision.value)
+        }
+        if (route == "modelkeys") {
+            check(allowCredentials && "model" in scopes) { "模型密钥同步已关闭" }
+            val request = json("route" to route, "owner" to selected, "epoch" to epoch, "body" to body)
+            return try {
+                val result = dispatch(request)
+                check(accepts(request))
+                if (body.optString("op") == "put") {
+                    changed("model", selected)
+                    relay("model")
+                }
+                result
+            } catch (_: Exception) { error("模型服务或密钥已变化，请稍后同步") }
         }
         if (route == "status" || route == "cancel") {
             val id = body.getString("id")

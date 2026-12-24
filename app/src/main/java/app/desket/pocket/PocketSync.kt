@@ -17,6 +17,40 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Empty means unconfigured. Legacy keys share version 0 until an explicit edit or clear.
+private val keyVersionFormat = Regex("[1-9][0-9]{12}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+internal fun validKeyVersion(version: String) = version == "0" || keyVersionFormat.matches(version)
+internal fun nextKeyVersion(previous: String): String {
+    val millis = maxOf(System.currentTimeMillis(), (previous.take(13).toLongOrNull() ?: 0L) + 1L)
+    return millis.toString() + "-" + java.util.UUID.randomUUID()
+}
+
+internal suspend fun reconcileModelKeys(local: suspend (JSONObject) -> JSONObject, remote: suspend (JSONObject) -> JSONObject) {
+    val rows = local(json("op" to "index")).rows("providers")
+    if (rows.isEmpty()) return
+    val other = remote(json("op" to "index")).rows("providers")
+    for (row in rows) {
+        val id = row.getString("id")
+        val base = row.getString("baseUrl")
+        val match = other.singleOrNull { it.getString("id") == id && it.getString("baseUrl") == base } ?: continue
+        val here = row.getString("version")
+        val there = match.getString("version")
+        if (here == there) continue
+        val latest = maxOf(here, there)
+        val expected = minOf(here, there)
+        require(validKeyVersion(latest) && (expected.isEmpty() || validKeyVersion(expected)))
+        val source = if (here > there) local else remote
+        val target = if (here > there) remote else local
+        val payload = source(json("op" to "get", "id" to id, "baseUrl" to base, "version" to latest))
+        val put = json("op" to "put", "id" to id, "baseUrl" to base, "version" to latest, "expected" to expected)
+        if (payload.optBoolean("clear")) put.put("clear", true) else put.put("apiKey", payload.getString("apiKey"))
+        check(target(put).optString("state") == "applied") { "密钥同步未完成" }
+    }
+}
+
+internal fun portableProviderId(id: String, base: String): String =
+    if (id == "legacy") "legacy-" + base.toByteArray().sha256() else id
+
 internal fun portableModel(settings: JSONObject): JSONObject {
     val base = settings.getString("baseUrl")
     val chat = settings.getString("model")
@@ -31,8 +65,8 @@ internal fun portableModel(settings: JSONObject): JSONObject {
     }
     val result = json("baseUrl" to base, "model" to chat, "memoryModel" to memory, "enabled" to enabled)
     val providers = settings.optJSONArray("providers")
-    require(providers == null || providers.length() > 0) { "模型服务列表为空" }
-    if (providers != null && providers.length() > 1) {
+    if (providers != null && providers.length() > 0) {
+        val ids = mutableSetOf<String>()
         val clean = JSONArray()
         for (index in 0 until providers.length()) {
             val row = providers.getJSONObject(index)
@@ -41,18 +75,23 @@ internal fun portableModel(settings: JSONObject): JSONObject {
             val rowBase = row.optString("baseUrl").trim().trimEnd('/')
             val rowModel = row.optString("model").trim()
             val rowMemory = row.optString("memoryModel").trim()
-            require(id.isNotBlank() && name.length <= 80 && rowBase.length <= 500 && rowModel.length <= 500 && rowMemory.length <= 500 &&
+            if (rowBase.isEmpty() && !row.optBoolean("enabled")) continue
+            require(id.isNotBlank() && id.length <= 200 && ids.add(portableProviderId(id, rowBase)) &&
+                (!row.optBoolean("enabled") || rowModel.isNotEmpty()) && name.length <= 80 && rowBase.length <= 500 && rowModel.length <= 500 && rowMemory.length <= 500 &&
                 listOf(id, name, rowBase, rowModel, rowMemory).all { '\u0000' !in it }) { "模型服务配置无效" }
             if (rowBase.isNotEmpty()) {
                 val uri = runCatching { URI(rowBase) }.getOrNull()
                 require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
                     uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS Chat Completions 接口地址" }
             }
-            clean.put(json("id" to id, "name" to name, "baseUrl" to rowBase, "model" to rowModel,
+            clean.put(json("id" to portableProviderId(id, rowBase), "name" to name, "baseUrl" to rowBase, "model" to rowModel,
                 "memoryModel" to rowMemory, "enabled" to row.optBoolean("enabled")))
         }
-        val active = settings.optString("activeProviderId", settings.optString("providerId"))
-        require(active.isNotBlank() && (0 until clean.length()).any { clean.getJSONObject(it).getString("id") == active }) { "当前模型服务无效" }
+        if (clean.length() == 0 && base.isEmpty()) return result
+        val active = portableProviderId(settings.optString("activeProviderId", settings.optString("providerId")), base)
+        val selected = (0 until clean.length()).map { clean.getJSONObject(it) }.firstOrNull { it.getString("id") == active }
+        require(selected != null && selected.getString("baseUrl") == base.trimEnd('/') && selected.getString("model") == chat.trim() &&
+            selected.getString("memoryModel") == memory.trim() && selected.getBoolean("enabled") == enabled) { "当前模型服务无效" }
         result.put("activeProviderId", active).put("providers", clean)
     }
     return result
@@ -69,7 +108,7 @@ internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONO
             portableModel(incoming)
             val providerText = incoming.optJSONArray("providers")?.let { "，共 ${it.length()} 个模型服务" }.orEmpty()
             listOf(change("服务地址", "baseUrl"), change("聊天模型", "model"), change("记忆模型", "memoryModel"),
-                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"}$providerText，使用手机已有密钥").joinToString("\n")
+                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"}$providerText").joinToString("\n")
         }
         "preferences" -> listOf(change("称呼", "address"), change("关系", "relationship"),
             change("口头禅", "catchphrase"), change("备注", "notes")).joinToString("\n")
@@ -99,7 +138,7 @@ internal fun syncHash(value: JSONObject) = canonical(value).toByteArray().sha256
 
 private fun fields(value: JSONObject) = buildMap<String, Any> {
     for (key in value.keys()) {
-        if (key == "rows" || key == "entries") {
+        if (key == "rows" || key == "entries" || key == "providers") {
             val rows = value.getJSONArray(key)
             for (index in 0 until rows.length()) {
                 val row = rows.getJSONObject(index)
@@ -150,17 +189,34 @@ internal fun mergeSnapshot(
         return if (syncHash(local) >= syncHash(remote)) local else remote
     }
     if (kind == "model") {
-        fun blank(v: JSONObject) = v.optString("baseUrl").isEmpty() && v.optString("model").isEmpty() &&
-            v.optString("memoryModel").isEmpty() && !v.optBoolean("enabled")
-        if (blank(local)) return remote
-        if (blank(remote)) return local
+        if (local.optString("baseUrl").isEmpty()) return remote
+        if (remote.optString("baseUrl").isEmpty()) return local
+        if (local.has("providers") && remote.has("providers")) {
+            val a = fields(local)
+            val b = fields(remote)
+            val providers = mutableListOf<JSONObject>()
+            for (key in (a.keys + b.keys).filter { it.startsWith(":") }.sorted()) {
+                val x = a[key] as? JSONObject
+                val y = b[key] as? JSONObject
+                val old = previous?.optString(key)
+                val row = when {
+                    x != null && y != null && syncHash(x) == syncHash(y) -> x
+                    x != null && syncHash(x) == old -> y
+                    y != null && syncHash(y) == old -> x
+                    x == null || y == null -> x ?: y
+                    else -> return null
+                }
+                if (row != null) providers.add(row)
+            }
+            val ids = listOf(local, remote).map { it.getString("activeProviderId") }.sorted()
+            val preferred = ids.firstOrNull { fieldHash(it) != previous?.optString("activeProviderId") } ?: ids.first()
+            val active = providers.firstOrNull { it.getString("id") == preferred } ?: providers.firstOrNull() ?: return null
+            return portableModel(JSONObject(active.toString()).put("activeProviderId", active.getString("id"))
+                .put("providers", JSONArray(providers)))
+        }
         if (local.has("providers") || remote.has("providers")) {
-            val left = local.optJSONArray("providers")?.let(::fieldHash)
-            val right = remote.optJSONArray("providers")?.let(::fieldHash)
-            val previousProviders = previous?.opt("providers")
-            if (previousProviders != null && left == fieldHash(previousProviders)) return remote
-            if (previousProviders != null && right == fieldHash(previousProviders)) return local
-            return pickWinner(local, remote, localTime, remoteTime) as JSONObject
+            if (local.getString("baseUrl").trimEnd('/') != remote.getString("baseUrl").trimEnd('/')) return null
+            return if (local.has("providers")) local else remote
         }
         val lBase = local.optString("baseUrl").trimEnd('/')
         val rBase = remote.optString("baseUrl").trimEnd('/')
@@ -261,6 +317,11 @@ internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, 
     if (kind == "model") {
         fun normalized(v: JSONObject) = JSONObject(v.toString()).put("baseUrl", v.getString("baseUrl").trimEnd('/'))
         if (syncHash(normalized(local)) == syncHash(normalized(remote))) return SyncDirection.SAME
+        // An unbound model name is not a deletion, even when the other side matches the baseline.
+        val here = local.getString("baseUrl").isNotBlank()
+        val there = remote.getString("baseUrl").isNotBlank()
+        if (here != there) return if (here) SyncDirection.PUSH else SyncDirection.PULL
+        if (local.has("providers") != remote.has("providers")) return SyncDirection.CONFLICT
     }
     if (kind == "care" && !local.has("at") && !remote.has("at")) return SyncDirection.SAME
     val here = syncHash(local)
@@ -333,6 +394,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             else -> ""
         }
     }
+    fun modelConflict(id: String): Boolean = "model" in (if (id == selected) conflicts else members[id]?.conflicts.orEmpty())
     fun memberOnline(id: String): Boolean {
         val member = if (id == selected) this else members[id] ?: return false
         return member.wsConnected || (!member.supportsWs && member.monitor != null)
@@ -711,6 +773,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         entry: CharacterEntry?, manual: Boolean,
         read: suspend (JSONObject) -> JSONObject,
         apply: suspend (JSONObject, JSONObject, String) -> Unit,
+        modelKeys: suspend (JSONObject) -> JSONObject,
         refresh: suspend () -> Unit,
         onChange: () -> Unit,
         onProgress: (String, String, Int?, Boolean) -> Unit,
@@ -739,7 +802,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             var connected = false
             try {
                 if (checkAll) member.pendingKinds = null
-                member.reconcileMember(entry, manual, read, apply, refresh, onChange, onProgress) {
+                member.reconcileMember(entry, manual, read, apply, modelKeys, refresh, onChange, onProgress) {
                     connected = true
                     onConnected()
                 }
@@ -776,6 +839,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         manual: Boolean,
         read: suspend (JSONObject) -> JSONObject,
         apply: suspend (JSONObject, JSONObject, String) -> Unit,
+        modelKeys: suspend (JSONObject) -> JSONObject,
         refresh: suspend () -> Unit,
         onChange: () -> Unit,
         onProgress: (subtitle: String, detail: String, percent: Int?, indeterminate: Boolean) -> Unit,
@@ -813,7 +877,9 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         suspend fun attempt(label: String, action: suspend () -> Unit) {
             try { action() } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: java.io.IOException) { throw failure }
-            catch (failure: Exception) { notes.add("$label：" + (failure.message?.takeIf { it.firstOrNull()?.code in 0x4e00..0x9fff }?.take(80) ?: "等待重试")) }
+            catch (failure: Exception) {
+                if (label == "模型") conflicts = conflicts + "model"
+                notes.add("$label：" + (failure.message?.takeIf { it.firstOrNull()?.code in 0x4e00..0x9fff }?.take(80) ?: "等待重试")) }
         }
         val activeSteps = buildList {
             if (entry != null && "messages" in enabled) add("messages")
@@ -856,7 +922,10 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     SyncDirection.CONFLICT -> if (kind == "model" || entry?.key == characterKey) {
                         val merged = mergeSnapshot(kind, local, value, store.fields(key), store.baseline(key) == null,
                             remoteTime = result.optLong("updatedAt"))
-                        if (merged == null || !remote.optBoolean("automatic")) {
+                        if (merged == null && kind == "model") {
+                            conflicts = conflicts + kind
+                            notes.add("模型服务有冲突，请选择以哪台设备为准")
+                        } else if (merged == null || !remote.optBoolean("automatic")) {
                             notes.add("$label：对方设备未开启自动同步，稍后再试")
                         } else {
                             val hash = syncHash(merged)
@@ -886,6 +955,24 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             doneSteps++
         }
 
+        if ("model" in enabled && "model" !in conflicts && "credentials" in shared && automatic && remote.optBoolean("automatic") &&
+            remote.optJSONArray("capabilities")?.strings()?.contains("modelKeysV1") == true) {
+            fun verify() {
+                check(store.automatic && !store.needsReview && store.scopes.containsAll(listOf("credentials", "model")) &&
+                    !group.removed(peer.fingerprint) && store.devices().any { it.id == selected }) { "设备授权已变化" }
+            }
+            try {
+                reconcileModelKeys({ verify(); modelKeys(it) }, { body ->
+                    verify()
+                    withContext(Dispatchers.IO) { peer.request("modelkeys", body) }
+                })
+                conflicts = conflicts - "credentials"
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                conflicts = conflicts + "credentials"
+                notes.add("访问密钥尚未同步，请保持两端在线后点「立即同步」")
+            }
+        }
         val resources = enabled.intersect(setOf("characters", "collections"))
         if (resources.isNotEmpty()) {
             reportStep("检查资源包")
@@ -948,8 +1035,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
     }
 
     suspend fun run(method: String, params: JSONObject, entry: CharacterEntry?,
-                    read: suspend (JSONObject) -> JSONObject, write: suspend (JSONObject, JSONObject) -> Unit,
-                    readKey: suspend (String) -> String) {
+                    read: suspend (JSONObject) -> JSONObject, write: suspend (JSONObject, JSONObject) -> Unit) {
         message = ""
         try {
             check(!needsReview || method == "sync.options" || method == "sync.forget") { "请先确认同步范围" }
@@ -1014,18 +1100,6 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     preview = null
                     message = ""
                 }
-                "sync.credentials" -> {
-                    check(!pending && preview == null && "credentials" in scopes) { "请先开启凭据同步并处理待确认事项" }
-                    val scope = json("kind" to "model")
-                    val local = read(scope)
-                    val useSaved = params.optBoolean("useSaved")
-                    val key = if (useSaved) readKey(local.getString("baseUrl")) else params.getString("apiKey").trim()
-                    require(key.length in 1..4000 && key.none { it == '\r' || it == '\n' || it == '\u0000' }) { "密钥格式无效" }
-                    val result = exchange(address) { it.request("credentials", json("baseUrl" to local.getString("baseUrl"), "apiKey" to key)) }
-                    pendingId = result.getString("id")
-                    if (!useSaved) write(json("kind" to "credentials"), local.put("apiKey", key))
-                    message = "已发送访问密钥，请在电脑上核对服务并确认保存"
-                }
                 "sync.forget" -> {
                     val targetId = params.optString("id").takeIf { it.isNotBlank() }
                     withContext(Dispatchers.IO) {
@@ -1066,8 +1140,8 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                 }
                 "sync.apply" -> {
                     val selected = checkNotNull(preview) { "请先查看对方设备上的内容" }
-                    val local = read(selected.scope)
                     val remote = exchange(address) { it.request("revision", json("scope" to selected.scope)) }
+                    val local = read(selected.scope)
                     if (syncHash(local) != selected.localRevision || remote.getString("revision") != selected.remoteRevision) {
                         preview = null
                         error("预览后内容又有变化，请重新查看再确认")

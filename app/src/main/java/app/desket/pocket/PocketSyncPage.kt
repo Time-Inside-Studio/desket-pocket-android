@@ -81,7 +81,7 @@ private val syncScopeLabels = linkedMapOf(
     "model" to "模型设置",
     "characters" to "角色包",
     "collections" to "角色集合包",
-    "credentials" to "模型密钥",
+    "credentials" to "同步访问密钥",
 )
 
 private fun deviceTitle(rawLabel: String, platform: String): String = when (platform) {
@@ -142,6 +142,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                     DeviceMemberRow(
                         title = title,
                         subtitle = if (peer.id == model.exchangingPeer) "正在同步…"
+                        else if (model.modelConflict(peer.id)) "模型服务待确认"
                         else if (realtime || online) "已连接"
                         else model.memberDetail(peer.id).ifEmpty { "等待上线" },
                         online = online,
@@ -189,7 +190,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             Text(model.syncMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (model.syncPending) {
-            Section("等待对方确认模型密钥", "请在对方设备的「设备同步」页面确认保存新密钥") {
+            Section("等待对方确认", "请在对方设备的「设备同步」页面核对并确认") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { model.command("sync.status") }, enabled = enabled) { Text("查看结果") }
                     OutlinedButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("撤回") }
@@ -231,7 +232,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                         "messages" -> "合并最近 500 条单聊，删除仅影响本机"
                         "model" -> "聊天与整理记忆的模型接口配置"
                         "characters", "collections" -> "自动补齐角色包与合集包"
-                        "credentials" -> "访问密钥由你选择发送，接收设备确认后保存"
+                        "credentials" -> "随模型配置自动同步，包括更换和清除密钥"
                         else -> "关键词和条目自动合并"
                     }
                     SwitchRow(syncScopeLabels.getValue(kind), detail, checked = kind in scopes, enabled = canEditSettings) { checked ->
@@ -242,6 +243,30 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             if (review) {
                 Text("请核对同步内容，确认后即可开始自动同步")
                 Button(onClick = { save(confirm = true) }, enabled = canEditSettings) { Text("确认同步设置") }
+            }
+        }
+
+        if (paired && !review && "model" in scopes) {
+            Section("模型服务同步", "配对设备会自动同步双方都开启的内容") {
+                if (model.trustedPeers.size > 1) for (peer in model.trustedPeers) {
+                    val title = deviceTitle(peer.address, model.memberPlatform(peer.id))
+                    TextButton(onClick = { model.command("sync.select", json("id" to peer.id)) },
+                        enabled = ready && model.syncPreview.isBlank() && model.selectedPeer != peer.id) {
+                        Text(if (model.selectedPeer == peer.id) "已选择 $title" else "选择 $title")
+                    }
+                }
+                if ("credentials" in model.syncConflicts) Text("访问密钥尚未同步，请保持两端在线后点「立即同步」")
+                if ("model" in model.syncConflicts) Text("模型服务未同步，请核对两端地址与密钥，再选择来源")
+                if (model.syncPreview.isNotBlank()) {
+                    Text(model.syncPreview)
+                    Button(onClick = { model.command("sync.apply") }, enabled = ready) { Text("确认使用对方配置") }
+                    TextButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("取消") }
+                } else {
+                    val params = json("kind" to "model", "address" to model.syncPeer)
+                    OutlinedButton(onClick = { model.command("sync.pull", params) }, enabled = ready) { Text("查看对方配置") }
+                    OutlinedButton(onClick = { model.command("sync.push", params) },
+                        enabled = ready && model.modelSettings.optString("baseUrl").isNotEmpty()) { Text("发送本机配置供对方确认") }
+                }
             }
         }
 
@@ -256,7 +281,6 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     ConnectionSettings(model, ready)
-                    if ("credentials" in model.syncScopes) ShareKey(model, ready)
                 }
             }
         }
@@ -572,41 +596,4 @@ private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
             enabled = ready && address.isNotBlank(),
         ) { Text("验证并更新地址") }
     }
-}
-
-@Composable
-private fun ShareKey(model: PocketViewModel, ready: Boolean) {
-    var apiKey by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf<Boolean?>(null) }
-    val endpoint = model.modelSettings.optString("baseUrl")
-    Section(
-        title = "共享模型密钥",
-        detail = "发送后需在对方设备确认",
-        tip = "两台设备需使用同一个聊天服务，对方手动确认后才会写入本机安全凭据库",
-    ) {
-        if (endpoint.startsWith("https://")) {
-            Text(endpoint, style = MaterialTheme.typography.bodySmall)
-            if (model.modelSettings.optBoolean("hasKey")) {
-                Button(onClick = { confirm = true }, enabled = ready) { Text("发送已保存的密钥") }
-            }
-            EditorField("新密钥", apiKey, { apiKey = it }, 2000, secret = true)
-            OutlinedButton(onClick = { confirm = false }, enabled = ready && apiKey.isNotBlank()) { Text("保存并发送新密钥") }
-        } else Text("请先在「AI 聊天服务」设置聊天服务")
-    }
-    val useSaved = confirm
-    if (useSaved != null) AlertDialog(
-        onDismissRequest = { confirm = null },
-        title = { Text("发送访问密钥？") },
-        text = { Text(if (useSaved) "将向当前设备发送本机已保存的访问密钥，对方确认后保存" else "本机将保存并使用新密钥，对方确认后保存") },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (model.command("sync.credentials", json("apiKey" to apiKey, "useSaved" to useSaved))) apiKey = ""
-                    confirm = null
-                },
-                enabled = ready && (useSaved || apiKey.isNotBlank()),
-            ) { Text("确认发送") }
-        },
-        dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
-    )
 }

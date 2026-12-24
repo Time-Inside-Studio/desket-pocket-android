@@ -563,6 +563,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val syncNeedsReview get() = sync.needsReview
     val syncLast get() = sync.last
     val syncConflicts get() = sync.conflicts
+    fun modelConflict(id: String) = sync.modelConflict(id)
     var syncRunning by mutableStateOf(false)
         private set
     private var syncing: Job? = null
@@ -621,6 +622,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     manual,
                     read = { queued("sync.snapshot", json("scope" to it)) },
                     apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
+                    modelKeys = { queued("sync.keys", it) },
                     refresh = { queued("sync.library"); receivedChanges() },
                     onChange = { receivedChanges("groups") },
                     onProgress = { subtitle, detail, percent, indeterminate ->
@@ -1235,19 +1237,37 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private suspend fun writeSync(scope: JSONObject, value: JSONObject) {
         val kind = scope.getString("kind")
+        if (kind == "model") {
+            check(value.optString("baseUrl").isNotEmpty() || modelSettings.optString("baseUrl").isEmpty()) {
+                "对方未配置模型服务，已保留本机设置"
+            }
+        }
         if (kind == "model" && value.has("providers")) {
             execute(Command("model.import", value))
-        } else if (kind == "model" || kind == "credentials") {
+        } else if (kind == "model") {
             check(!modelSettings.optBoolean("hasKey") || modelSettings.getString("baseUrl") == value.getString("baseUrl")) {
                 "接口地址已改变，请先在链接与模型中清除旧密钥，或手动配置新服务"
             }
-            val key = if (kind == "credentials") value.getString("apiKey") else ""
-            execute(Command("model.save", portableModel(value).put("apiKey", key).put("clear", false)))
+            execute(Command("model.save", portableModel(value).put("apiKey", "").put("clear", false)))
         } else {
             val result = checkNotNull(engine).call("sync.apply", json("scope" to scope, "value" to value))
             applyResult(checkNotNull(engine), result)
             clearInspection()
         }
+    }
+
+    private suspend fun exchangeModelKey(body: JSONObject): JSONObject {
+        check(unlocked && sync.automatic && !sync.needsReview && sync.scopes.containsAll(listOf("credentials", "model"))) {
+            "模型密钥同步已关闭"
+        }
+        val result = withContext(Dispatchers.IO) { connection.exchangeKey(body) }
+        if (body.getString("op") == "put") {
+            modelSettings = connection.view()
+            availableModels = emptyList()
+            engine?.call("model.settings", modelSettings)?.let(::accept)
+            textEngine?.call("model.settings", modelSettings)?.let(::acceptChat)
+        }
+        return result
     }
 
     private suspend fun syncLocal(command: Command): JSONObject {
@@ -1306,10 +1326,20 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     editor.use { it.call(command.method, params) }
                 }
             }
+            "sync.keys" -> {
+                val result = exchangeModelKey(command.params)
+                if (command.params.optString("op") == "put") receivedChanges("model")
+                return result
+            }
             "sync.peer" -> {
                 check(foreground && unlocked && receiver.accepts(command.params)) { "接收已结束" }
                 val route = command.params.optString("route")
                 val body = command.params.optJSONObject("body")
+                if (route == "modelkeys") {
+                    val response = exchangeModelKey(checkNotNull(body))
+                    check(foreground && unlocked && receiver.accepts(command.params)) { "接收已结束" }
+                    return response
+                }
                 if (route != "groups" && body?.optJSONObject("scope")?.optString("kind") == "model") {
                     val target = body.getJSONObject("scope")
                     val value = readSync(target)
@@ -1410,9 +1440,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             syncSchedule.pause()
             syncing?.cancelAndJoin()
             try {
-                sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync) { base ->
-                    withContext(Dispatchers.IO) { connection.savedKey(base) }
-                }
+                sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
+                if (command.method == "sync.apply") receivedChanges("model")
                 if (command.method in setOf("sync.pair", "sync.select", "sync.options", "sync.forget")) {
                     if (command.method != "sync.select") { receiver.stop(); resumeReceiver() }
                     if (receiver.active) receiver.changed()

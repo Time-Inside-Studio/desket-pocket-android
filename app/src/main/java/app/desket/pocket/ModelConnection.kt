@@ -62,7 +62,7 @@ internal class ModelConnection(context: Context) {
         return rows.firstOrNull { it.optString("id") == active } ?: rows.firstOrNull()
     }
 
-    private fun providerView(row: JSONObject): JSONObject = JSONObject(row.toString()).put("hasKey", hasKey(row.optString("id")))
+    private fun providerView(row: JSONObject): JSONObject = JSONObject(row.toString()).apply { remove("modelKeyVersion") }.put("hasKey", hasKey(row.optString("id")))
 
     private fun persist(rows: List<JSONObject>, activeId: String, editor: android.content.SharedPreferences.Editor = settings.edit()): JSONObject {
         val active = rows.firstOrNull { it.optString("id") == activeId } ?: rows.firstOrNull()
@@ -96,10 +96,44 @@ internal class ModelConnection(context: Context) {
             .put("providers", JSONArray(rows.map(::providerView)))
     }
 
-    fun savedKey(expectedBase: String): String {
-        val active = activeProvider() ?: error("请先保存模型服务")
-        check(active.optString("baseUrl") == expectedBase) { "模型服务已更改，请重新选择" }
-        return readKey(active.optString("id")) ?: error("请先保存访问密钥")
+    private fun version(row: JSONObject): String = row.optString("modelKeyVersion").ifEmpty {
+        if (hasKey(row.getString("id"))) "0" else ""
+    }
+
+    fun exchangeKey(body: JSONObject): JSONObject {
+        val rows = providers()
+        val available = rows.filter { it.optString("baseUrl").isNotEmpty() }
+        fun portable(row: JSONObject) = portableProviderId(row.getString("id"), row.getString("baseUrl"))
+        if (body.getString("op") == "index") return json("providers" to JSONArray(available.map { row ->
+            json("id" to portable(row), "baseUrl" to row.getString("baseUrl"), "version" to version(row))
+        }))
+        val target = available.singleOrNull { portable(it) == body.getString("id") && it.getString("baseUrl") == body.getString("baseUrl") }
+            ?: error("模型服务已更改")
+        origin(target.getString("baseUrl"))
+        val id = target.getString("id")
+        val previous = version(target)
+        val next = body.getString("version")
+        require(validKeyVersion(next)) { "密钥版本无效" }
+        if (body.getString("op") == "get" && previous == next) {
+            if (!hasKey(id)) return json("clear" to true)
+            val key = readKey(id)
+            check(!key.isNullOrBlank()) { "本机密钥不可用" }
+            return json("apiKey" to key)
+        }
+        check(body.getString("op") == "put" && body.getString("expected") == previous && next > previous) { "密钥版本已变化" }
+        val changes = settings.edit()
+        if (body.optBoolean("clear")) {
+            require(!body.has("apiKey") && next != "0")
+            changes.remove(providerKey(id))
+            if (id == "legacy") changes.remove("secret")
+        } else {
+            val key = body.getString("apiKey")
+            require(key.isNotBlank() && key.length <= 4000 && key.none { it == '\r' || it == '\n' || it == '\u0000' }) { "密钥格式无效" }
+            changes.putString(providerKey(id), secretFor(id).encrypt(key))
+        }
+        target.put("modelKeyVersion", next)
+        persist(rows, checkNotNull(activeProvider(rows)).getString("id"), changes)
+        return json("state" to "applied")
     }
 
     fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?,
@@ -126,6 +160,8 @@ internal class ModelConnection(context: Context) {
         }
         target.put("name", providerName?.trim().orEmpty().ifBlank { target.optString("name", "当前服务") })
             .put("baseUrl", base).put("model", name).put("memoryModel", memoryModel.trim()).put("enabled", enabled)
+        if (clear || typed.isNotEmpty()) target.put("modelKeyVersion", nextKeyVersion(version(target)))
+        else if (old != base) target.remove("modelKeyVersion")
         val next = rows.filterNot { it.optString("id") == id }.toMutableList().apply { add(target) }
         val changes = settings.edit()
         if (streaming != null) changes.putBoolean("streaming", streaming)
@@ -142,25 +178,27 @@ internal class ModelConnection(context: Context) {
     fun importPortable(value: JSONObject): JSONObject {
         val incoming = value.optJSONArray("providers")
         if (incoming == null) return save(value.getString("baseUrl"), value.getString("model"), value.getString("memoryModel"), value.getBoolean("enabled"), "", false, null)
+        val clean = portableModel(value)
+        val rows = clean.rows("providers")
+        require(rows.isNotEmpty() && rows.size == incoming.length()) { "模型服务列表无效" }
         val local = providers()
-        val next = mutableListOf<JSONObject>()
-        for (index in 0 until incoming.length()) {
-            val item = incoming.getJSONObject(index)
-            val base = item.optString("baseUrl").trim().trimEnd('/')
-            val id = item.optString("id").ifBlank { java.util.UUID.randomUUID().toString() }
-            if (base.isNotEmpty()) origin(base)
-            val match = local.firstOrNull { it.optString("id") == id }
-                ?: local.filter { base.isNotEmpty() && it.optString("baseUrl").trimEnd('/') == base }.singleOrNull()
-            next += json("id" to (match?.optString("id") ?: id), "name" to item.optString("name", "模型服务"),
-                "baseUrl" to base, "model" to item.optString("model"), "memoryModel" to item.optString("memoryModel"),
-                "enabled" to item.optBoolean("enabled"))
+        val requested = clean.getString("activeProviderId")
+        var active = ""
+        val next = rows.map { item ->
+            val base = item.getString("baseUrl")
+            val id = item.getString("id")
+            val match = local.firstOrNull { portableProviderId(it.getString("id"), it.getString("baseUrl")) == id }
+            val localId = match?.getString("id") ?: id
+            check(!hasKey(localId) || match?.optString("baseUrl") == base) { "服务地址已变化，请先核对本机访问密钥" }
+            if (match?.optString("baseUrl") == base && match.has("modelKeyVersion")) {
+                item.put("modelKeyVersion", match.getString("modelKeyVersion"))
+            }
+            if (id == requested) active = localId
+            item.put("id", localId)
         }
-        val requested = value.optString("activeProviderId")
-        val activeBase = (0 until incoming.length()).asSequence().map { incoming.getJSONObject(it) }
-            .firstOrNull { it.optString("id") == requested }?.optString("baseUrl").orEmpty()
-        val active = next.firstOrNull { it.optString("id") == requested }?.optString("id")
-            ?: next.firstOrNull { activeBase.isNotEmpty() && it.optString("baseUrl").trimEnd('/') == activeBase.trimEnd('/') }?.optString("id")
-            ?: next.firstOrNull { it.optBoolean("enabled") }?.optString("id") ?: next.firstOrNull()?.optString("id").orEmpty()
+        check(local.none { old -> hasKey(old.getString("id")) && next.none { it.getString("id") == old.getString("id") } }) {
+            "本机仍保存该服务的访问密钥，请先核对"
+        }
         return persist(next, active)
     }
 

@@ -82,7 +82,7 @@ console.log(JSON.stringify(Array.from(boundCodeBytes(started.invite))));
 for await (const line of console) {
   if (line === 'quit') break;
   if (line === 'confirm') {
-    await sync.command('pocket-options', { scopes: ['model', 'messages', 'groups', 'summaries', 'memories', 'characters'], automatic: true });
+    await sync.command('pocket-options', { scopes: ['model', 'credentials', 'messages', 'groups', 'summaries', 'memories', 'characters'], automatic: true });
     console.log('confirmed');
     continue;
   }

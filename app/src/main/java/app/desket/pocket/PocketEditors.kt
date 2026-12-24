@@ -1516,8 +1516,9 @@ internal fun ModelPage(model: PocketViewModel) {
     var clear by rememberSaveable { mutableStateOf(false) }
     var memory by rememberSaveable { mutableStateOf(false) }
     var test by rememberSaveable { mutableStateOf(false) }
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    var guideStep by rememberSaveable { mutableStateOf(0) }
     var guideMode by rememberSaveable { mutableStateOf("") }
-    var guideUseMain by rememberSaveable { mutableStateOf("") }
     var guideSecondary by rememberSaveable { mutableStateOf("") }
     var providerId by rememberSaveable { mutableStateOf(saved.optString("activeProviderId")) }
     var providerName by rememberSaveable { mutableStateOf(saved.optString("providerName", "当前服务")) }
@@ -1574,9 +1575,10 @@ internal fun ModelPage(model: PocketViewModel) {
         }
         Section(
             title = "1. 服务连接",
-            detail = "密钥仅保存在本机安全凭据库",
+            detail = if (model.hasSyncGroup && model.syncAutomatic && model.syncScopes.containsAll(listOf("model", "credentials")))
+                "更换或清除密钥会同步到已开启密钥同步的配对设备" else "密钥加密保存在本机",
             badge = if (serviceSaved) "已保存" else "待保存",
-            tip = "支持兼容 OpenAI 协议的聊天服务，访问密钥仅加密保存在本机安全凭据库（Android Keystore）",
+            tip = "支持兼容 OpenAI 协议的聊天服务，访问密钥加密保存在各设备的安全凭据库",
             tipRich = true,
         ) {
             EditorField("服务名称", providerName, { providerName = it }, 80, placeholder = "例如：主力服务")
@@ -1587,16 +1589,16 @@ internal fun ModelPage(model: PocketViewModel) {
             EditorField("服务地址", address, { address = it }, 500, placeholder = "https://api.example.com/v1")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("访问密钥", style = MaterialTheme.typography.labelLarge)
-                InfoTip("访问密钥", "仅加密保存在本机系统凭据库（Android Keystore），不会写入日志或诊断报告；更换服务地址后建议重新填写")
+                InfoTip("访问密钥", "访问密钥保存在系统安全凭据库，不会写入日志或诊断报告。可在「设备同步」关闭访问密钥同步")
             }
             EditorField(
-                label = if (saved.optBoolean("hasKey")) "访问密钥（已保存，留空则保持不变）" else "访问密钥",
+                label = if (providerId.isNotEmpty() && saved.optBoolean("hasKey")) "访问密钥（已保存，留空则保持不变）" else "访问密钥",
                 value = key,
                 update = { key = it },
                 limit = 4000,
                 secret = true,
             )
-            if (saved.optBoolean("hasKey")) {
+            if (providerId.isNotEmpty() && saved.optBoolean("hasKey")) {
                 Toggle("清除已保存密钥", clear) { clear = it }
             }
             Button(
@@ -1623,47 +1625,20 @@ internal fun ModelPage(model: PocketViewModel) {
         }
 
         Section(
-            title = stringResource(R.string.model_guide_title),
-            detail = stringResource(R.string.model_guide_detail),
-        ) {
-            EditorField(stringResource(R.string.model_guide_primary), name, { name = it }, 500)
-            Text(stringResource(R.string.model_guide_one_question), style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = guideMode == "one", onClick = { guideMode = "one" },
-                    enabled = enabled, label = { Text(stringResource(R.string.model_guide_yes)) })
-                FilterChip(selected = guideMode == "two", onClick = { guideMode = "two" },
-                    enabled = enabled, label = { Text(stringResource(R.string.model_guide_no)) })
-            }
-            if (guideMode == "one") {
-                Text(stringResource(R.string.model_guide_assist_question), style = MaterialTheme.typography.labelLarge)
-                Text(stringResource(R.string.model_guide_single_help), style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = guideUseMain == "yes", onClick = { guideUseMain = "yes" },
-                        enabled = enabled, label = { Text(stringResource(R.string.model_guide_yes)) })
-                    FilterChip(selected = guideUseMain == "no", onClick = { guideUseMain = "no" },
-                        enabled = enabled, label = { Text(stringResource(R.string.model_guide_no)) })
-                }
-            } else if (guideMode == "two") {
-                EditorField(stringResource(R.string.model_guide_secondary), guideSecondary, { guideSecondary = it }, 500,
-                    supporting = stringResource(R.string.model_guide_secondary_help))
-            }
-            Button(
-                onClick = { model.command("model.guide", json(
-                    "baseUrl" to service, "model" to name, "mode" to guideMode,
-                    "providerId" to providerId, "providerName" to providerName,
-                    "assistEnabled" to (guideMode == "two" || guideUseMain == "yes"),
-                    "assistModel" to if (guideMode == "two") guideSecondary else "",
-                )) },
-                enabled = enabled && serviceSaved && name.isNotBlank() &&
-                    (guideMode == "one" && guideUseMain.isNotEmpty() || guideMode == "two" && guideSecondary.isNotBlank()),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.model_guide_save)) }
-        }
-
-        Section(
             title = "2. 用途与模型配置",
             detail = if (serviceSaved) service else "请先在上方保存服务配置",
         ) {
+            FilledTonalButton(
+                onClick = {
+                    guideStep = 0
+                    guideMode = ""
+                    showGuide = true
+                },
+                enabled = enabled && serviceSaved,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+            ) { Text(stringResource(R.string.model_guide_title)) }
+
             Toggle("启用文字聊天模型", active) { active = it }
 
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -1753,6 +1728,191 @@ internal fun ModelPage(model: PocketViewModel) {
 
         AssistSettings(model, enabled, serviceSaved)
         ProactiveSettings(model, enabled)
+    }
+
+    if (showGuide) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showGuide = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.model_guide_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${guideStep + 1}/3",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                AnimatedContent(targetState = guideStep, label = "model-guide-step") { step ->
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        when (step) {
+                            0 -> {
+                                Text(
+                                    stringResource(R.string.model_guide_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                EditorField(stringResource(R.string.model_guide_primary), name, { name = it }, 500)
+                                if (model.availableModels.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        for (value in model.availableModels.take(12)) {
+                                            FilterChip(
+                                                selected = value == name,
+                                                onClick = { name = value },
+                                                enabled = enabled,
+                                                label = { Text(value) },
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    Button(
+                                        onClick = { guideStep = 1 },
+                                        enabled = enabled && name.isNotBlank(),
+                                    ) { Text("下一步") }
+                                }
+                            }
+                            1 -> {
+                                Text(
+                                    stringResource(R.string.model_guide_one_question),
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    stringResource(R.string.model_guide_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            guideMode = "two"
+                                            guideStep = 2
+                                        },
+                                        enabled = enabled,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(stringResource(R.string.model_guide_no)) }
+                                    Button(
+                                        onClick = {
+                                            guideMode = "one"
+                                            guideStep = 2
+                                        },
+                                        enabled = enabled,
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(stringResource(R.string.model_guide_yes)) }
+                                }
+                                TextButton(onClick = { guideStep = 0 }) { Text("上一步") }
+                            }
+                            else -> {
+                                if (guideMode == "one") {
+                                    Text(
+                                        stringResource(R.string.model_guide_assist_question),
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Text(
+                                        stringResource(R.string.model_guide_single_help),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                showGuide = false
+                                                model.command("model.guide", json(
+                                                    "baseUrl" to service, "model" to name, "mode" to "one",
+                                                    "providerId" to providerId, "providerName" to providerName,
+                                                    "assistEnabled" to false, "assistModel" to "",
+                                                ))
+                                            },
+                                            enabled = enabled && serviceSaved && name.isNotBlank(),
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text(stringResource(R.string.model_guide_no)) }
+                                        Button(
+                                            onClick = {
+                                                showGuide = false
+                                                model.command("model.guide", json(
+                                                    "baseUrl" to service, "model" to name, "mode" to "one",
+                                                    "providerId" to providerId, "providerName" to providerName,
+                                                    "assistEnabled" to true, "assistModel" to "",
+                                                ))
+                                            },
+                                            enabled = enabled && serviceSaved && name.isNotBlank(),
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text(stringResource(R.string.model_guide_yes)) }
+                                    }
+                                    TextButton(onClick = { guideStep = 1 }) { Text("上一步") }
+                                } else {
+                                    EditorField(
+                                        stringResource(R.string.model_guide_secondary),
+                                        guideSecondary,
+                                        { guideSecondary = it },
+                                        500,
+                                        supporting = stringResource(R.string.model_guide_secondary_help),
+                                    )
+                                    if (model.availableModels.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            for (value in model.availableModels.take(12)) {
+                                                FilterChip(
+                                                    selected = value == guideSecondary,
+                                                    onClick = { guideSecondary = value },
+                                                    enabled = enabled,
+                                                    label = { Text(value) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(onClick = { guideStep = 1 }) { Text("上一步") }
+                                        Button(
+                                            onClick = {
+                                                showGuide = false
+                                                model.command("model.guide", json(
+                                                    "baseUrl" to service, "model" to name, "mode" to "two",
+                                                    "providerId" to providerId, "providerName" to providerName,
+                                                    "assistEnabled" to true, "assistModel" to guideSecondary,
+                                                ))
+                                            },
+                                            enabled = enabled && serviceSaved && name.isNotBlank() && guideSecondary.isNotBlank(),
+                                        ) { Text(stringResource(R.string.model_guide_save)) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (test) {

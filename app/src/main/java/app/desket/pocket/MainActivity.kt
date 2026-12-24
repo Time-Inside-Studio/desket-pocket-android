@@ -6,15 +6,27 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+
+// Set to false when the beta notice is no longer needed.
+private const val SHOW_BETA_NOTICE = true
 
 class PocketApplication : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     internal val companionTimer by lazy { CompanionTimer(this) }
     internal val liveUpdates by lazy { CompanionLiveUpdates(this) }
     private val clients = mutableSetOf<Any>()
+    internal var showBetaNotice by mutableStateOf(SHOW_BETA_NOTICE)
+        private set
+
+    internal fun dismissBetaNotice() {
+        showBetaNotice = false
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -40,7 +52,8 @@ class MainActivity : ComponentActivity() {
         pocket = (application as PocketApplication).acquire(this)
         if (savedInstanceState == null) handleIntent(intent)
         enableEdgeToEdge()
-        setContent { PocketScreen(pocket) }
+        val pocketApplication = application as PocketApplication
+        setContent { PocketScreen(pocket, pocketApplication.showBetaNotice, pocketApplication::dismissBetaNotice) }
     }
 
     override fun onNewIntent(intent: Intent) {
