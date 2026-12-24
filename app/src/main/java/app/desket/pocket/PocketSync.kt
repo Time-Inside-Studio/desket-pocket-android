@@ -251,7 +251,8 @@ internal val allSyncScopes = scopeSections.values.flatten().toSet()
 internal fun sharedSyncScopes(previous: List<Set<String>>) = previous.fold(allSyncScopes) { a, b -> a.intersect(b) }
 
 internal class PocketSync(private val context: Context, private val store: PeerStore = PeerStore(context),
-                          val groups: GroupHistory = GroupHistory(context)) {
+                          val groups: GroupHistory = GroupHistory(context),
+                          val events: DeviceEvents = DeviceEvents()) {
     private val group = PocketGroup(context)
     val groupId get() = group.id
     private var meshBusy = false
@@ -313,6 +314,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
     var wsConnected by mutableStateOf(false)
         private set
     private var watchVersion = 0
+    private var lastNotifiedCursor = ""
     private var supportsWs = false
     private var liveSocket: PocketPeer.RealtimeSocket? = null
     private var watchJob: kotlinx.coroutines.Job? = null
@@ -325,9 +327,11 @@ internal class PocketSync(private val context: Context, private val store: PeerS
     }
     private fun stopMemberWatch() {
         watchVersion++
+        lastNotifiedCursor = ""
         monitor = null
         watchJob?.cancel()
         watchJob = null
+        liveSocket?.let(events::detach)
         liveSocket?.close()
         liveSocket = null
         wsConnected = false
@@ -358,6 +362,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     try {
                         peer.watchSocket(
                             onOpen = { sock ->
+                                sock.sendJson(DeviceEvents.ready())
                                 scope.launch {
                                     if (version != member.watchVersion) { sock.close(); return@launch }
                                     member.liveSocket = sock
@@ -365,15 +370,27 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                                 }
                             },
                             onEvent = { event ->
-                                when (event.optString("type")) {
-                                    "removed" -> scope.launch {
-                                        if (version != member.watchVersion) return@launch
-                                        onRemoteRemoved(peer.fingerprint)
-                                    }
-                                    "change" -> scope.launch {
-                                        if (version != member.watchVersion) return@launch
-                                        member.changeHint = event
-                                        onRemoteChange()
+                                scope.launch {
+                                    if (version != member.watchVersion) return@launch
+                                    val socket = member.liveSocket ?: return@launch
+                                    when (event.optString("type")) {
+                                        "removed" -> {
+                                            member.stopMemberWatch()
+                                            onRemoteRemoved(peer.fingerprint)
+                                        }
+                                        "events.ready" -> if (event.opt("v") == 1) {
+                                            events.attach(socket, peer.fingerprint, active = {
+                                                member.liveSocket === socket && member.automatic && !member.needsReview && !group.removed(peer.fingerprint)
+                                            }) { frame -> scope.launch(Dispatchers.IO) { runCatching { socket.sendJson(frame) } } }
+                                        }
+                                        "event" -> events.receive(socket, event)
+                                        "change" -> {
+                                            val next = event.optString("cursor")
+                                            if (next.isNotEmpty() && next == member.lastNotifiedCursor) return@launch
+                                            member.lastNotifiedCursor = next
+                                            member.recordHint(event)
+                                            onRemoteChange()
+                                        }
                                     }
                                 }
                             },
@@ -386,6 +403,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     }
                     if (version != member.watchVersion) return@launch
                     member.watchVersion++
+                    member.liveSocket?.let(events::detach)
                     member.liveSocket = null
                     member.wsConnected = false
                     member.watchedAddress = ""
@@ -404,7 +422,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                             currentCoroutineContext().ensureActive()
                             val next = event.optString("cursor")
                             if (next.isNotEmpty() && next != cur) {
-                                member.changeHint = event
+                                member.recordHint(event)
                                 member.monitor = peer to next
                                 onRemoteChange()
                             } else if (System.nanoTime() - start < 2_000_000_000L) {
@@ -426,15 +444,22 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             }
         }
     }
-    fun notifyLiveChange(scope: kotlinx.coroutines.CoroutineScope, kind: String? = null) {
-        val body = if (kind != null) json("type" to "change", "kind" to kind) else json("type" to "change")
-        val sockets = (listOf(this) + members.values).mapNotNull { it.liveSocket }
-        if (sockets.isEmpty()) return
-        scope.launch(Dispatchers.IO) {
-            for (sock in sockets) {
-                runCatching { sock.sendJson(body) }
-            }
-        }
+    private fun recordHint(event: JSONObject) {
+        val kinds = event.optJSONArray("kinds")
+        if (kinds == null) recordKind(event.optString("kind"))
+        else if (kinds.length() in 1..allSyncScopes.size) {
+            for (index in 0 until kinds.length()) recordKind(kinds.optString(index))
+        } else pendingKinds = null
+    }
+
+    private fun recordKind(kind: String?) {
+        if (kind != null && kind in allSyncScopes) pendingKinds?.add(kind)
+        else pendingKinds = null
+    }
+
+    fun localChange(kind: String?) {
+        recordKind(kind)
+        members.values.forEach { it.recordKind(kind) }
     }
     var devices by mutableStateOf(store.devices())
         private set
@@ -483,7 +508,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         members.clear()
         supportsWs = false
         monitor = null
-        changeHint = null
+        pendingKinds = null
         turnPeer = null
         carePeer = null
         preview = null
@@ -509,6 +534,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         private set
     private var characterKey: String? = null
     fun characterChanged(entry: CharacterEntry?) {
+        pendingKinds = null
         characterKey = entry?.key
         conflicts = conflicts.intersect(setOf("model"))
         if (preview?.scope?.optString("kind")?.let { it != "model" } == true) {
@@ -520,7 +546,9 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         private set
     val automaticReady get() = scopes.isNotEmpty() && !needsReview && automatic && address.isNotEmpty() && !pending && preview == null
     private var monitor by mutableStateOf<Pair<PocketPeer, String>?>(null)
-    private var changeHint: JSONObject? = null
+    // null requests a full check. New hints accumulate separately while a request is in flight.
+    private var pendingKinds: MutableSet<String>? = null
+    private var lastFullCheck = 0L
     private var carePeer: PocketPeer? = null
     suspend fun settleCare(entry: CharacterEntry, params: JSONObject, read: suspend (JSONObject) -> JSONObject) {
         val peer = carePeer ?: return
@@ -661,16 +689,21 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         if (automatic && group.id.isNotEmpty()) refreshMembers()
         val ordered = devices.sortedWith(compareByDescending<TrustedPeer> { memberOnline(it.id) }.thenByDescending { it.id == selected })
         val now = System.currentTimeMillis()
+        val scoped = !manual && !periodic && (listOf(this) + members.values).any { !it.pendingKinds.isNullOrEmpty() }
         for (device in ordered) {
             val member = if (device.id == selected) this else members.getOrPut(device.id) {
-                PocketSync(context, PeerStore(context, device.id), groups)
+                PocketSync(context, PeerStore(context, device.id), groups, events)
             }
             val force = forced.remove(device.id)
             if (!manual && !store.checkState(device.id).due(now, periodic, force, minutes)) continue
-            exchanging = device.id
             if (member.characterKey != entry?.key) member.characterChanged(entry)
+            val checkAll = manual || periodic || force || !member.wsConnected || member.store.failures > 0 ||
+                syncWait(now, member.lastFullCheck, 0, minutes) == 0L
+            if (scoped && !checkAll && member.pendingKinds?.isEmpty() == true) continue
+            exchanging = device.id
             var connected = false
             try {
+                if (checkAll) member.pendingKinds = null
                 member.reconcileMember(entry, manual, read, apply, refresh, onChange, onProgress) {
                     connected = true
                     onConnected()
@@ -694,8 +727,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         devices = store.devices()
         pruneMembers()
         if (group.removed(selected)) {
-            monitor = null
-            wsConnected = false
+            stopMemberWatch()
             turnPeer = null
             carePeer = null
             if (devices.isNotEmpty()) { store.activate(devices.first().id); reloadDevice() }
@@ -717,6 +749,8 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         if (needsReview || address.isEmpty() || pending || preview != null || !manual && !automatic) return
         message = ""
         if (manual) onProgress("正在连接对方设备", "", null, true)
+        val requested = pendingKinds
+        pendingKinds = mutableSetOf()
         val (peer, remote) = connect()
         remote.optString("cursor").takeIf { it.isNotBlank() }?.let { monitor = peer to it }
         store.rememberPlatform(remote.optString("platform"))
@@ -731,14 +765,9 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             remote.optJSONArray("capabilities")?.strings()?.contains("careAction") == true }
         turnPeer = peer.takeIf { "messages" in shared && remote.optBoolean("automatic") &&
             remote.optJSONArray("capabilities")?.strings()?.contains("turns") == true }
-        val hint = changeHint
-        changeHint = null
-        val kind = hint?.optString("kind")?.takeIf {
-            !manual && entry?.key == characterKey && it in setOf("care", "messages", "wardrobe") && it in shared &&
-                (hint.optString("cursor").isEmpty() || hint.optString("cursor") == monitor?.second)
-        }
-        val enabled = if (kind == null) shared else setOf(kind)
-        conflicts = if (kind == null) emptySet() else conflicts - kind
+        val narrow = !manual && wsConnected && entry?.key == characterKey && !requested.isNullOrEmpty()
+        val enabled = if (narrow) shared.intersect(requested.orEmpty()) else shared
+        conflicts = if (narrow) conflicts - enabled else emptySet()
         if (remote.optBoolean("needsReview") || !remote.getBoolean("automatic")) {
             stopMemberWatch()
             if (remote.optBoolean("needsReview")) return report("等待对方设备确认同步范围")
@@ -841,6 +870,8 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             attempt("多人文字记录") { if (groups.sync(peer)) onChange() }
             doneSteps++
         }
+        if (!narrow && notes.isEmpty()) lastFullCheck = System.currentTimeMillis()
+        if (notes.isNotEmpty()) pendingKinds = null
         report(notes.joinToString("\n").ifBlank {
             when {
                 enabled.none { it != "credentials" } -> "请在两台设备上选中相同的同步内容"
@@ -937,7 +968,7 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     stopWatching()
                     members.clear()
                     monitor = null
-                    changeHint = null
+                    pendingKinds = null
                     turnPeer = null
                     carePeer = null
                     scopes = store.scopes

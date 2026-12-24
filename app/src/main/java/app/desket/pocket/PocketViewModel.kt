@@ -349,8 +349,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
     private val sync = PocketSync(application)
     private val syncGroup = PocketGroup(application)
+    val deviceEvents get() = sync.events
     val receiver = PocketListener(
-        application, viewModelScope, { currentCharacter }, { sync.devices.size },
+        application, viewModelScope, deviceEvents, { currentCharacter }, { sync.devices.size },
         ::relayChange, ::memberFound, ::handleRemoteRemoval,
     ) {
         queued("sync.peer", it)
@@ -448,14 +449,15 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (sync.rediscovered(pin)) syncSchedule.schedule(50L, immediate = false)
         else viewModelScope.launch { connectMissing() }
     }
-    private fun relayChange() {
+    private fun relayChange(kind: String? = null) {
+        sync.localChange(kind)
         startMeshLoop()
         syncSchedule.schedule(250L)
     }
-    private fun receivedChanges() {
-        if (receiver.active) receiver.changed()
+    private fun receivedChanges(kind: String? = null) {
+        if (receiver.active) receiver.changed(kind)
         // A later member can supply data that earlier members have not seen yet.
-        if (sync.devices.size > 1) relayChange()
+        if (sync.devices.size > 1) relayChange(kind)
     }
     private fun resumeReceiver() {
         if (foreground && unlocked && sync.automatic && !sync.needsReview) {
@@ -507,7 +509,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
     val groupChat = GroupChat(
         viewModelScope, sync.groups, connection::view, connection::requestAssist,
-        ::queued, ::overlayError, { receiver.changed("groups"); sync.notifyLiveChange(viewModelScope, "groups"); syncSchedule.schedule(150L) },
+        ::queued, ::overlayError, { receiver.changed("groups"); sync.localChange("groups"); syncSchedule.schedule(150L) },
     ) { progress ->
         if (progress.dismissed) {
             liveUpdates.dismiss(LiveActivityKind.GROUP)
@@ -555,7 +557,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     read = { queued("sync.snapshot", json("scope" to it)) },
                     apply = { scope, value, expected -> queued("sync.receive", json("scope" to scope, "value" to value, "expected" to expected)) },
                     refresh = { queued("sync.library"); receivedChanges() },
-                    onChange = ::receivedChanges,
+                    onChange = { receivedChanges("groups") },
                     onProgress = { subtitle, detail, percent, indeterminate ->
                         syncLiveShown = true
                         liveUpdates.update(
@@ -899,13 +901,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                             "role.action" -> "care"
                             "wardrobe.confirm" -> "wardrobe"
                             "chat.send" -> "messages"
+                            "model.save" -> "model"
+                            "character.preferences" -> "preferences"
+                            "book.save", "book.delete", "book.settings" -> "worldbook"
                             else -> null
                         }
                         if (receiver.active) receiver.changed(hintKind)
-                        sync.notifyLiveChange(viewModelScope, hintKind)
+                        sync.localChange(hintKind)
                     }
                     if (command.method == "character.select" || command.method == "character.stop") syncSchedule.activity(active, quietMinutes)
-                    else if (!command.synchronized && (command.interactive || command.method == "memory.extract") &&
+                    else if ((!command.synchronized || sync.devices.size > 1) && (command.interactive || command.method == "memory.extract") &&
                         (command.method != "chat.send" || sync.scopes.any { it == "messages" || it in profileScopes })) {
                         syncDelay(command.method)?.let { syncSchedule.schedule(it) }
                     }
@@ -1259,10 +1264,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 val bridge = checkNotNull(engine) { "请先打开目标角色" }
                 val result = bridge.call("sync.peer", command.params)
                 val view = checkNotNull(result.view)
-                if (view.has("session")) {
-                    applyResult(bridge, result)
-                    syncSchedule.schedule(0L)
-                }
+                if (view.has("session")) applyResult(bridge, result)
                 return view.getJSONObject("peerResponse")
             }
             "sync.snapshot" -> return readSync(command.params.getJSONObject("scope"))
@@ -1272,7 +1274,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     check(syncHash(readSync(scope)) == command.params.getString("expected")) { "本机内容已更新" }
                 }
                 writeSync(scope, command.params.getJSONObject("value"))
-                receivedChanges()
+                receivedChanges(scope.getString("kind"))
             }
             "sync.library" -> refreshLibrary()
         }

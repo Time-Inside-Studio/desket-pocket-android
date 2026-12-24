@@ -51,6 +51,9 @@ const { Store } = runtime('../shared-chat/store.cjs');
 const { exchangeGroups } = runtime('./pocket-groups.cjs');
 const chat = { store: new Store(workRoot) };
 const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], local: (ip: string) => ip === '127.0.0.1', port: 0 }, {
+  onDeviceEvent(peer: string, topic: string, body: string) {
+    if (topic === 'gesture.wave') sync.sendEvent(peer, 'gesture.reply', body, 5000);
+  },
   groups: (input: object) => exchangeGroups(repo, chat, input),
   resources: {
     handle(...args: unknown[]) {

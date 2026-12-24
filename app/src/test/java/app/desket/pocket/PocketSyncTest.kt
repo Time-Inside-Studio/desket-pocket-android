@@ -19,6 +19,36 @@ import org.junit.rules.TemporaryFolder
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun eventsPreferLanAndDeduplicateAuthenticatedLinks() {
+        val events = DeviceEvents()
+        val lan = Any()
+        val nearby = Any()
+        val received = mutableListOf<String>()
+        val frames = mutableListOf<JSONObject>()
+        var fallback = 0
+        var active = true
+        events.onEvent = { peer, topic, body -> received.add("$peer/$topic/$body") }
+        events.attach(nearby, "peer", nearby = true, active = { true }) { fallback++ }
+        events.attach(lan, "peer", active = { active }) { frames.add(it) }
+        check(events.send("peer", "gesture.wave", "你好", 5000))
+        assertEquals(0, fallback)
+        val frame = JSONObject(frames.single().toString())
+        events.receive(Any(), frame)
+        events.receive(lan, frame)
+        events.receive(nearby, frame)
+        events.receive(lan, JSONObject(frame.toString()).put("seq", 2).put("sentAt", 1))
+        events.receive(lan, JSONObject(frame.toString()).put("seq", 3).put("topic", true))
+        assertFalse(events.send("peer", "gesture.wave", "界".repeat(800), 1000))
+        assertFalse(events.send("peer", "gesture.wave", "", 0))
+        active = false
+        events.receive(lan, JSONObject(frame.toString()).put("seq", 4))
+        assertEquals(listOf("peer/gesture.wave/你好"), received)
+        check(events.send("peer", "gesture.wave", "", 5000))
+        assertEquals(1, fallback)
+        events.detach(nearby)
+        assertFalse(events.send("peer", "gesture.wave", "", 5000))
+    }
+
     @Test fun memoryDeletionWinsConcurrentEditsInEitherDirection() {
         val left = json("rows" to JSONArray().put(json("id" to "a")), "deletedIds" to JSONArray().put("b"))
         val right = json("rows" to JSONArray().put(json("id" to "b")), "deletedIds" to JSONArray().put("a"))
@@ -212,6 +242,27 @@ class PocketSyncTest {
             input.write("confirm\n")
             input.flush()
             assertEquals("confirmed", output.readLine())
+            runBlocking {
+                val events = DeviceEvents()
+                lateinit var socket: PocketPeer.RealtimeSocket
+                var response = ""
+                events.onEvent = { _, topic, body ->
+                    response = "$topic/$body"
+                    socket.close()
+                }
+                withTimeout(5000L) {
+                    peer.watchSocket(onOpen = {
+                        socket = it
+                        it.sendJson(DeviceEvents.ready())
+                    }, onEvent = { frame ->
+                        if (frame.optString("type") == "events.ready") {
+                            events.attach(socket, peer.fingerprint, active = { true }, write = socket::sendJson)
+                            check(events.send(peer.fingerprint, "gesture.wave", "你好", 5000))
+                        } else events.receive(socket, frame)
+                    }, onClose = { events.detach(socket) })
+                }
+                assertEquals("gesture.reply/你好", response)
+            }
             val cursor = peer.request("hello", JSONObject()).getString("cursor")
             assertThrows(IllegalStateException::class.java) { invitation.pair() }
             val scope = json("scope" to json("kind" to "model"))

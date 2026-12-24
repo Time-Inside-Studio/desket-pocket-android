@@ -29,9 +29,10 @@ import org.json.JSONObject
 
 /** A foreground-only receiving session. The OS holds the private key, and only bearer hashes are saved. */
 internal class PocketListener(private val context: Context, private val scope: CoroutineScope,
+    private val events: DeviceEvents,
     private val current: () -> CharacterEntry?,
     private val outboundCount: () -> Int,
-    private val relay: () -> Unit,
+    private val relay: (String?) -> Unit,
     private val found: (String) -> Unit,
     private val onRemoteRemoved: (pin: String, owner: String) -> Unit = { _, _ -> },
     private val dispatch: suspend (JSONObject) -> JSONObject) {
@@ -112,14 +113,29 @@ internal class PocketListener(private val context: Context, private val scope: C
             start(scopes, show)
         }
     }
-    fun changed(kind: String? = null) {
-        val next = UUID.randomUUID().toString()
-        revision.value = next
-        val obj = json("type" to "change", "cursor" to next)
-        if (!kind.isNullOrBlank()) obj.put("kind", kind)
-        val frame = obj.toString().toByteArray(Charsets.UTF_8)
-        for (socket in wsClients.keys.toList()) {
-            scope.launch(Dispatchers.IO) { runCatching { sendWsFrame(socket, 0x1, frame) } }
+    private var flush: Job? = null
+    private val pendingChanges = mutableMapOf<String, MutableSet<String?>>()
+
+    fun changed(kind: String? = null, source: String? = null) {
+        if (kind != null && kind !in scopes) return
+        revision.value = UUID.randomUUID().toString()
+        for (owner in wsClients.values) {
+            if (owner != source) pendingChanges.getOrPut(owner) { mutableSetOf() }.add(kind)
+        }
+        if (pendingChanges.isEmpty() || flush != null) return
+        flush = scope.launch {
+            delay(DeviceEvents.changeWindowMs)
+            for ((socket, owner) in wsClients) {
+                val kinds = pendingChanges[owner] ?: continue
+                val obj = json("type" to "change", "cursor" to revision.value)
+                if (null !in kinds) {
+                    if (kinds.size == 1) obj.put("kind", kinds.first())
+                    else obj.put("kinds", JSONArray(kinds.toList()))
+                }
+                launch(Dispatchers.IO) { runCatching { sendWsFrame(socket, 0x1, obj.toString().toByteArray()) } }
+            }
+            pendingChanges.clear()
+            flush = null
         }
     }
     fun stop() {
@@ -129,6 +145,10 @@ internal class PocketListener(private val context: Context, private val scope: C
         sockets.forEach { runCatching { it.close() } }
         sockets = emptyList()
         clients.forEach { runCatching { it.close() } }
+        flush?.cancel()
+        flush = null
+        pendingChanges.clear()
+        wsClients.keys.forEach(events::detach)
         wsClients.clear()
         connectedDevices = emptySet()
         active = false
@@ -157,7 +177,11 @@ internal class PocketListener(private val context: Context, private val scope: C
             if (generation != epoch) return@launch
             outcomes[owner] = json("id" to id, "state" to if (accepted) "applied" else "rejected")
             status = if (accepted) "已接收变更" else "已保留本机内容"
-            if (accepted) { changed(); relay() }
+            if (accepted) {
+                val kind = request.getJSONObject("body").getJSONObject("scope").getString("kind")
+                changed(kind, owner)
+                relay(kind)
+            }
         }
     }
     fun forget(id: String) {
@@ -283,7 +307,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                         fingerprint = certificate
                         group.endpoints = endpoints
                         group.advertise(boundPort) { pin -> scope.launch { if (generation == epoch) found(pin) } }
-                        relay()
+                        relay(null)
                         status = ""
                         issueInvitation()
                     }
@@ -355,10 +379,11 @@ internal class PocketListener(private val context: Context, private val scope: C
                 client.outputStream.flush()
             }
             wsClients[client] = owner
-            refreshConnected()
-            client.soTimeout = 65_000
-            val dataIn = java.io.DataInputStream(input)
             try {
+                sendWsFrame(client, 0x1, DeviceEvents.ready().toString().toByteArray())
+                refreshConnected()
+                client.soTimeout = 65_000
+                val dataIn = java.io.DataInputStream(input)
                 while (!client.isClosed && epoch == generation) {
                     val b0 = try { input.read() } catch (_: java.net.SocketTimeoutException) {
                         sendWsFrame(client, 0x9, ByteArray(0))
@@ -385,17 +410,32 @@ internal class PocketListener(private val context: Context, private val scope: C
                             when (msg?.optString("type")) {
                                 "ping" -> sendWsFrame(client, 0x1, json("type" to "pong").toString().toByteArray(Charsets.UTF_8))
                                 "removed" -> {
-                                    val pin = group.link(owner)
-                                    withContext(Dispatchers.Main) { onRemoteRemoved(pin, owner) }
+                                    withContext(Dispatchers.Main) {
+                                        if (authenticate(epoch, bearer) != owner) return@withContext
+                                        events.detach(client)
+                                        onRemoteRemoved(group.link(owner), owner)
+                                    }
                                     break
                                 }
-                                "change" -> withContext(Dispatchers.Main) { relay() }
+                                "events.ready", "event" -> withContext(Dispatchers.Main) {
+                                    if (authenticate(epoch, bearer) != owner) return@withContext
+                                    if (msg.optString("type") == "events.ready" && msg.opt("v") == 1) {
+                                        val pin = group.link(owner)
+                                        events.attach(client, pin, active = {
+                                            active && epoch == generation && !group.removed(pin) &&
+                                                group.link(owner) == pin && wsClients[client] == owner
+                                        }) { frame ->
+                                            scope.launch(Dispatchers.IO) { runCatching { sendWsFrame(client, 0x1, frame.toString().toByteArray()) } }
+                                        }
+                                    } else events.receive(client, msg)
+                                }
                             }
                         }
                     }
                 }
             } finally {
                 wsClients.remove(client)
+                scope.launch { events.detach(client) }
                 refreshConnected()
             }
             return
@@ -437,7 +477,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                 if (response.optInt("added") > 0 || response.optInt("pending") > 0) withContext(Dispatchers.Main) {
                     dispatch(json("refresh" to true, "epoch" to epoch, "owner" to owner))
                     changed()
-                    relay()
+                    relay(null)
                 }
                 response to "200 OK"
             } else withContext(Dispatchers.Main) { handle(epoch, route, bearer, body) } to "200 OK"
@@ -522,7 +562,7 @@ internal class PocketListener(private val context: Context, private val scope: C
             if (group.receive(body.optJSONObject("mesh"), owner = selected, established = true)) {
                 devices = store.all.keys.filterNot { group.removed(group.link(it)) }.sorted()
                 changed()
-                relay()
+                relay(null)
             }
             return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray(scopes.toList()), "automatic" to true,
             "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction", "objects")))
@@ -557,8 +597,8 @@ internal class PocketListener(private val context: Context, private val scope: C
         }
         val response = dispatch(request)
         if (route == "apply" || route == "care" || response.optInt("added") > 0 || response.optBoolean("added")) {
-            changed()
-            relay()
+            changed(kind, selected)
+            relay(kind)
         }
         return response
     }
