@@ -865,57 +865,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         CompanionTimerControls(model)
                     }
                     Page.Power -> PowerSettingsPage(model)
-                    Page.About -> PageBody {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Surface(
-                                modifier = Modifier.size(64.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                            ) {
-                                Image(
-                                    painter = painterResource(R.drawable.desket_icon),
-                                    contentDescription = null,
-                                    modifier = Modifier.fillMaxSize().padding(8.dp),
-                                    contentScale = ContentScale.Fit,
-                                )
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Image(
-                                    painter = painterResource(R.drawable.desket_pocket_wordmark),
-                                    contentDescription = "Desket Pocket",
-                                    modifier = Modifier.height(24.dp),
-                                    contentScale = ContentScale.Fit,
-                                )
-                                Text(
-                                    "Time Inside Studio",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        GroupedSurface {
-                            listOf(
-                                "应用版本" to BuildConfig.VERSION_NAME,
-                                "构建号" to BuildConfig.VERSION_CODE.toString(),
-                                "Desket Core" to BuildConfig.DESKET_CORE,
-                            ).forEachIndexed { index, (label, value) ->
-                                if (index > 0) GroupedDivider()
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(value, modifier = Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                    }
+                    Page.About -> AboutPageContent()
                     Page.Extras -> PageBody {
                         Text(
                             text = "角色工具",
