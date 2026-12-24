@@ -1,8 +1,12 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable-nodpi/desket_icon.png" width="104" alt="Desket Pocket">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/desket-pocket-b1-framed-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/desket-pocket-b1-framed-light.png">
+  <img src="docs/assets/logo/desket-pocket-b1-framed-light.png" height="72" alt="Desket Pocket">
+</picture>
 
-# Desket Pocket for Android
+### for Android
 
 简体中文 · [English](README.en.md)
 

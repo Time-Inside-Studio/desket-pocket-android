@@ -871,15 +871,31 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Image(
-                                painter = painterResource(R.drawable.desket_icon),
-                                contentDescription = null,
-                                modifier = Modifier.size(64.dp).clip(MaterialTheme.shapes.large),
-                            )
-                            Column {
-                                Text("Desket Pocket", style = MaterialTheme.typography.headlineSmall)
-                                Text("Time Inside Studio", style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Surface(
+                                modifier = Modifier.size(64.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.desket_icon),
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                    contentScale = ContentScale.Fit,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Image(
+                                    painter = painterResource(R.drawable.desket_pocket_wordmark),
+                                    contentDescription = "Desket Pocket",
+                                    modifier = Modifier.height(24.dp),
+                                    contentScale = ContentScale.Fit,
+                                )
+                                Text(
+                                    "Time Inside Studio",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                         GroupedSurface {
@@ -2289,12 +2305,19 @@ private fun ImportPrompt(
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "欢迎来到 Desket Pocket",
-                style = MaterialTheme.typography.headlineSmall,
+                text = "欢迎来到",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
+            )
+            Image(
+                painter = painterResource(R.drawable.desket_pocket_wordmark),
+                contentDescription = "Desket Pocket",
+                modifier = Modifier.height(26.dp),
+                contentScale = ContentScale.Fit,
             )
             Text(
                 text = "导入角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装",
