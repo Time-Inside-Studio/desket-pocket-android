@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Desket Pocket</string>
+    <string name="model_guide_title">模型配置引导</string>
+    <string name="model_guide_detail">推荐为聊天选择主力模型，为对话辅助选择轻量模型</string>
+    <string name="model_guide_primary">主力生成模型</string>
+    <string name="model_guide_one_question">只配置一个模型？</string>
+    <string name="model_guide_yes">是</string>
+    <string name="model_guide_no">否</string>
+    <string name="model_guide_assist_question">使用主力模型开启自动生成标题和回复推荐？</string>
+    <string name="model_guide_secondary">轻量生成模型</string>
+    <string name="model_guide_secondary_help">使用当前服务的轻量模型生成标题和推荐回复，可能产生额外用量</string>
+    <string name="model_guide_single_help">对话辅助会向模型发送近期对话，可能产生额外用量</string>
+    <string name="model_guide_save">保存引导配置</string>
     <string name="package_cancel">取消</string>
     <string name="package_verified">签名已验证</string>
     <string name="package_signed">已签名，发布者待确认</string>

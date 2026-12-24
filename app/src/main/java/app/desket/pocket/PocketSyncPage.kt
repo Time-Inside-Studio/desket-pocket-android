@@ -231,7 +231,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                         "messages" -> "合并最近 500 条单聊，删除仅影响本机"
                         "model" -> "聊天与整理记忆的模型接口配置"
                         "characters", "collections" -> "自动补齐角色包与合集包"
-                        "credentials" -> "新密钥需手动发送并确认"
+                        "credentials" -> "访问密钥由你选择发送，接收设备确认后保存"
                         else -> "关键词和条目自动合并"
                     }
                     SwitchRow(syncScopeLabels.getValue(kind), detail, checked = kind in scopes, enabled = canEditSettings) { checked ->
@@ -577,32 +577,36 @@ private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
 @Composable
 private fun ShareKey(model: PocketViewModel, ready: Boolean) {
     var apiKey by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Boolean?>(null) }
     val endpoint = model.modelSettings.optString("baseUrl")
     Section(
-        title = "共享新模型密钥",
+        title = "共享模型密钥",
         detail = "发送后需在对方设备确认",
         tip = "两台设备需使用同一个聊天服务，对方手动确认后才会写入本机安全凭据库",
     ) {
         if (endpoint.startsWith("https://")) {
             Text(endpoint, style = MaterialTheme.typography.bodySmall)
+            if (model.modelSettings.optBoolean("hasKey")) {
+                Button(onClick = { confirm = true }, enabled = ready) { Text("发送已保存的密钥") }
+            }
             EditorField("新密钥", apiKey, { apiKey = it }, 2000, secret = true)
-            Button(onClick = { confirm = true }, enabled = ready && apiKey.isNotBlank()) { Text("发送到组内设备") }
+            OutlinedButton(onClick = { confirm = false }, enabled = ready && apiKey.isNotBlank()) { Text("保存并发送新密钥") }
         } else Text("请先在「AI 聊天服务」设置聊天服务")
     }
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("发送新密钥？") },
-        text = { Text("本机将立即保存并使用新密钥，对方设备确认后才会更新") },
+    val useSaved = confirm
+    if (useSaved != null) AlertDialog(
+        onDismissRequest = { confirm = null },
+        title = { Text("发送访问密钥？") },
+        text = { Text(if (useSaved) "将向当前设备发送本机已保存的访问密钥，对方确认后保存" else "本机将保存并使用新密钥，对方确认后保存") },
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (model.command("sync.credentials", json("apiKey" to apiKey))) apiKey = ""
-                    confirm = false
+                    if (model.command("sync.credentials", json("apiKey" to apiKey, "useSaved" to useSaved))) apiKey = ""
+                    confirm = null
                 },
-                enabled = ready && apiKey.isNotBlank(),
+                enabled = ready && (useSaved || apiKey.isNotBlank()),
             ) { Text("确认发送") }
         },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+        dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
     )
 }

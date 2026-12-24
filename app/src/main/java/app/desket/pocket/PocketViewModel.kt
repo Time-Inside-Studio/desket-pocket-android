@@ -966,7 +966,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                             "role.action" -> "care"
                             "wardrobe.confirm" -> "wardrobe"
                             "chat.send" -> "messages"
-                            "model.save" -> "model"
+                            "model.save", "model.guide", "model.provider.select", "model.import" -> "model"
                             "character.preferences" -> "preferences"
                             "book.save", "book.delete", "book.settings" -> "worldbook"
                             else -> null
@@ -1235,7 +1235,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private suspend fun writeSync(scope: JSONObject, value: JSONObject) {
         val kind = scope.getString("kind")
-        if (kind == "model" || kind == "credentials") {
+        if (kind == "model" && value.has("providers")) {
+            execute(Command("model.import", value))
+        } else if (kind == "model" || kind == "credentials") {
             check(!modelSettings.optBoolean("hasKey") || modelSettings.getString("baseUrl") == value.getString("baseUrl")) {
                 "接口地址已改变，请先在链接与模型中清除旧密钥，或手动配置新服务"
             }
@@ -1408,7 +1410,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             syncSchedule.pause()
             syncing?.cancelAndJoin()
             try {
-                sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync)
+                sync.run(command.method, command.params, currentCharacter, ::readSync, ::writeSync) { base ->
+                    withContext(Dispatchers.IO) { connection.savedKey(base) }
+                }
                 if (command.method in setOf("sync.pair", "sync.select", "sync.options", "sync.forget")) {
                     if (command.method != "sync.select") { receiver.stop(); resumeReceiver() }
                     if (receiver.active) receiver.changed()
@@ -1550,12 +1554,49 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 val params = command.params
                 val saved = withContext(Dispatchers.IO) { connection.save(params.getString("baseUrl"), params.getString("model"),
                     params.getString("memoryModel"), params.getBoolean("enabled"), params.getString("apiKey"), params.getBoolean("clear"),
-                    params.opt("streaming") as? Boolean) }
+                    params.opt("streaming") as? Boolean,
+                    params.optString("providerId").takeIf { params.has("providerId") },
+                    params.optString("providerName").takeIf { params.has("providerName") }) }
                 modelSettings = saved
                 availableModels = emptyList()
                 bridge?.call("model.settings", saved)?.let(::accept)
                 textEngine?.call("model.settings", saved)?.let(::acceptChat)
                 notice = "已保存模型连接"
+            }
+            "model.provider.select" -> {
+                modelSettings = withContext(Dispatchers.IO) { connection.selectProvider(command.params.getString("id")) }
+                availableModels = emptyList()
+                bridge?.call("model.settings", modelSettings)?.let(::accept)
+                textEngine?.call("model.settings", modelSettings)?.let(::acceptChat)
+                notice = "已切换模型服务"
+            }
+            "model.import" -> {
+                modelSettings = withContext(Dispatchers.IO) { connection.importPortable(command.params) }
+                availableModels = emptyList()
+                bridge?.call("model.settings", modelSettings)?.let(::accept)
+                textEngine?.call("model.settings", modelSettings)?.let(::acceptChat)
+                notice = "已同步模型服务列表"
+            }
+            "model.guide" -> {
+                val params = command.params
+                val before = connection.view()
+                check(before.optString("baseUrl") == params.getString("baseUrl")) { "模型服务已更改，请重新选择" }
+                val mode = params.getString("mode")
+                require(mode == "one" || mode == "two") { "请选择模型数量" }
+                require(mode != "two" || params.getBoolean("assistEnabled") && params.getString("assistModel").isNotBlank()) { "请填写轻量生成模型" }
+                val options = guidedAssistSettings(assistSettings, params.getBoolean("assistEnabled"), params.getString("assistModel"))
+                val saved = withContext(Dispatchers.IO) {
+                    connection.save(before.getString("baseUrl"), params.getString("model"), before.getString("memoryModel"),
+                        true, "", false, null, params.optString("providerId").takeIf { params.has("providerId") },
+                        params.optString("providerName").takeIf { params.has("providerName") })
+                }
+                modelSettings = saved
+                availableModels = emptyList()
+                bridge?.call("model.settings", saved)?.let(::accept)
+                textEngine?.call("model.settings", saved)?.let(::acceptChat)
+                check(assistPreferences.edit().putString("options", options.toString()).commit()) { "模型已保存，请重试保存对话辅助设置" }
+                assistSettings = options
+                notice = "已保存模型与对话辅助配置"
             }
             "model.list" -> {
                 availableModels = withContext(Dispatchers.IO) { connection.models() }

@@ -15,7 +15,7 @@ internal fun syncDelay(method: String): Long? = when (method) {
     "package.install", "role.action", "chat.send" -> 0L
     "memory.add", "memory.update", "memory.delete", "memory.undo", "session.delete", "memory.extract", "memory.remember", "session.update",
     "event.save", "event.delete", "wardrobe.confirm",
-    "model.save", "character.preferences", "book.save", "book.delete", "book.settings" -> 150L
+    "model.save", "model.guide", "model.provider.select", "model.import", "character.preferences", "book.save", "book.delete", "book.settings" -> 150L
     else -> null
 }
 

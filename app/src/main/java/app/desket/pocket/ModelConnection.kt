@@ -26,14 +26,84 @@ internal class ModelConnection(context: Context) {
     private val settings = context.getSharedPreferences("pocket-model", Context.MODE_PRIVATE)
     val usage = UsageJournal(context.noBackupFilesDir)
     private val alias = "desket-pocket-model-v1"
-    private val secret = PocketSecret(alias)
 
-    fun view(): JSONObject = json("baseUrl" to settings.getString("baseUrl", ""), "model" to settings.getString("model", ""),
-        "memoryModel" to settings.getString("memoryModel", ""),
-        "streaming" to settings.getBoolean("streaming", true),
-        "enabled" to settings.getBoolean("enabled", false), "hasKey" to settings.contains("secret"))
+    private fun providerKey(id: String) = "secret:$id"
+    private fun secretFor(id: String) = PocketSecret("$alias-$id")
 
-    fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?): JSONObject {
+    private fun providers(): MutableList<JSONObject> {
+        val stored = settings.getString("providers", null)
+        if (!stored.isNullOrBlank()) runCatching {
+            val rows = JSONArray(stored)
+            if (rows.length() > 0) return (0 until rows.length()).map { JSONObject(rows.getJSONObject(it).toString()) }.toMutableList()
+        }
+        val base = settings.getString("baseUrl", "").orEmpty()
+        if (base.isBlank()) return mutableListOf()
+        return mutableListOf(json(
+            "id" to settings.getString("activeProviderId", "legacy").orEmpty().ifBlank { "legacy" },
+            "name" to settings.getString("providerName", "当前服务"),
+            "baseUrl" to base, "model" to settings.getString("model", ""),
+            "memoryModel" to settings.getString("memoryModel", ""),
+            "enabled" to settings.getBoolean("enabled", false),
+        ))
+    }
+
+    private fun hasKey(id: String): Boolean = settings.contains(providerKey(id)) || id == "legacy" && settings.contains("secret")
+
+    private fun readKey(id: String): String? {
+        val encrypted = settings.getString(providerKey(id), null)
+            ?: if (id == "legacy") settings.getString("secret", null) else null
+        return encrypted?.let { value ->
+            runCatching { secretFor(id).decrypt(value) }.getOrElse { PocketSecret(alias).decrypt(value) }
+        }
+    }
+
+    private fun activeProvider(rows: List<JSONObject> = providers()): JSONObject? {
+        val active = settings.getString("activeProviderId", null)
+        return rows.firstOrNull { it.optString("id") == active } ?: rows.firstOrNull()
+    }
+
+    private fun providerView(row: JSONObject): JSONObject = JSONObject(row.toString()).put("hasKey", hasKey(row.optString("id")))
+
+    private fun persist(rows: List<JSONObject>, activeId: String, editor: android.content.SharedPreferences.Editor = settings.edit()): JSONObject {
+        val active = rows.firstOrNull { it.optString("id") == activeId } ?: rows.firstOrNull()
+        editor.putString("providers", JSONArray(rows).toString()).putString("activeProviderId", active?.optString("id") ?: "")
+        if (active == null) {
+            editor.remove("baseUrl").remove("model").remove("memoryModel").putBoolean("enabled", false).remove("providerName")
+        } else {
+            editor.putString("baseUrl", active.optString("baseUrl"))
+                .putString("model", active.optString("model"))
+                .putString("memoryModel", active.optString("memoryModel"))
+                .putBoolean("enabled", active.optBoolean("enabled"))
+                .putString("providerName", active.optString("name", "当前服务"))
+        }
+        check(editor.commit()) { "模型配置保存失败" }
+        return view()
+    }
+
+    fun view(): JSONObject {
+        val rows = providers()
+        val active = activeProvider(rows)
+        return json(
+            "baseUrl" to active?.optString("baseUrl").orEmpty(),
+            "model" to active?.optString("model").orEmpty(),
+            "memoryModel" to active?.optString("memoryModel").orEmpty(),
+            "providerId" to active?.optString("id").orEmpty(),
+            "providerName" to active?.optString("name", "当前服务").orEmpty(),
+            "streaming" to settings.getBoolean("streaming", true),
+            "enabled" to (active?.optBoolean("enabled") == true),
+            "hasKey" to (active?.let { hasKey(it.optString("id")) } == true),
+        ).put("activeProviderId", active?.optString("id").orEmpty())
+            .put("providers", JSONArray(rows.map(::providerView)))
+    }
+
+    fun savedKey(expectedBase: String): String {
+        val active = activeProvider() ?: error("请先保存模型服务")
+        check(active.optString("baseUrl") == expectedBase) { "模型服务已更改，请重新选择" }
+        return readKey(active.optString("id")) ?: error("请先保存访问密钥")
+    }
+
+    fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?,
+             providerId: String? = null, providerName: String? = null): JSONObject {
         val base = baseUrl.trim().trimEnd('/')
         val name = model.trim()
         val typed = apiKey.trim()
@@ -41,16 +111,57 @@ internal class ModelConnection(context: Context) {
         if (base.isNotEmpty()) origin(base)
         if (enabled) require(base.isNotEmpty() && name.isNotEmpty()) { "请填写接口地址和模型名称" }
         if (memoryModel.isNotBlank()) require(base.isNotEmpty()) { "请填写记忆总结所用的接口地址" }
-        val old = settings.getString("baseUrl", "").orEmpty()
-        if (typed.isEmpty() && !clear && settings.contains("secret") && old != base) {
+        val rows = providers()
+        val current = activeProvider(rows)
+        val id = when {
+            providerId == null -> current?.optString("id") ?: java.util.UUID.randomUUID().toString()
+            providerId.isBlank() -> java.util.UUID.randomUUID().toString()
+            else -> providerId
+        }
+        val target = rows.firstOrNull { it.optString("id") == id } ?: json("id" to id)
+        val old = target.optString("baseUrl")
+        val oldKey = readKey(id)
+        if (typed.isEmpty() && !clear && oldKey != null && old != base) {
             require(old.isNotEmpty() && base.isNotEmpty() && origin(old) == origin(base)) { "服务域名已变更，请重新输入或清除密钥" }
         }
-        val changes = settings.edit().putString("baseUrl", base).putString("model", name).putString("memoryModel", memoryModel.trim()).putBoolean("enabled", enabled)
+        target.put("name", providerName?.trim().orEmpty().ifBlank { target.optString("name", "当前服务") })
+            .put("baseUrl", base).put("model", name).put("memoryModel", memoryModel.trim()).put("enabled", enabled)
+        val next = rows.filterNot { it.optString("id") == id }.toMutableList().apply { add(target) }
+        val changes = settings.edit()
         if (streaming != null) changes.putBoolean("streaming", streaming)
-        if (clear) changes.remove("secret")
-        else if (typed.isNotEmpty()) changes.putString("secret", secret.encrypt(typed))
-        check(changes.commit()) { "模型配置保存失败" }
-        return view()
+        if (clear) { changes.remove(providerKey(id)); if (id == "legacy") changes.remove("secret") }
+        else if (typed.isNotEmpty()) changes.putString(providerKey(id), secretFor(id).encrypt(typed))
+        return persist(next, id, changes)
+    }
+
+    fun selectProvider(id: String): JSONObject {
+        require(providers().any { it.optString("id") == id }) { "模型服务不存在" }
+        return persist(providers(), id)
+    }
+
+    fun importPortable(value: JSONObject): JSONObject {
+        val incoming = value.optJSONArray("providers")
+        if (incoming == null) return save(value.getString("baseUrl"), value.getString("model"), value.getString("memoryModel"), value.getBoolean("enabled"), "", false, null)
+        val local = providers()
+        val next = mutableListOf<JSONObject>()
+        for (index in 0 until incoming.length()) {
+            val item = incoming.getJSONObject(index)
+            val base = item.optString("baseUrl").trim().trimEnd('/')
+            val id = item.optString("id").ifBlank { java.util.UUID.randomUUID().toString() }
+            if (base.isNotEmpty()) origin(base)
+            val match = local.firstOrNull { it.optString("id") == id }
+                ?: local.filter { base.isNotEmpty() && it.optString("baseUrl").trimEnd('/') == base }.singleOrNull()
+            next += json("id" to (match?.optString("id") ?: id), "name" to item.optString("name", "模型服务"),
+                "baseUrl" to base, "model" to item.optString("model"), "memoryModel" to item.optString("memoryModel"),
+                "enabled" to item.optBoolean("enabled"))
+        }
+        val requested = value.optString("activeProviderId")
+        val activeBase = (0 until incoming.length()).asSequence().map { incoming.getJSONObject(it) }
+            .firstOrNull { it.optString("id") == requested }?.optString("baseUrl").orEmpty()
+        val active = next.firstOrNull { it.optString("id") == requested }?.optString("id")
+            ?: next.firstOrNull { activeBase.isNotEmpty() && it.optString("baseUrl").trimEnd('/') == activeBase.trimEnd('/') }?.optString("id")
+            ?: next.firstOrNull { it.optBoolean("enabled") }?.optString("id") ?: next.firstOrNull()?.optString("id").orEmpty()
+        return persist(next, active)
     }
 
     suspend fun request(body: JSONObject, character: String, feature: String, expectedBase: String? = null,
@@ -77,12 +188,12 @@ internal class ModelConnection(context: Context) {
     private suspend fun exchange(route: String, body: JSONObject?, onDelta: suspend (String) -> Unit = {},
                                  expectedBase: String? = null, timeout: Int = 30_000,
                                  character: String = "", feature: String = ""): JSONObject {
-        val saved = settings.all
-        val base = saved["baseUrl"] as? String ?: ""
+        val active = activeProvider()
+        val base = active?.optString("baseUrl").orEmpty()
         if (feature == "memory.extract" || feature == "memory.remember") {
-            check(expectedBase == base && saved["enabled"] == true && saved["memoryModel"] == body?.optString("model")) { "请核对在线聊天和记忆整理设置" }
+            check(expectedBase == base && active?.optBoolean("enabled") == true && active.optString("memoryModel") == body?.optString("model")) { "请核对在线聊天和记忆整理设置" }
         }
-        check(expectedBase == null || expectedBase == base && saved["enabled"] == true) { "模型设置已更新" }
+        check(expectedBase == null || expectedBase == base && active?.optBoolean("enabled") == true) { "模型设置已更新" }
         require(base.isNotEmpty()) { "请先保存接口地址" }
         val (host, port) = origin(base)
         val location = base.removeSuffix("/chat/completions") + "/$route"
@@ -96,7 +207,7 @@ internal class ModelConnection(context: Context) {
             connection.readTimeout = timeout
             val stream = body?.optBoolean("stream") == true
             connection.setRequestProperty("Accept", if (stream) "text/event-stream, application/json" else "application/json")
-            (saved["secret"] as? String)?.let { connection.setRequestProperty("Authorization", "Bearer ${secret.decrypt(it)}") }
+            active?.optString("id")?.let(::readKey)?.let { token -> connection.setRequestProperty("Authorization", "Bearer $token") }
             currentCoroutineContext().ensureActive()
             if (body != null) {
                 connection.requestMethod = "POST"
@@ -108,7 +219,7 @@ internal class ModelConnection(context: Context) {
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             val code = connection.responseCode
-            check(code in 200..299) { "模型服务返回 HTTP $code" }
+            check(code in 200..299) { if (code == 401) "访问密钥无效或与当前模型服务不匹配，请重新保存密钥" else "模型服务返回 HTTP $code" }
             val output = ByteArrayOutputStream()
             connection.inputStream.use { input ->
                 if (stream && connection.contentType?.substringBefore(';')?.trim().equals("text/event-stream", true)) {

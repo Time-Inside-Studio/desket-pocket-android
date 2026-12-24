@@ -1516,17 +1516,62 @@ internal fun ModelPage(model: PocketViewModel) {
     var clear by rememberSaveable { mutableStateOf(false) }
     var memory by rememberSaveable { mutableStateOf(false) }
     var test by rememberSaveable { mutableStateOf(false) }
+    var guideMode by rememberSaveable { mutableStateOf("") }
+    var guideUseMain by rememberSaveable { mutableStateOf("") }
+    var guideSecondary by rememberSaveable { mutableStateOf("") }
+    var providerId by rememberSaveable { mutableStateOf(saved.optString("activeProviderId")) }
+    var providerName by rememberSaveable { mutableStateOf(saved.optString("providerName", "当前服务")) }
     val service = saved.optString("baseUrl")
+    val providers = saved.rows("providers")
     val serviceSaved = service.isNotBlank() && service == address.trim().trimEnd('/') && key.isEmpty() && !clear
     val selected = saved.optString(if (memory) "memoryModel" else "model")
     val enabled = model.foreground && !model.busy
 
     LaunchedEffect(saved) {
+        address = saved.optString("baseUrl")
+        name = saved.optString("model")
+        memoryModel = saved.optString("memoryModel")
+        active = saved.optBoolean("enabled")
+        streaming = saved.optBoolean("streaming", true)
+        providerId = saved.optString("activeProviderId")
+        providerName = saved.optString("providerName", "当前服务")
         key = ""
         clear = false
     }
 
     PageBody {
+        Section(
+            title = "模型服务提供商",
+            detail = "可分别保存多个服务地址、模型和访问密钥，聊天使用当前选中的服务",
+        ) {
+            if (providers.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (row in providers) {
+                        val id = row.optString("id")
+                        FilterChip(
+                            selected = id == providerId,
+                            onClick = { if (id != providerId) model.command("model.provider.select", json("id" to id)) },
+                            enabled = enabled,
+                            label = { Text(row.optString("name", "模型服务")) },
+                        )
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    providerId = ""
+                    providerName = "新模型服务"
+                    address = ""
+                    name = ""
+                    memoryModel = ""
+                    key = ""
+                    clear = false
+                    active = false
+                },
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("添加模型服务") }
+        }
         Section(
             title = "1. 服务连接",
             detail = "密钥仅保存在本机安全凭据库",
@@ -1534,6 +1579,7 @@ internal fun ModelPage(model: PocketViewModel) {
             tip = "支持兼容 OpenAI 协议的聊天服务，访问密钥仅加密保存在本机安全凭据库（Android Keystore）",
             tipRich = true,
         ) {
+            EditorField("服务名称", providerName, { providerName = it }, 80, placeholder = "例如：主力服务")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("服务地址", style = MaterialTheme.typography.labelLarge)
                 InfoTip("服务地址", "通常为 https:// 开头的网址，一般包含 /v1 路径（例如 https://api.example.com/v1）")
@@ -1559,10 +1605,13 @@ internal fun ModelPage(model: PocketViewModel) {
                         "model.save",
                         json(
                             "baseUrl" to address,
-                            "model" to saved.optString("model"),
+                            "model" to name,
                             "apiKey" to key,
-                            "memoryModel" to saved.optString("memoryModel"),
-                            "enabled" to saved.optBoolean("enabled"),
+                            "memoryModel" to memoryModel,
+                            "enabled" to active,
+                            "streaming" to streaming,
+                            "providerId" to providerId,
+                            "providerName" to providerName,
                             "clear" to clear,
                         ),
                     )
@@ -1571,6 +1620,44 @@ internal fun ModelPage(model: PocketViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
             ) { Text("保存服务配置") }
+        }
+
+        Section(
+            title = stringResource(R.string.model_guide_title),
+            detail = stringResource(R.string.model_guide_detail),
+        ) {
+            EditorField(stringResource(R.string.model_guide_primary), name, { name = it }, 500)
+            Text(stringResource(R.string.model_guide_one_question), style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = guideMode == "one", onClick = { guideMode = "one" },
+                    enabled = enabled, label = { Text(stringResource(R.string.model_guide_yes)) })
+                FilterChip(selected = guideMode == "two", onClick = { guideMode = "two" },
+                    enabled = enabled, label = { Text(stringResource(R.string.model_guide_no)) })
+            }
+            if (guideMode == "one") {
+                Text(stringResource(R.string.model_guide_assist_question), style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.model_guide_single_help), style = MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = guideUseMain == "yes", onClick = { guideUseMain = "yes" },
+                        enabled = enabled, label = { Text(stringResource(R.string.model_guide_yes)) })
+                    FilterChip(selected = guideUseMain == "no", onClick = { guideUseMain = "no" },
+                        enabled = enabled, label = { Text(stringResource(R.string.model_guide_no)) })
+                }
+            } else if (guideMode == "two") {
+                EditorField(stringResource(R.string.model_guide_secondary), guideSecondary, { guideSecondary = it }, 500,
+                    supporting = stringResource(R.string.model_guide_secondary_help))
+            }
+            Button(
+                onClick = { model.command("model.guide", json(
+                    "baseUrl" to service, "model" to name, "mode" to guideMode,
+                    "providerId" to providerId, "providerName" to providerName,
+                    "assistEnabled" to (guideMode == "two" || guideUseMain == "yes"),
+                    "assistModel" to if (guideMode == "two") guideSecondary else "",
+                )) },
+                enabled = enabled && serviceSaved && name.isNotBlank() &&
+                    (guideMode == "one" && guideUseMain.isNotEmpty() || guideMode == "two" && guideSecondary.isNotBlank()),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(stringResource(R.string.model_guide_save)) }
         }
 
         Section(
@@ -1703,6 +1790,14 @@ private fun AssistSettings(model: PocketViewModel, enabled: Boolean, serviceSave
     var titleCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("title")) }
     var suggestCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("suggest")) }
     var completeCharacter by rememberSaveable(characterKey) { mutableStateOf(characterPrompts.optString("complete")) }
+    LaunchedEffect(saved) {
+        titleEnabled = saved.optJSONObject("title")?.optBoolean("enabled") == true
+        suggestEnabled = saved.optJSONObject("suggest")?.optBoolean("enabled") == true
+        completeEnabled = saved.optJSONObject("complete")?.optBoolean("enabled") == true
+        titleModel = saved.optJSONObject("title")?.optString("model").orEmpty()
+        suggestModel = saved.optJSONObject("suggest")?.optString("model").orEmpty()
+        completeModel = saved.optJSONObject("complete")?.optString("model").orEmpty()
+    }
 
     Section(
         title = "3. 对话辅助",

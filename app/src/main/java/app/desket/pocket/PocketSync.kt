@@ -29,7 +29,33 @@ internal fun portableModel(settings: JSONObject): JSONObject {
         require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
             uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS Chat Completions 接口地址" }
     }
-    return json("baseUrl" to base, "model" to chat, "memoryModel" to memory, "enabled" to enabled)
+    val result = json("baseUrl" to base, "model" to chat, "memoryModel" to memory, "enabled" to enabled)
+    val providers = settings.optJSONArray("providers")
+    require(providers == null || providers.length() > 0) { "模型服务列表为空" }
+    if (providers != null && providers.length() > 1) {
+        val clean = JSONArray()
+        for (index in 0 until providers.length()) {
+            val row = providers.getJSONObject(index)
+            val id = row.optString("id")
+            val name = row.optString("name", "模型服务")
+            val rowBase = row.optString("baseUrl").trim().trimEnd('/')
+            val rowModel = row.optString("model").trim()
+            val rowMemory = row.optString("memoryModel").trim()
+            require(id.isNotBlank() && name.length <= 80 && rowBase.length <= 500 && rowModel.length <= 500 && rowMemory.length <= 500 &&
+                listOf(id, name, rowBase, rowModel, rowMemory).all { '\u0000' !in it }) { "模型服务配置无效" }
+            if (rowBase.isNotEmpty()) {
+                val uri = runCatching { URI(rowBase) }.getOrNull()
+                require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
+                    uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS Chat Completions 接口地址" }
+            }
+            clean.put(json("id" to id, "name" to name, "baseUrl" to rowBase, "model" to rowModel,
+                "memoryModel" to rowMemory, "enabled" to row.optBoolean("enabled")))
+        }
+        val active = settings.optString("activeProviderId", settings.optString("providerId"))
+        require(active.isNotBlank() && (0 until clean.length()).any { clean.getJSONObject(it).getString("id") == active }) { "当前模型服务无效" }
+        result.put("activeProviderId", active).put("providers", clean)
+    }
+    return result
 }
 
 internal val profileScopes = mapOf("memories" to "长期记忆", "events" to "重要事件", "summaries" to "会话摘要",
@@ -39,10 +65,11 @@ internal fun syncSummary(scope: JSONObject, current: JSONObject, incoming: JSONO
     fun change(label: String, key: String) = "$label：${current.getString(key).ifBlank { "未设置" }} → ${incoming.getString(key).ifBlank { "未设置" }}"
     return when (scope.getString("kind")) {
         "model" -> {
-            require(incoming.length() == 4) { "模型配置包含额外字段" }
+            require(incoming.length() == 4 || incoming.has("providers") && incoming.length() == 6) { "模型配置包含额外字段" }
             portableModel(incoming)
+            val providerText = incoming.optJSONArray("providers")?.let { "，共 ${it.length()} 个模型服务" }.orEmpty()
             listOf(change("服务地址", "baseUrl"), change("聊天模型", "model"), change("记忆模型", "memoryModel"),
-                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"}，使用手机已有密钥").joinToString("\n")
+                "替换后聊天：${if (incoming.getBoolean("enabled")) "开启" else "关闭"}$providerText，使用手机已有密钥").joinToString("\n")
         }
         "preferences" -> listOf(change("称呼", "address"), change("关系", "relationship"),
             change("口头禅", "catchphrase"), change("备注", "notes")).joinToString("\n")
@@ -127,6 +154,14 @@ internal fun mergeSnapshot(
             v.optString("memoryModel").isEmpty() && !v.optBoolean("enabled")
         if (blank(local)) return remote
         if (blank(remote)) return local
+        if (local.has("providers") || remote.has("providers")) {
+            val left = local.optJSONArray("providers")?.let(::fieldHash)
+            val right = remote.optJSONArray("providers")?.let(::fieldHash)
+            val previousProviders = previous?.opt("providers")
+            if (previousProviders != null && left == fieldHash(previousProviders)) return remote
+            if (previousProviders != null && right == fieldHash(previousProviders)) return local
+            return pickWinner(local, remote, localTime, remoteTime) as JSONObject
+        }
         val lBase = local.optString("baseUrl").trimEnd('/')
         val rBase = remote.optString("baseUrl").trimEnd('/')
         if (lBase != rBase) {
@@ -913,7 +948,8 @@ internal class PocketSync(private val context: Context, private val store: PeerS
     }
 
     suspend fun run(method: String, params: JSONObject, entry: CharacterEntry?,
-                    read: suspend (JSONObject) -> JSONObject, write: suspend (JSONObject, JSONObject) -> Unit) {
+                    read: suspend (JSONObject) -> JSONObject, write: suspend (JSONObject, JSONObject) -> Unit,
+                    readKey: suspend (String) -> String) {
         message = ""
         try {
             check(!needsReview || method == "sync.options" || method == "sync.forget") { "请先确认同步范围" }
@@ -982,12 +1018,13 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     check(!pending && preview == null && "credentials" in scopes) { "请先开启凭据同步并处理待确认事项" }
                     val scope = json("kind" to "model")
                     val local = read(scope)
-                    val key = params.getString("apiKey").trim()
+                    val useSaved = params.optBoolean("useSaved")
+                    val key = if (useSaved) readKey(local.getString("baseUrl")) else params.getString("apiKey").trim()
                     require(key.length in 1..4000 && key.none { it == '\r' || it == '\n' || it == '\u0000' }) { "密钥格式无效" }
                     val result = exchange(address) { it.request("credentials", json("baseUrl" to local.getString("baseUrl"), "apiKey" to key)) }
                     pendingId = result.getString("id")
-                    write(json("kind" to "credentials"), local.put("apiKey", key))
-                    message = "手机密钥已保存，请在电脑上核对地址并确认替换"
+                    if (!useSaved) write(json("kind" to "credentials"), local.put("apiKey", key))
+                    message = "已发送访问密钥，请在电脑上核对服务并确认保存"
                 }
                 "sync.forget" -> {
                     val targetId = params.optString("id").takeIf { it.isNotBlank() }

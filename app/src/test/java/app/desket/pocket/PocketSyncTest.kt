@@ -196,6 +196,19 @@ class PocketSyncTest {
         assertThrows(IllegalArgumentException::class.java) { portableModel(local.put("baseUrl", "https://llm.example/v1?key=local-only")) }
     }
 
+    @Test fun modelMappingKeepsMultipleProvidersWithoutKeys() {
+        val local = json("baseUrl" to "https://first.example/v1", "model" to "first", "memoryModel" to "first",
+            "enabled" to true, "activeProviderId" to "first-id", "providers" to JSONArray(listOf(
+                json("id" to "first-id", "name" to "主力", "baseUrl" to "https://first.example/v1", "model" to "first", "memoryModel" to "first", "enabled" to true),
+                json("id" to "second-id", "name" to "轻量", "baseUrl" to "https://second.example/v1", "model" to "second", "memoryModel" to "", "enabled" to false),
+            )), "apiKey" to "local-only")
+        val value = portableModel(local)
+        assertEquals(6, value.length())
+        assertEquals(2, value.getJSONArray("providers").length())
+        assertFalse(value.toString().contains("local-only"))
+        assertEquals("first-id", value.getString("activeProviderId"))
+    }
+
     @Test fun immediateReceiptTracksOnlySharedRowsAndSeparatesVersions() {
         val scope = json("characterId" to "test.role", "version" to "1.0.0")
         val key = messageBaselineKey(scope, "default")
