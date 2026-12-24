@@ -411,6 +411,28 @@ internal fun AboutPageContent() {
             }
         }
 
+        SectionLabel("开源协议")
+        GroupedSurface {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "MITNC（MIT 非商业协议）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "本项目采用 MITNC 协议，仅限个人学习、研究及非商业用途，未经授权禁止商用。参考、引用或修改本项目时，须明确提及 Desket 与 Time Inside Studio 并附原仓库链接",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         SectionLabel("仓库地址")
         GroupedSurface {
             ABOUT_REPOSITORIES.forEachIndexed { index, repo ->

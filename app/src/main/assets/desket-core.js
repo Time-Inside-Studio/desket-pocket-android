@@ -15,8 +15,8 @@
   };
 
   // index.ts
-  var exports_desket_pocket_core_3ii1Bj = {};
-  __export(exports_desket_pocket_core_3ii1Bj, {
+  var exports_desket_pocket_core_CJItdB = {};
+  __export(exports_desket_pocket_core_CJItdB, {
     AppearanceRequests: () => AppearanceRequests,
     BODY_START: () => BODY_START,
     Behavior: () => Behavior,
@@ -12493,7 +12493,7 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
         careMode: "light",
         displayId: "auto",
         activityArea: "screen",
-        edgePeekMode: "upward",
+        edgePeekMode: "horizontal",
         performanceMode: "balanced",
         proactive: true,
         sceneAutoBody: true
@@ -13077,5 +13077,5 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
     }
   }
   // embedded.ts
-  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_3ii1Bj });
+  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_CJItdB });
 })();

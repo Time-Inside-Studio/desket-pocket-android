@@ -1,0 +1,39 @@
+MIT Non-Commercial License (MITNC)
+
+Copyright (c) 2026 Time Inside Studio
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software for non-commercial purposes only, including without limitation
+the rights to use, copy, modify, merge, publish, and distribute copies of the
+Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+1. Non-Commercial Use Only:
+   The Software may not be used for any commercial purpose, including but not
+   limited to selling the Software or derivative works, offering paid hosting
+   or commercial services based on the Software, or bundling the Software in a
+   commercial product, without prior written permission from Time Inside Studio.
+
+2. Attribution Requirement:
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software. If you reference, quote,
+   derive from, or modify this project in whole or in part, you must clearly
+   mention Desket and Time Inside Studio and include a link to the original
+   repository (https://github.com/Time-Inside-Studio/desket-pocket-android).
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+协议与署名说明（中文参考）：
+本项目采用 MITNC（MIT 非商业）协议，仅限个人学习、研究及非商业用途，未经
+Time Inside Studio 书面授权禁止用于任何商业用途。
+如参考、引用、派生或修改本项目（全部或部分），须明确提及 Desket 与
+Time Inside Studio，保留原版权与本协议声明，并附原仓库链接。
