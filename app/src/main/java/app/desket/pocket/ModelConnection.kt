@@ -22,7 +22,12 @@ import kotlinx.coroutines.isActive
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class ModelConnection(context: Context) {
+internal class ChatHttpError(val status: Int) : IllegalStateException(
+    if (status == 401) "访问密钥无效或与当前模型服务不匹配，请重新保存密钥" else "模型服务返回 HTTP $status"
+)
+
+internal val modelRoutes = mapOf("chat" to "chat/completions", "responses" to "responses", "messages" to "messages", "interactions" to "interactions")
+internal class ModelConnection(context: Context, private val sandbox: CoreSandbox) {
     private val settings = context.getSharedPreferences("pocket-model", Context.MODE_PRIVATE)
     val usage = UsageJournal(context.noBackupFilesDir)
     private val alias = "desket-pocket-model-v1"
@@ -87,6 +92,7 @@ internal class ModelConnection(context: Context) {
             "baseUrl" to active?.optString("baseUrl").orEmpty(),
             "model" to active?.optString("model").orEmpty(),
             "memoryModel" to active?.optString("memoryModel").orEmpty(),
+            "protocol" to (active?.optString("protocol", "chat") ?: "chat"),
             "providerId" to active?.optString("id").orEmpty(),
             "providerName" to active?.optString("name", "当前服务").orEmpty(),
             "streaming" to settings.getBoolean("streaming", true),
@@ -137,7 +143,7 @@ internal class ModelConnection(context: Context) {
     }
 
     fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?,
-             providerId: String? = null, providerName: String? = null): JSONObject {
+             providerId: String? = null, providerName: String? = null, protocol: String? = null): JSONObject {
         val base = baseUrl.trim().trimEnd('/')
         val name = model.trim()
         val typed = apiKey.trim()
@@ -158,6 +164,9 @@ internal class ModelConnection(context: Context) {
         if (typed.isEmpty() && !clear && oldKey != null && old != base) {
             require(old.isNotEmpty() && base.isNotEmpty() && origin(old) == origin(base)) { "服务域名已变更，请重新输入或清除密钥" }
         }
+        val type = protocol ?: target.optString("protocol", "chat")
+        require(type in modelRoutes) { "接口类型无效" }
+        target.put("protocol", type)
         target.put("name", providerName?.trim().orEmpty().ifBlank { target.optString("name", "当前服务") })
             .put("baseUrl", base).put("model", name).put("memoryModel", memoryModel.trim()).put("enabled", enabled)
         if (clear || typed.isNotEmpty()) target.put("modelKeyVersion", nextKeyVersion(version(target)))
@@ -177,7 +186,7 @@ internal class ModelConnection(context: Context) {
 
     fun importPortable(value: JSONObject): JSONObject {
         val incoming = value.optJSONArray("providers")
-        if (incoming == null) return save(value.getString("baseUrl"), value.getString("model"), value.getString("memoryModel"), value.getBoolean("enabled"), "", false, null)
+        if (incoming == null) return save(value.getString("baseUrl"), value.getString("model"), value.getString("memoryModel"), value.getBoolean("enabled"), "", false, null, protocol = "chat")
         val clean = portableModel(value)
         val rows = clean.rows("providers")
         require(rows.isNotEmpty() && rows.size == incoming.length()) { "模型服务列表无效" }
@@ -203,8 +212,11 @@ internal class ModelConnection(context: Context) {
     }
 
     suspend fun request(body: JSONObject, character: String, feature: String, expectedBase: String? = null,
+                        context: JSONObject? = null, timeout: Int = 30_000, bridge: CoreBridge? = null, expectedProtocol: String? = null,
+                        expectedId: String? = null,
                         onDelta: suspend (String) -> Unit = {}): JSONObject =
-        exchange("chat/completions", body, onDelta, expectedBase = expectedBase, character = character, feature = feature)
+        exchange("chat/completions", body, onDelta, expectedBase = expectedBase, character = character, feature = feature,
+            context = context, timeout = timeout, bridge = bridge, expectedProtocol = expectedProtocol, expectedId = expectedId)
 
     suspend fun requestAssist(body: JSONObject, expectedBase: String, character: String, kind: String): JSONObject =
         exchange("chat/completions", body, expectedBase = expectedBase, timeout = if (kind == "complete") 8000 else 20000,
@@ -214,54 +226,80 @@ internal class ModelConnection(context: Context) {
         val model = view().getString(if (memory) "memoryModel" else "model")
         require(model.isNotBlank()) { "请先保存用途配置" }
         val messages = org.json.JSONArray().put(json("role" to "user", "content" to "Reply with OK."))
-        val result = request(json("model" to model, "messages" to messages, "max_tokens" to 16), "", "model.test")
-        check(result.getJSONArray("choices").getJSONObject(0).has("message")) { "服务响应缺少消息" }
+        val result = request(json("model" to model, "messages" to messages, "max_tokens" to 2048), "", "model.test")
+        val choice = result.getJSONArray("choices").getJSONObject(0)
+        check(choice.optJSONObject("message")?.optString("content")?.isNotBlank() == true) { "服务响应缺少消息" }
     }
 
     suspend fun models(): List<String> {
-        val rows = exchange("models", null).getJSONArray("data")
-        return List(rows.length().coerceAtMost(500)) { rows.getJSONObject(it).getString("id") }.distinct().sorted()
+        val response = exchange("models", null)
+        val rows = response.optJSONArray("data") ?: response.getJSONArray("models")
+        return List(rows.length().coerceAtMost(500)) { rows.getJSONObject(it).run { optString("id").ifEmpty { getString("name").removePrefix("models/") } } }.distinct().sorted()
     }
 
     private suspend fun exchange(route: String, body: JSONObject?, onDelta: suspend (String) -> Unit = {},
                                  expectedBase: String? = null, timeout: Int = 30_000,
-                                 character: String = "", feature: String = ""): JSONObject {
+                                 character: String = "", feature: String = "", context: JSONObject? = null, bridge: CoreBridge? = null,
+                                 expectedProtocol: String? = null, expectedId: String? = null): JSONObject {
         val active = activeProvider()
+        check(expectedId == null || expectedId == active?.optString("id")) { "模型设置已更新" }
         val base = active?.optString("baseUrl").orEmpty()
         if (feature == "memory.extract" || feature == "memory.remember") {
             check(expectedBase == base && active?.optBoolean("enabled") == true && active.optString("memoryModel") == body?.optString("model")) { "请核对在线聊天和记忆整理设置" }
         }
         check(expectedBase == null || expectedBase == base && active?.optBoolean("enabled") == true) { "模型设置已更新" }
+        if (expectedBase != null && context != null) {
+            check(active?.optString("model") == body?.optString("model")) { "模型设置已更新" }
+        }
         require(base.isNotEmpty()) { "请先保存接口地址" }
         val (host, port) = origin(base)
-        val location = base.removeSuffix("/chat/completions") + "/$route"
+        val protocol = active?.optString("protocol", "chat") ?: "chat"
+        check(expectedProtocol == null || protocol == expectedProtocol) { "模型设置已更新" }
+        val path = if (body == null) route else modelRoutes.getValue(protocol)
+        val root = modelRoutes.values.fold(base) { url, suffix -> url.removeSuffix("/$suffix") }
+        val location = "$root/$path"
+        val external = protocol != "chat" && body != null
+        val credential = active?.optString("id")?.let(::readKey)
         val connection = URI(location).toURL().openConnection() as HttpsURLConnection
         var start: Long? = null
         var time = 0L
         var response: JSONObject? = null
+        var temporary: CoreBridge? = null
         try {
+            val codec = if (!external) null else bridge ?: sandbox.modelBridge(this).also { temporary = it }
             connection.instanceFollowRedirects = false
             connection.connectTimeout = minOf(12_000, timeout)
             connection.readTimeout = timeout
             val stream = body?.optBoolean("stream") == true
             connection.setRequestProperty("Accept", if (stream) "text/event-stream, application/json" else "application/json")
-            active?.optString("id")?.let(::readKey)?.let { token -> connection.setRequestProperty("Authorization", "Bearer $token") }
+            when (protocol) {
+                "messages" -> {
+                    connection.setRequestProperty("anthropic-version", "2023-06-01")
+                    credential?.let { connection.setRequestProperty("x-api-key", it) }
+                }
+                "interactions" -> {
+                    if (body != null) connection.setRequestProperty("Api-Revision", "2026-05-20")
+                    credential?.let { connection.setRequestProperty("x-goog-api-key", it) }
+                }
+                else -> credential?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+            }
             currentCoroutineContext().ensureActive()
             if (body != null) {
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                if (stream) body.put("stream_options", json("include_usage" to true))
+                val outgoing = codec?.wire("encode", json("body" to body, "baseUrl" to base, "protocol" to protocol)) ?: body
+                if (stream && codec == null) outgoing.put("stream_options", json("include_usage" to true))
                 time = System.currentTimeMillis()
                 start = SystemClock.elapsedRealtime()
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                connection.outputStream.use { it.write(outgoing.toString().toByteArray(Charsets.UTF_8)) }
             }
             val code = connection.responseCode
-            check(code in 200..299) { if (code == 401) "访问密钥无效或与当前模型服务不匹配，请重新保存密钥" else "模型服务返回 HTTP $code" }
+            if (code !in 200..299) throw ChatHttpError(code)
             val output = ByteArrayOutputStream()
             connection.inputStream.use { input ->
                 if (stream && connection.contentType?.substringBefore(';')?.trim().equals("text/event-stream", true)) {
-                    return readChatStream(input, onDelta).also { response = it }
+                    return readChatStream(input, codec, onDelta).also { response = it }
                 }
                 val buffer = ByteArray(8192)
                 while (true) {
@@ -271,14 +309,16 @@ internal class ModelConnection(context: Context) {
                     output.write(buffer, 0, read)
                 }
             }
-            return JSONObject(output.toString("UTF-8")).also { response = it }
+            val received = JSONObject(output.toString("UTF-8"))
+            return (codec?.wire("decode", received) ?: received).also { response = it }
         } finally {
             if (body != null && start != null) {
                 val provider = if (port == 443) host else "$host:$port"
                 val status = if (response != null) "success" else if (currentCoroutineContext().isActive) "failed" else "cancelled"
-                usage.append(usageRecord(time, SystemClock.elapsedRealtime() - start, provider, character, feature, status, body, response))
+                usage.append(usageRecord(time, SystemClock.elapsedRealtime() - start, provider, character, feature, status, body, response, context))
             }
             connection.disconnect()
+            temporary?.close()
         }
     }
 
@@ -318,7 +358,7 @@ internal class UsageJournal(directory: File) {
 }
 
 internal fun usageRecord(time: Long, durationMs: Long, provider: String, character: String, feature: String,
-                         status: String, body: JSONObject, response: JSONObject?): JSONObject {
+                         status: String, body: JSONObject, response: JSONObject?, context: JSONObject? = null): JSONObject {
     fun lengthOf(value: Any?): Int = when (value) {
         is String -> value.codePointCount(0, value.length)
         is JSONArray -> (0 until value.length()).sumOf { lengthOf(value.opt(it)) }
@@ -333,10 +373,25 @@ internal fun usageRecord(time: Long, durationMs: Long, provider: String, charact
     return json("time" to time, "durationMs" to durationMs, "provider" to provider, "model" to body.optString("model"),
         "character" to character, "feature" to feature, "status" to status,
         "inputLength" to lengthOf(body.opt("messages")), "outputLength" to lengthOf(response?.opt("choices")),
-        "input" to input, "output" to output, "total" to total)
+        "input" to input, "output" to output, "total" to total).apply {
+        val cached = tokens("prompt_cache_hit_tokens") ?: (usage?.optJSONObject("prompt_tokens_details")?.opt("cached_tokens") as? Number)?.toLong()
+        if (cached != null && cached >= 0) put("cachedInput", cached)
+        if (context != null) {
+            val counts = JSONObject()
+            for (key in listOf("prefix", "history", "summary", "earlier", "memories", "worldbook", "evidence", "input", "state", "constraints")) {
+                val count = context.opt(key) as? Number ?: continue
+                if (count.toLong() >= 0) counts.put(key, count.toLong())
+            }
+            put("contextChars", counts)
+            for (key in listOf("contextReadyMs", "firstTextMs")) {
+                val elapsed = context.opt(key) as? Number ?: continue
+                if (elapsed.toLong() >= 0) put(key, elapsed.toLong())
+            }
+        }
+    }
 }
 
-internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String) -> Unit): JSONObject {
+internal suspend fun readChatStream(input: InputStream, codec: CoreBridge? = null, onDelta: suspend (String) -> Unit): JSONObject {
     val bounded = object : FilterInputStream(input) {
         private var remaining = 2_000_000
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -373,6 +428,11 @@ internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String
         if (payload.isBlank()) continue
         val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: error("模型流式响应格式无效")
         check(chunk.isNull("error")) { "模型服务中断了回复" }
+        if (codec != null) {
+            val text = codec.wire("event", chunk).optString("delta")
+            if (text.isNotEmpty()) onDelta(text)
+            continue
+        }
         chunk.optJSONObject("usage")?.let { usage = it }
         val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: continue
         if (choice.optInt("index", 0) != 0) continue
@@ -385,8 +445,9 @@ internal suspend fun readChatStream(input: InputStream, onDelta: suspend (String
         content.append(text)
         onDelta(text)
     }
+    if (codec != null) return codec.wire("finish", JSONObject())
     check(finish == "stop" || done && finish == null) { "模型回复中断或已达输出上限，请重新发送" }
-    val choice = json("message" to json("content" to content.toString()), "finish_reason" to "stop")
+    val choice = json("message" to json("content" to content.toString())).putOpt("finish_reason", finish)
     return json("choices" to JSONArray().put(choice)).putOpt("usage", usage)
 }
 

@@ -1,6 +1,65 @@
 {
   "coreVersion": "0.1.1-dev",
-  "coreCommit": "e06a6c0419d89a17d4b01f2521ad7829fbce9b06",
-  "desktopCommit": "870eac03a3d1256adaee8967463139fa8bf5726f",
-  "coreSha256": "7d64a13e5ce17ca71cdc30abb89651e5e67bfdf94e13ac08d101b49f31db446c"
+  "coreCommit": "b2671746032d80c0e4f3301e28bad09afe26c1bf",
+  "desktopCommit": "5c727f3b487c31e3e0fa7fff8fbfe7d2115ae170",
+  "modelProviders": [
+    {
+      "name": "GLM",
+      "baseUrl": "https://open.bigmodel.cn/api/v1",
+      "protocol": "responses"
+    },
+    {
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com",
+      "protocol": "chat"
+    },
+    {
+      "name": "Kimi",
+      "baseUrl": "https://api.moonshot.cn/v1",
+      "protocol": "responses"
+    },
+    {
+      "name": "GPT",
+      "baseUrl": "https://api.openai.com/v1",
+      "protocol": "responses"
+    },
+    {
+      "name": "Gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "protocol": "interactions"
+    },
+    {
+      "name": "Grok",
+      "baseUrl": "https://api.x.ai/v1",
+      "protocol": "responses"
+    },
+    {
+      "name": "MiniMax",
+      "baseUrl": "https://api.minimax.cn/v1",
+      "protocol": "responses"
+    },
+    {
+      "name": "mimo",
+      "baseUrl": "https://api.xiaomimimo.com/v1",
+      "protocol": "responses"
+    },
+    {
+      "name": "Claude",
+      "baseUrl": "https://api.anthropic.com/v1",
+      "protocol": "messages"
+    },
+    {
+      "name": "custom",
+      "baseUrl": "",
+      "protocol": "chat"
+    }
+  ],
+  "modelProtocols": {
+    "chat": "Chat Completions",
+    "responses": "OpenAI Responses",
+    "messages": "Claude Messages",
+    "interactions": "Gemini Interactions"
+  },
+  "worktreeSnapshot": "7e2da1e1af94460572917b2e9e8fe89608dda501693cdd6a4f4ab52930dd60b3",
+  "coreSha256": "2602f3a9e89b6f6146c7e0715f021a6c6070702de3e583dd56c71a6d678347d4"
 }

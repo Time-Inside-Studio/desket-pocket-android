@@ -65,6 +65,12 @@ class PocketSyncTest {
             "baseUrl" to "https://example.test/v1", "memoryModel" to "memory", "enabled" to true, "hasKey" to true, "apiKey" to "fixture")
         fun model(vararg rows: JSONObject) = portableModel(row("b").put("activeProviderId", "b").put("providers", JSONArray(rows.toList())))
         val one = model(row("b"))
+        for (kind in modelRoutes.keys) {
+            val exported = model(row("b").put("protocol", kind)).getJSONArray("providers").getJSONObject(0)
+            assertEquals(kind, exported.optString("protocol", "chat"))
+            assertEquals(kind != "chat", exported.has("protocol"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { model(row("b").put("protocol", "unknown")) }
         assertEquals(1, one.getJSONArray("providers").length())
         assertFalse(one.toString().contains("Key"))
         val empty = json("baseUrl" to "", "model" to "chat", "memoryModel" to "", "enabled" to false)

@@ -61,7 +61,7 @@ internal fun portableModel(settings: JSONObject): JSONObject {
     if (base.isNotEmpty()) {
         val uri = runCatching { URI(base) }.getOrNull()
         require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
-            uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS Chat Completions 接口地址" }
+            uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS 模型接口地址" }
     }
     val result = json("baseUrl" to base, "model" to chat, "memoryModel" to memory, "enabled" to enabled)
     val providers = settings.optJSONArray("providers")
@@ -82,10 +82,14 @@ internal fun portableModel(settings: JSONObject): JSONObject {
             if (rowBase.isNotEmpty()) {
                 val uri = runCatching { URI(rowBase) }.getOrNull()
                 require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
-                    uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS Chat Completions 接口地址" }
+                    uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS 模型接口地址" }
             }
             clean.put(json("id" to portableProviderId(id, rowBase), "name" to name, "baseUrl" to rowBase, "model" to rowModel,
-                "memoryModel" to rowMemory, "enabled" to row.optBoolean("enabled")))
+                "memoryModel" to rowMemory, "enabled" to row.optBoolean("enabled")).apply {
+                val protocol = row.optString("protocol", "chat")
+                require(protocol in modelRoutes) { "接口类型无效" }
+                if (protocol != "chat") put("protocol", protocol)
+            })
         }
         if (clean.length() == 0 && base.isEmpty()) return result
         val active = portableProviderId(settings.optString("activeProviderId", settings.optString("providerId")), base)

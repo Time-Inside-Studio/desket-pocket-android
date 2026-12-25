@@ -40,9 +40,11 @@ try {
   const build = Bun.spawnSync([process.execPath, 'build', 'embedded.ts', '--target', 'browser', '--format', 'iife', '--outfile', artifact], { cwd: buildRoot, stdout: 'inherit', stderr: 'inherit' });
   if (build.exitCode !== 0) throw Error('Core bundle build failed');
   const bytes = await readFile(artifact);
+  if (!snapshot.sha256['model-providers.ts']) throw Error('Update the pinned Core snapshot or use --worktree for the current protocol modules');
+  const { modelProviders, modelProtocols } = await import(join(buildRoot, 'model-providers.ts'));
   await writeFile(join(assetRoot, 'desket-core.js'), bytes);
   const development = worktree ? { worktreeSnapshot: digest(Buffer.from(JSON.stringify(snapshot))) } : {};
-  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, ...development, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
+  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, modelProviders, modelProtocols, ...development, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
 } finally {
   await rm(buildRoot, { recursive: true });
 }

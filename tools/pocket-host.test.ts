@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { expect, test } from 'bun:test';
@@ -8,7 +8,9 @@ const root = join(import.meta.dir, '../app/src/main/assets');
 const bytes = (file: string) => readFileSync(join(root, file));
 const document = (file: string) => JSON.parse(bytes(file).toString('utf8'));
 const vendor = document('vendor.json');
-const desktop = join(import.meta.dir, '../../desket-public');
+const desktop = existsSync(join(import.meta.dir, '../../desket-public'))
+  ? join(import.meta.dir, '../../desket-public')
+  : join(import.meta.dir, '../../desket');
 const fixture = (file: string) => {
   const result = Bun.spawnSync(['git', 'show', `${vendor.desktopCommit}:docs/package-examples/character/payload/${file}.json`], { cwd: desktop, stderr: 'inherit' });
   if (result.exitCode !== 0) throw Error(`Cannot load desktop fixture ${file}`);
@@ -27,7 +29,9 @@ function boot(now?: () => number) {
     const request = { method, params, id: ++id };
     const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: now?.() ?? wall + 20 * id, mono: 20 * id })})`;
     let output = JSON.parse(await runInContext(source, context));
-    if (output.transport) {
+    let attempts = 0;
+    while (output.transport) {
+      expect(++attempts).toBeLessThanOrEqual(2);
       expect(transport).toBeDefined();
       let time = wall + 20 * id;
       const push = (value: string) => runInContext(`PocketHost.transportDelta(${JSON.stringify(value)},${time += 60})`, context);
@@ -261,14 +265,65 @@ test('assistance uses current character context and leaves drafts and suggestion
 });
 const packet = (appearance: object, intent = 'accept') => `<<<DESKET:HEAD>>>${JSON.stringify({ intent, mood: 'amused', appearance })}<<<DESKET:BODY>>>好。[m:neutral]换好了。<<<DESKET:END>>>`;
 
+test('a missing end marker is recoverable once for normal dialogue with explicit stop only', async () => {
+  const content = '<<<DESKET:HEAD>>>\n{"mood":"neutral","intent":"respond","desktopAction":"none"}\n<<<DESKET:BODY>>>\n[m:neutral]我在。';
+  for (const streaming of [true, false]) {
+    const call = boot();
+    await call('runtime.start', { pack, instanceId: 'missing-end', assetRevision: '1', modelSettings: { ...onlineModel, streaming } });
+    let attempts = 0;
+    const result = await call('chat.send', { text: '在吗' }, (_, push) => {
+      attempts++;
+      if (streaming) expect(push(content)).toBe('我在。');
+      return completion(content);
+    });
+    expect(attempts).toBe(1);
+    expect(result.view.notice).toBeUndefined();
+    expect(result.view.messages.at(-1).text).toBe('我在。');
+    for (const finish_reason of [null, 'length', 'content_filter']) {
+      const failed = await call('chat.send', { text: '再说一次' }, () => ({ choices: [{ message: { content }, finish_reason }] }));
+      expect(failed.view.notice).toBeTruthy();
+      expect(failed.view.messages).toHaveLength(2);
+    }
+  }
+});
+
+test('native protocols send one structured turn and commit only completed changes', async () => {
+  for (const protocol of ['responses', 'messages', 'interactions']) {
+    const call = boot();
+    await call('runtime.start', { pack: clothingPack(), instanceId: protocol, assetRevision: '1', modelSettings: { ...onlineModel, protocol } });
+    const content = JSON.stringify({intent:'accept', happiness:1, desktopAction:'none',
+      appearance:[{outfit:'suit',pose:'sitting',substate:''}], segments:[{mood:'neutral', action:0, text:'换好了。'}]});
+    let requests = 0;
+    const send = (finish_reason: string | null) => call('chat.send', { text: '换上西装，然后坐下吧' }, (body,push) => {
+      requests++;
+      expect(body.tools).toBeUndefined();
+      expect(body.response_format.type).toBe('json_schema');
+      expect(JSON.stringify(body.messages)).not.toContain('<<<DESKET:');
+      const cut = content.indexOf('换好了。') + 1;
+      expect(push(content.slice(0,cut))).toBe('换');
+      expect(push(content.slice(cut))).toBe('换好了。');
+      return {choices:[{finish_reason,message:{content}}]};
+    });
+    expect((await send(null)).view.notice).toBeTruthy();
+    expect((await call('runtime.save')).save.state.settings.outfit).not.toBe('suit');
+    const result = await send('stop');
+    expect(result.view.notice).toBeUndefined();
+    expect(result.view.messages.at(-1).text).toBe('换好了。');
+    expect(result.save.state.settings).toMatchObject({outfit:'suit',pose:'sitting'});
+    expect(requests).toBe(2);
+  }
+});
+
 test('inline turns stream only dialogue and commit poses, clothing and expressions together', async () => {
   const call = boot();
   await call('runtime.start', { pack: clothingPack(), instanceId: 'inline', assetRevision: '1', modelSettings: onlineModel });
   const content = packet({ outfit: 'suit', pose: 'sitting' });
   const result = await call('chat.send', { text: '换上西装，然后坐下吧' }, (body, push) => {
     expect(body.stream).toBe(true);
-    expect(body.messages.at(-1).content).toContain('西装');
-    expect(body.messages.at(-1).content).not.toContain('限定装');
+    expect(body.messages.at(-1).content).toContain('<<<DESKET:HEAD>>>');
+    expect(body.messages.at(-1).content).toContain('<<<DESKET:END>>>');
+    expect(body.messages.at(-2).content).toContain('西装');
+    expect(body.messages.at(-2).content).not.toContain('限定装');
     const chunks = content.split('好。');
     expect(push(chunks[0])).toBe('');
     expect(push('好。[m:neu')).toBe('好。');
@@ -285,6 +340,10 @@ test('inline turns stream only dialogue and commit poses, clothing and expressio
     return completion(broken);
   });
   expect(failed.view.notice).toContain('中断');
+  const fenced = await call('chat.send', { text: '换回默认外观' }, () => completion(`\`\`\`\n${packet({ outfit: 'base' })}\n\`\`\``));
+  expect(fenced.view.notice).toContain('代码块');
+  const trailing = await call('chat.send', { text: '换回默认外观' }, () => completion(`${packet({ outfit: 'base' })}。`));
+  expect(trailing.view.notice).toContain('多余内容');
   expect(failed.view.messages).toHaveLength(2);
   expect((await call('runtime.save')).save.state.settings.outfit).toBe('suit');
 });
@@ -875,4 +934,31 @@ test('story timeline isolates node context, skips daily memory, and restores dai
   expect(dailyAgain.view.session.storyKey).toBeUndefined();
   expect(prompts[2]).toContain('海鸥');
   expect(prompts[2]).not.toContain('风铃');
+});
+
+test('deep history search returns through a second bridge request and commits a single turn',async()=>{
+  const chat=boot();
+  await chat('runtime.start',{pack,assetRevision:'1',modelSettings:onlineModel,instanceId:'search',textOnly:true});
+  const ordinary = (body:any) => { expect(body.tools).toBeUndefined();return completion('好呀'); };
+  await chat('chat.send',{text:'海边有一座蓝色灯塔'},ordinary);
+  for(let i=0;i<6;i++) await chat('chat.send',{text:'早安'+i},ordinary);
+  const sent:any[]=[];
+  const result=await chat('chat.send',{text:'查找之前的聊天记录'},body=>{
+    sent.push(body);
+    if(sent.length===1) return {choices:[{finish_reason:'tool_calls',message:{content:null,tool_calls:[{
+      id:'lookup',type:'function',function:{name:'search_conversation',arguments:'{"query":"蓝色灯塔"}'},
+    }]}}]};
+    return completion('记得海边的灯塔');
+  });
+  expect(sent).toHaveLength(2);
+  expect(sent[0].tools.map((t:any)=>t.function.name)).toContain('search_conversation');
+  expect(sent[0].stream).toBeUndefined();expect(sent[1].stream).toBe(true);expect(sent[1].tools).toBeUndefined();
+  expect(sent[1].messages.at(-1)).toMatchObject({role:'tool',tool_call_id:'lookup'});
+  expect(sent[1].messages.at(-1).content).toContain('蓝色灯塔');
+  expect(result.view.messages).toHaveLength(16);
+  expect(result.view.messages.at(-1).text).toBe('记得海边的灯塔');
+  await chat('session.create',{title:'独立',memoryPolicy:'isolated'});
+  await chat('chat.send',{text:'查找之前的聊天记录'},body=>{
+    expect(JSON.stringify(body)).not.toContain('蓝色灯塔');return ordinary(body);
+  });
 });

@@ -22,9 +22,16 @@ class ModelStreamTest {
         }
         val drafts = mutableListOf<String>()
         val result = readChatStream(input) { drafts.add(it) }
+        assertEquals("stop", result.getJSONArray("choices").getJSONObject(0).getString("finish_reason"))
         assertEquals(listOf("你好", "🌙"), drafts)
         val body = json("model" to "demo", "messages" to org.json.JSONArray().put(json("content" to "测试🌙")))
-        val row = usageRecord(1, 250, "example.com", "role.demo", "chat.send", "success", body, result)
+        result.getJSONObject("usage").put("prompt_cache_hit_tokens", 6)
+        val row = usageRecord(1, 250, "example.com", "role.demo", "chat.send", "success", body, result,
+            json("firstTextMs" to 35, "history" to 123, "raw" to "不可记录"))
+        assertEquals(6L, row.getLong("cachedInput"))
+        assertEquals(35L, row.getLong("firstTextMs"))
+        assertEquals(123L, row.getJSONObject("contextChars").getLong("history"))
+        assertEquals(false, row.toString().contains("不可记录"))
         assertEquals(14L, row.getLong("total"))
         assertEquals(10L, row.getLong("input"))
         assertEquals(4L, row.getLong("output"))
@@ -44,6 +51,11 @@ class ModelStreamTest {
             assertEquals(250, rows.last().getInt("durationMs"))
         } finally { directory.deleteRecursively() }
         assertEquals("你好🌙", result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"))
+    }
+
+    @Test fun doneWithoutFinishReasonDoesNotImplyStop() = runBlocking {
+        val result = readChatStream("data: [DONE]\n\n".byteInputStream()) {}
+        assertEquals(true, result.getJSONArray("choices").getJSONObject(0).isNull("finish_reason"))
     }
 
     @Test fun rejectsPartialRepliesAndProviderErrors() {

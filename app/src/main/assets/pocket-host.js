@@ -2,6 +2,7 @@
   const core = globalThis.DesketCore;
   const profileId = 'pocket-local-v1';
   const actions = new Set(['feed', 'play', 'rest']);
+  const archive = new core.ConversationIndex();
   const transcriptLimit = 500;
   const visibleLimit = 24;
   let clock;
@@ -77,6 +78,7 @@
   let facts;
   let persona;
   let model;
+  let searchRejectedFor;
   let pendingTransport;
   let wakeTransport;
   let hashText;
@@ -211,6 +213,7 @@
   }
 
   function setSession(record) {
+    archive.clear();
     if (session?.id !== record.info.id) historyOffset = 0;
     session = record.info;
     messages = record.messages;
@@ -498,6 +501,7 @@
       return {
         start() {
           role = core.createRoleDialogue({ manifest, platform: scope.platform, hash: () => assetRevision, boundaries });
+          scope.own(() => archive.clear());
           scope.own(() => role.composition.dispose());
           scope.own(() => role.interaction.dispose());
           const daily = core.createDaily({ behavior: pack.behavior, canon: role.canon });
@@ -571,7 +575,10 @@
     const requested = selection ? core.wardrobeAction(selection.outfit) : core.request(input.text, context)?.action;
     if (!requested && !/换|穿|脱|披|坐|站|起身|转身|转过|回头|姿势|姿态|背对|面向|拉链|搭配|衣服|衣装/.test(input.text)) return null;
     const options = Object.entries(context.candidates).map(([id, poses]) => ({ id, name: context.outfitNames[id], poses: Object.keys(poses) }));
-    const instruction = '本轮仅按用户对当前角色的明确请求改变外观。接受时 HEAD 设 intent="accept"，appearance 填目标对象，例如 {"outfit":"服装ID","pose":"姿态ID"}，只填写变化字段，或单独填 {"substate":"当前搭配细节ID"}。拒绝、假设、引用、回忆或目标不可用时填 null，保持画面，台词与实际变化一致。以下是可用搭配资料：' +
+    const format = model.protocol && model.protocol !== 'chat'
+      ? '接受时设 intent="accept"，appearance 示例 [{"outfit":"服装ID","pose":"姿态ID","substate":""}]，substate 只可单独变化。拒绝、假设、引用、回忆或目标不可用时填 []'
+      : '接受时 HEAD 设 intent="accept"，appearance 填目标对象，例如 {"outfit":"服装ID","pose":"姿态ID"}，只填写变化字段，或单独填 {"substate":"当前搭配细节ID"}。拒绝、假设、引用、回忆或目标不可用时填 null';
+    const instruction = '本轮仅按用户对当前角色的明确请求改变外观。' + format + '，保持画面，台词与实际变化一致。以下是可用搭配资料：' +
       JSON.stringify({ options, poses: context.poseNames, details: context.substateCandidates.map(({ id, name }) => ({ id, name })),
         requested: requested && { outfit: requested.outfit, pose: requested.pose, substate: requested.substate } });
     return { context, requested, instruction };
@@ -603,11 +610,17 @@
     return plan.events[0];
   }
 
-  function contextHistory(rows, storyKey) {
+  function contextHistory(rows, storyKey, limit = 12) {
     return rows
       .filter(row => row.kind !== 'event' && !row.localMemory && !row.incomplete && (storyKey ? row.storyKey === storyKey : !row.storyKey))
-      .slice(-12)
+      .slice(-limit)
       .map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
+  }
+
+  function updateArchive() {
+    if (session.storyKey || session.memoryPolicy === 'isolated') return;
+    archive.update(session.id, contextHistory(messages, null, core.contextLimits.archive));
+    return archive.snapshot();
   }
 
   function chat(text, signal, textOnly) {
@@ -639,6 +652,8 @@
           dirty = true;
         },
       }),
+      archive: updateArchive,
+      prepareMemories: async query => recall(query),
       history: () => activeStory ? activeStory.history : state.history, pending(value) { draftReply = value?.draft || ''; },
       config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
       localMemory(user, current) {
@@ -660,6 +675,8 @@
           const choice = textOnly ? null : chatAppearance(request.input);
           const streaming = model.streaming !== false;
           const filter = new core.StreamDialogueFilter();
+          const source = session, connection = model;
+          let contextChars;
           const dialogueConfig = activeStory ? {
             ...request.config,
             inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
@@ -669,34 +686,45 @@
             ...request.config, ...state.character,
             collectionWorldbook: collection, inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
             prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
-            memories: session.memoryPolicy === 'isolated' ? [] : recall(request.prepared.text),
+            memoryPolicy: session.memoryPolicy, allowSearch: !choice && !request.input.structured && model !== searchRejectedFor,
+            memories: request.config.memories,
           };
+          dialogueConfig.provider = model.protocol || 'chat';
+          dialogueConfig.baseUrl = model.baseUrl;
+          dialogueConfig.appearanceInstruction = choice?.instruction;
           const reply = await core.generateDialogue({ config: dialogueConfig,
             history: request.history, text: request.prepared.text, stats: state, structured: true,
             onDelta(delta) {
-              const visible = filter.push(delta);
+              const visible = model.protocol && model.protocol !== 'chat' ? delta : filter.push(delta);
               if (visible) request.onDelta(visible);
             }, onResult: request.onResult }, {
             selectCollection: books.select, now: scope.platform.now, adapter: manifest.runtime.adapter, persona: persona ?? {
               roleInstruction: '', evidenceInstruction: '', responseInstruction: '',
             }, canon: role.canon, mood: role.mood, touchDialogue: role.touchDialogue,
+            active: () => !signal.aborted && runtime.accepting(),
+            current: () => runtime.accepting() && !signal.aborted && session === source && model === connection,
+            searchMemory: companion.useMemories === false ? undefined : query => recall(query).map(row => row.text),
             async request(body, onDelta) {
-              if (choice) body.messages.push({ role: 'system', content: choice.instruction });
-              if (streaming) body.stream = true;
-              const response = await transport(body, signal, streaming ? onDelta : null);
-              if (response?.choices?.[0]?.finish_reason === 'length') throw Error('回复已达输出上限，请重新发送。');
+              const stream = streaming && !body.tools;
+              if (stream) body.stream = true;
+              const response = await transport(body, signal, stream ? onDelta : null, {contextChars});
+              if (response?.choices?.[0]?.finish_reason === 'length') throw Error('回复已达输出上限，请重新发送');
               return response;
             },
             decode(content, onFullText) {
-              if (content.includes('<<<DESKET:') && (!content.startsWith(core.HEAD_START) || !content.endsWith(core.END_MARKER))) {
-                throw Error('模型回复中断，请重新发送。');
+              const format = core.inspectPacketFormat(content);
+              if (format.hasMarker && !format.valid) {
+                throw Error(core.packetViolationMessage(format.violation));
               }
               const decoded = decodeDialogue(content, { mood: role.mood, onFullText });
               if (!decoded.text.trim() || decoded.text.includes('<<<DESKET:') || content.startsWith(core.HEAD_START) && !decoded.head) {
-                throw Error('模型回复格式无效，请重新发送。');
+                throw Error('模型回复格式无效，请重新发送');
               }
               return decoded;
-            }, note() {},
+            }, note(detail) {
+              if (detail.contextChars) contextChars = detail.contextChars;
+              if (detail.searchFallback) searchRejectedFor = connection;
+            },
             text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '回复达到显示上限。' },
           });
           if (typeof reply === 'string') return { text: reply };
@@ -717,6 +745,8 @@
         presentation = assistant.presentation;
         if (!activeStory) state.history = history ?? state.history;
         status = assistant.spokenText;
+        const committed = session;
+        if (!activeStory) schedule(0, () => { if (runtime.accepting() && session === committed) updateArchive(); });
         storeSession();
       },
       remember(user, assistant, _plan, extract) {
@@ -834,10 +864,10 @@
     return { ...(params.background ? view() : update({ text: delivered.text, animation: 'talk' })), careMessage: delivered.text };
   }
 
-  function transport(body, signal, onDelta) {
+  function transport(body, signal, onDelta, diagnostics) {
     if (signal.aborted || pendingTransport) throw Error('模型请求已取消或正在进行');
     return new Promise((resolve, reject) => {
-      pendingTransport = { body, resolve, reject, onDelta };
+      pendingTransport = { body, resolve, reject, onDelta, diagnostics };
       wakeTransport?.();
     });
   }
@@ -1369,12 +1399,22 @@
 
   let inFlight;
   let output = '';
-  const terminal = async () => {
-    await inFlight;
-    inFlight = null;
-    return JSON.stringify({ packets, ...(dirty ? { save: snapshot() } : {}) });
-  };
+  async function nextOutput() {
+    const waiting = new Promise(resolve => {
+      wakeTransport = () => resolve(JSON.stringify({ transport: pendingTransport.body, diagnostics: pendingTransport.diagnostics }));
+      if (pendingTransport) wakeTransport();
+    });
+    try { return await Promise.race([inFlight, waiting]); }
+    finally { wakeTransport = null; }
+  }
+  let wire;
   globalThis.PocketHost = Object.freeze({
+    wire({method, input}) {
+      if (method === 'encode') wire = DesketCore.modelCodec(input.protocol);
+      const result = wire(method, input);
+      if (method === 'finish' || method === 'decode' || result.invalid) wire = undefined;
+      return JSON.stringify(result);
+    },
     async receive(packet, time) {
       if (inFlight) throw Error('Core 请求正在进行');
       packets.length = 0;
@@ -1384,14 +1424,9 @@
         timers.delete(key);
         timer.invoke();
       }
-      inFlight = host.receive(packet);
-      const waiting = new Promise(resolve => {
-        wakeTransport = () => resolve(JSON.stringify({ transport: pendingTransport.body }));
-        if (pendingTransport) wakeTransport();
-      });
-      const outcome = await Promise.race([inFlight.then(() => terminal()), waiting]);
-      wakeTransport = null;
-      return outcome;
+      inFlight = host.receive(packet).then(() => JSON.stringify({ packets, ...(dirty ? { save: snapshot() } : {}) }))
+        .finally(() => { inFlight = null; });
+      return nextOutput();
     },
     transportDelta(delta, wall) {
       if (!pendingTransport?.onDelta || !inFlight) throw Error('流式请求已结束');
@@ -1404,9 +1439,9 @@
       if (!pendingTransport || !inFlight) throw Error('模型请求已结束');
       const request = pendingTransport;
       pendingTransport = null;
-      if (reply.error) request.reject(Error(reply.error));
+      if (reply.error) request.reject(Object.assign(Error(reply.error), {httpStatus:reply.httpStatus}));
       else request.resolve(reply.body);
-      return terminal();
+      return nextOutput();
     },
     async stage(task) { output = await task; return String(output.length); },
     read(offset) {

@@ -83,6 +83,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.drawText
@@ -1514,8 +1518,33 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
 }
 
 @Composable
+private fun ModelMenu(label: String, current: String, options: List<String>, enabled: Boolean, choose: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Text("$label：$current")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEachIndexed { index, name ->
+                DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; choose(index) })
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ModelPage(model: PocketViewModel) {
     val saved = model.modelSettings
+    val context = LocalContext.current
+    var vendor by remember { mutableStateOf(JSONObject()) }
+    LaunchedEffect(context) {
+        vendor = withContext(Dispatchers.IO) {
+            context.assets.open("vendor.json").bufferedReader().use { JSONObject(it.readText()) }
+        }
+    }
+    val presets = vendor.rows("modelProviders")
+    val protocols = vendor.optJSONObject("modelProtocols") ?: JSONObject()
+    var protocol by rememberSaveable { mutableStateOf(saved.optString("protocol", "chat")) }
     var address by rememberSaveable { mutableStateOf(saved.optString("baseUrl")) }
     var name by rememberSaveable { mutableStateOf(saved.optString("model")) }
     var memoryModel by rememberSaveable { mutableStateOf(saved.optString("memoryModel")) }
@@ -1533,11 +1562,13 @@ internal fun ModelPage(model: PocketViewModel) {
     var providerName by rememberSaveable { mutableStateOf(saved.optString("providerName", "当前服务")) }
     val service = saved.optString("baseUrl")
     val providers = saved.rows("providers")
-    val serviceSaved = service.isNotBlank() && service == address.trim().trimEnd('/') && key.isEmpty() && !clear
+    val serviceSaved = service.isNotBlank() && service == address.trim().trimEnd('/') && key.isEmpty() && !clear &&
+        saved.optString("protocol", "chat") == protocol && saved.optString("activeProviderId") == providerId
     val selected = saved.optString(if (memory) "memoryModel" else "model")
     val enabled = model.foreground && !model.busy
 
     LaunchedEffect(saved) {
+        protocol = saved.optString("protocol", "chat")
         address = saved.optString("baseUrl")
         name = saved.optString("model")
         memoryModel = saved.optString("memoryModel")
@@ -1571,6 +1602,7 @@ internal fun ModelPage(model: PocketViewModel) {
                 onClick = {
                     providerId = ""
                     providerName = "新模型服务"
+                    protocol = "chat"
                     address = ""
                     name = ""
                     memoryModel = ""
@@ -1586,9 +1618,28 @@ internal fun ModelPage(model: PocketViewModel) {
             title = "1. 服务连接",
             detail = "密钥加密保存在本机",
             badge = if (serviceSaved) "已保存" else "待保存",
-            tip = "支持兼容 OpenAI 协议的聊天服务，访问密钥加密保存在各设备的安全凭据库",
+            tip = "选择提供商可新建服务并自动填写地址和接口类型，使用自定义地址时请核对服务商的接口说明",
             tipRich = true,
         ) {
+            if (presets.isNotEmpty()) {
+                val labels = presets.map { it.getString("name").let { name -> if (name == "custom") "自定义" else name } }
+                val match = presets.indexOfFirst { it.getString("baseUrl") == address && it.getString("protocol") == protocol }
+                ModelMenu("提供商", labels.getOrNull(match) ?: "自定义", labels, enabled) { index ->
+                    providerId = ""
+                    providerName = labels[index]
+                    protocol = presets[index].getString("protocol")
+                    address = presets[index].getString("baseUrl")
+                    name = ""
+                    memoryModel = ""
+                    key = ""
+                    clear = false
+                    active = false
+                }
+                val types = modelRoutes.keys.toList()
+                ModelMenu("接口类型", protocols.getString(protocol), types.map { protocols.getString(it) }, enabled) {
+                    protocol = types[it]
+                }
+            }
             EditorField("服务名称", providerName, { providerName = it }, 80, placeholder = "例如：主力服务")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("服务地址", style = MaterialTheme.typography.labelLarge)
@@ -1615,6 +1666,7 @@ internal fun ModelPage(model: PocketViewModel) {
                         "model.save",
                         json(
                             "baseUrl" to address,
+                            "protocol" to protocol,
                             "model" to name,
                             "apiKey" to key,
                             "memoryModel" to memoryModel,

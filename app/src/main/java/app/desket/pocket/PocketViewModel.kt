@@ -365,7 +365,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private val library = CharacterLibrary(application)
     private val packages = library.packages
     private val sandbox = CoreSandbox(application)
-    private val connection = ModelConnection(application)
+    private val connection = ModelConnection(application, sandbox)
     suspend fun collectionDetails(group: CollectionEntry, members: List<CharacterEntry>) = withContext(Dispatchers.IO) {
         buildCollectionDetails(packages, group, members)
     }
@@ -1614,7 +1614,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     params.getString("memoryModel"), params.getBoolean("enabled"), params.getString("apiKey"), params.getBoolean("clear"),
                     params.opt("streaming") as? Boolean,
                     params.optString("providerId").takeIf { params.has("providerId") },
-                    params.optString("providerName").takeIf { params.has("providerName") }) }
+                    params.optString("providerName").takeIf { params.has("providerName") }, params.opt("protocol") as? String) }
                 modelSettings = saved
                 availableModels = emptyList()
                 bridge?.call("model.settings", saved)?.let(::accept)

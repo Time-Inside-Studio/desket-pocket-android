@@ -58,6 +58,12 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
         return host.createIsolate()
     }
 
+    suspend fun modelBridge(connection: ModelConnection): CoreBridge {
+        val isolate = newIsolate()
+        return try { CoreBridge.prepare(context, isolate, connection, "model") }
+        catch (error: Throwable) { isolate.close(); throw error }
+    }
+
     suspend fun prompt(params: JSONObject, connection: ModelConnection): JSONObject = newIsolate().use { isolate ->
         val bridge = CoreBridge.prepare(context, isolate, connection, "group")
         checkNotNull(bridge.call("group.prompt", params).view)
@@ -87,6 +93,16 @@ internal class CoreBridge private constructor(
 ) : AutoCloseable {
     private var nextId = 0L
     private var serviceBase = ""
+    private var serviceProtocol = "chat"
+    private var serviceId = ""
+
+    // One transport at a time per character. The next encode replaces any cancelled decoder.
+    suspend fun wire(method: String, input: JSONObject): JSONObject {
+        val argument = provideArgument(json("method" to method, "input" to input))
+        val result = readOutput("PocketHost.wire($argument)")
+        check(!result.optBoolean("invalid")) { "模型回复中断或格式无效，请重新发送" }
+        return result
+    }
 
     data class Result(val view: JSONObject?, val presentation: List<JSONObject>)
 
@@ -94,34 +110,58 @@ internal class CoreBridge private constructor(
         val id = ++nextId
         val packet = json("id" to id, "method" to method, "params" to params)
         val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime())
+        val started = SystemClock.elapsedRealtime()
         val argument = provideArgument(packet)
         var output = readOutput("PocketHost.receive($argument, $clock)")
-        val modelRequest = output.optJSONObject("transport")
-        if (modelRequest != null) {
+        val preparedMs = SystemClock.elapsedRealtime() - started
+        var requests = 0
+        while (output.has("transport")) {
+            val modelRequest = output.getJSONObject("transport")
+            val context = output.optJSONObject("diagnostics")?.optJSONObject("contextChars")
+            context?.put("contextReadyMs", preparedMs)
+            check(++requests <= 2) { "本轮查询次数已达上限" }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val batch = StringBuilder()
                     var lastFlush = 0L
                     var previous = ""
-                    connection.request(modelRequest, characterId, method, expectedBase = serviceBase) { delta ->
-                        batch.append(delta)
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastFlush > 50 || batch.length >= 8192) {
-                            lastFlush = now
-                            val argument = provideArgument(json("text" to batch.toString()))
-                            batch.clear()
-                            val draft = isolate.evaluateJavaScriptAsync(
-                                "PocketHost.transportDelta($argument.text, ${System.currentTimeMillis()})"
-                            ).awaitResult()
-                            if (draft != previous) {
-                                previous = draft
-                                withContext(Dispatchers.Main) { onDraft(draft) }
-                            }
+                    val remaining = 30_000L - (SystemClock.elapsedRealtime() - started)
+                    check(remaining > 0) { "等待回复超时" }
+                    fun checkTarget() {
+                        val current = connection.view()
+                        check(current.optBoolean("enabled") && current.optString("activeProviderId") == serviceId &&
+                            current.optString("protocol") == serviceProtocol && current.optString("baseUrl") == serviceBase &&
+                            (context == null || current.optString("model") == modelRequest.optString("model"))) { "模型设置已更新" }
+                    }
+                    suspend fun flush() {
+                        if (batch.isEmpty()) return
+                        checkTarget()
+                        lastFlush = SystemClock.elapsedRealtime()
+                        val argument = provideArgument(json("text" to batch.toString()))
+                        batch.clear()
+                        val draft = isolate.evaluateJavaScriptAsync(
+                            "PocketHost.transportDelta($argument.text, ${System.currentTimeMillis()})"
+                        ).awaitResult()
+                        if (draft.isNotBlank() && context != null && !context.has("firstTextMs")) {
+                            context.put("firstTextMs", SystemClock.elapsedRealtime() - started)
+                        }
+                        if (draft != previous) {
+                            previous = draft
+                            withContext(Dispatchers.Main) { onDraft(draft) }
                         }
                     }
+                    val response = connection.request(modelRequest, characterId, method, expectedBase = serviceBase,
+                        context = context, timeout = remaining.toInt(), bridge = this@CoreBridge, expectedProtocol = serviceProtocol,
+                        expectedId = serviceId) { delta ->
+                        batch.append(delta)
+                        if (SystemClock.elapsedRealtime() - lastFlush > 50 || batch.length >= 8192) flush()
+                    }
+                    flush()
+                    checkTarget()
+                    response
                 }.fold(
                     onSuccess = { json("body" to it) },
-                    onFailure = { json("error" to (it.localizedMessage ?: "模型连接失败")) },
+                    onFailure = { json("error" to (it.localizedMessage ?: "模型连接失败"), "httpStatus" to (it as? ChatHttpError)?.status) },
                 )
             }
             output = readOutput("PocketHost.transportResult(${provideArgument(result)})")
@@ -142,6 +182,11 @@ internal class CoreBridge private constructor(
         if (reply.has("error")) throw CommandRejected(reply.getString("error"))
         output.optJSONObject("save")?.let { snapshot ->
             withContext(Dispatchers.IO) { profile.save(snapshot) }
+        }
+        if (method == "runtime.start" || method == "model.settings") {
+            val settings = if (method == "runtime.start") params.optJSONObject("modelSettings") else params
+            serviceProtocol = settings?.optString("protocol", "chat") ?: "chat"
+            serviceId = settings?.optString("activeProviderId").orEmpty()
         }
         when (method) {
             "runtime.start" -> serviceBase = params.optJSONObject("modelSettings")?.optString("baseUrl").orEmpty()
