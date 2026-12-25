@@ -518,7 +518,6 @@ internal fun OverlayReply(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { if (!expanded && overflow) expanded = true else onDismiss() }
-            .animateContentSize()
             .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

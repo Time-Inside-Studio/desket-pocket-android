@@ -197,7 +197,7 @@ internal fun ChatDrawer(
         onDispose { if (visible) model.assistVisible(false) }
     }
     val pending = model.pendingChat.takeIf { standalone == model.pendingStandalone }
-    val partial = if (pending != null) model.pendingReply else ""
+    val streaming by remember(model) { derivedStateOf { model.pendingReply.isNotEmpty() } }
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
     var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
     val history = remember(sessionId) { LazyListState() }
@@ -220,7 +220,12 @@ internal fun ChatDrawer(
         chatLineFromJson(older.getJSONObject(index))
     }
     var debugLine by remember { mutableStateOf<ChatLine?>(null) }
-    val rows = if (pending == null) page else page + ChatLine("sending", true, pending.preview, System.currentTimeMillis())
+    val rows = remember(sessionId, page, pending) {
+        if (pending == null) page else page + listOf(
+            ChatLine("sending", true, pending.preview, System.currentTimeMillis()),
+            ChatLine("typing", false, ""),
+        )
+    }
     val offset = pocket.details.optInt("historyOffset")
     val total = pocket.details.optInt("historyTotal", pocket.details.optJSONObject("session")?.optInt("messageCount") ?: 0)
     val hasEarlier = pending == null && page.size + offset < total
@@ -312,9 +317,11 @@ internal fun ChatDrawer(
     val lastMessage = pocket.messages.lastOrNull()?.id
     var previousReply by remember { mutableStateOf(reply) }
     var previousMessage by remember { mutableStateOf(lastMessage) }
+    // The committed reply is visible immediately, before the dismissal timer starts.
+    val arrivingReply = reply != previousReply && reply.isNotEmpty() && pocket.status.isNotBlank() &&
+        (drawer == ChatSize.Compact || previousMessage == lastMessage)
     LaunchedEffect(reply, lastMessage) {
-        showTouchReply = reply != previousReply && reply.isNotEmpty() && pocket.status.isNotBlank() &&
-            (drawer == ChatSize.Compact || previousMessage == lastMessage)
+        showTouchReply = arrivingReply
         previousReply = reply
         previousMessage = lastMessage
         if (showTouchReply) {
@@ -344,8 +351,8 @@ internal fun ChatDrawer(
             val sheetHeight = handleHeight + expandableHeight * sheetFraction
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = drawer == ChatSize.Compact && partial.isNotEmpty() ||
-                    sheetFraction < .72f && showTouchReply && pending == null && pocket.status.isNotBlank(),
+                visible = drawer == ChatSize.Compact && pending != null && streaming ||
+                    sheetFraction < .72f && (arrivingReply || showTouchReply) && pending == null && pocket.status.isNotBlank(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp)
@@ -366,7 +373,7 @@ internal fun ChatDrawer(
                     modifier = Modifier.widthIn(max = 400.dp),
                 ) {
                     Text(
-                        text = partial.ifEmpty { pocket.status },
+                        text = if (pending != null) model.pendingReply.ifEmpty { pocket.status } else pocket.status,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier
                             .heightIn(max = 120.dp)
@@ -514,35 +521,8 @@ internal fun ChatDrawer(
                                     contentPadding = PaddingValues(horizontal = if (standalone) 12.dp else 16.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(if (standalone) 4.dp else 10.dp),
                                 ) {
-                                    if (pending != null) {
-                                        item(key = "typing", contentType = "typing") {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
-                                                verticalAlignment = Alignment.Top,
-                                            ) {
-                                                Surface(
-                                                    modifier = Modifier.widthIn(max = bubbleWidth),
-                                                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                                ) {
-                                                    if (partial.isEmpty()) {
-                                                        Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                                            TypingDots()
-                                                        }
-                                                    } else {
-                                                        Text(
-                                                            text = partial,
-                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                            style = MaterialTheme.typography.bodyLarge,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                     itemsIndexed(reversed, key = { _, it -> it.id }, contentType = { _, it -> it.fromUser }) { index, line ->
+                                        val typing = pending != null && index == 0
                                         val prev = reversed.getOrNull(index + 1)
                                         val showDivider = standalone && line.time > 0L &&
                                             (prev == null || prev.time <= 0L || line.time - prev.time >= 5 * 60 * 1000L)
@@ -609,6 +589,7 @@ internal fun ChatDrawer(
                                                         modifier = Modifier
                                                             .widthIn(max = bubbleWidth)
                                                             .combinedClickable(
+                                                                enabled = !typing,
                                                                 onClick = {},
                                                                 onLongClick = {
                                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -619,8 +600,13 @@ internal fun ChatDrawer(
                                                         color = if (line.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                                                         contentColor = if (line.fromUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                                     ) {
-                                                        Text(
-                                                            text = line.text,
+                                                        val body = if (typing) model.pendingReply else line.text
+                                                        if (typing && body.isEmpty()) {
+                                                            Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                                                TypingDots()
+                                                            }
+                                                        } else Text(
+                                                            text = body,
                                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                                             style = MaterialTheme.typography.bodyLarge,
                                                         )

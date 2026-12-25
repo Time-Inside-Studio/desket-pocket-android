@@ -36,7 +36,7 @@ class OverlayPlacementTest {
         assertEquals(null, gesture.drag(area, moved, 9, 0, bounds).edge)
     }
 
-    @Test fun bottomPoseRequiresExtraPushAndDeliberatePull() {
+    @Test fun bottomPushSitsAndDraggingUpKeepsTheSeatedPose() {
         val gesture = EdgeGesture(1f)
         val bounds = OverlayVisibleBounds()
         val bottom = gesture.drag(area, center, 0, area.frame(center).y, bounds)
@@ -46,8 +46,9 @@ class OverlayPlacementTest {
         gesture.reset()
         val raised = gesture.drag(area, bottom, 0, -27, bounds)
         assertEquals(null, gesture.pose(true))
-        gesture.drag(area, raised, 0, -1, bounds)
-        assertEquals("standing", gesture.pose(true))
+        val moved = gesture.drag(area, raised, 0, -350, bounds)
+        assertTrue(moved.vertical < raised.vertical)
+        assertEquals(null, gesture.pose(true))
     }
 
     @Test fun pinchKeepsFocusOnTheSameCharacterPoint() {

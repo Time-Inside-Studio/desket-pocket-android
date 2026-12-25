@@ -80,22 +80,14 @@ internal class EdgeGesture(private val density: Float) {
             1f -> horizontal.coerceAtLeast(0) + dx - (after.x - before.x)
             else -> 0
         }
-        vertical = when {
-            next.vertical == 1f -> vertical.coerceAtLeast(0) + dy - (after.y - before.y)
-            dy <= 0 -> vertical.coerceAtMost(0) + dy
-            else -> 0
-        }
+        vertical = if (next.vertical == 1f) (vertical + dy - (after.y - before.y)).coerceAtLeast(0) else 0
         if (kotlin.math.abs(horizontal) < 48 * density) return next
         val peek = if (horizontal < 0) OverlayEdge.LEFT else OverlayEdge.RIGHT
         reset()
         return next.copy(edge = peek)
     }
 
-    fun pose(sitting: Boolean): String? = when {
-        !sitting && vertical >= 18 * density -> "sitting"
-        sitting && vertical <= -28 * density -> "standing"
-        else -> null
-    }
+    fun pose(sitting: Boolean): String? = if (!sitting && vertical >= 18 * density) "sitting" else null
 }
 
 internal class OverlayArea(val width: Int, val height: Int, density: Float) {

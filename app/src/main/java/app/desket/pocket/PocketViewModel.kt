@@ -41,6 +41,9 @@ internal data class ChatLine(
     val outputTokens: Int? = null,
 )
 
+internal fun hasCommittedReply(previousId: String?, messages: List<ChatLine>?): Boolean =
+    messages?.lastOrNull()?.let { !it.fromUser && it.id != previousId } == true
+
 internal fun chatLineFromJson(row: JSONObject): ChatLine {
     val debug = row.optJSONObject("debug")
     val usage = row.optJSONObject("usage") ?: debug?.optJSONObject("usage")
@@ -1727,10 +1730,22 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                     throw failure
                 }
-                if (direct) acceptChat(result) else applyResult(activeBridge, result)
+                // Retire both temporary rows in the same UI turn that publishes the reply.
+                // Texture work and device synchronization may suspend for several frames.
+                fun published() {
+                    val messages = (if (direct) chatState else state)?.messages
+                    if (isChatSend && hasCommittedReply(previousMessage, messages)) {
+                        pendingChat = null
+                        pendingReply = ""
+                    }
+                }
+                if (direct) {
+                    acceptChat(result)
+                    published()
+                } else applyResult(activeBridge, result, ::published)
                 val after = if (direct) chatState else state
                 if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
-                val replied = isChatSend && after?.messages?.lastOrNull()?.id != previousMessage
+                val replied = isChatSend && hasCommittedReply(previousMessage, after?.messages)
                 if (turn != null) {
                     val data = if (replied) runCatching {
                         activeBridge.call("sync.read", json("scope" to turn.target)).view?.getJSONObject("value")
@@ -1765,7 +1780,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
                 if (replied) {
-                    pendingChat = null
                     if (firstTurn != null) regenerateTitle(firstTurn.getString("id"), automatic = true)
                     if (active && after?.details?.optJSONObject("memorySettings")?.optBoolean("due") == true) {
                         queue.trySend(Command("memory.extract", JSONObject(), chatTarget = command.chatTarget))
@@ -1776,7 +1790,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    private suspend fun applyResult(bridge: CoreBridge, result: CoreBridge.Result) {
+    private suspend fun applyResult(bridge: CoreBridge, result: CoreBridge.Result, published: () -> Unit = {}) {
         val render = foreground || floating
         if (render) loadTextures(result)
         if (!accept(result)) {
@@ -1784,6 +1798,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             if (render) loadTextures(restored)
             check(accept(restored)) { "Player 场景恢复失败" }
         }
+        published()
         if (render && result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
             val frame = player.sample(SystemClock.elapsedRealtime())
             val bitmaps = textures

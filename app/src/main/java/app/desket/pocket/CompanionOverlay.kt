@@ -19,6 +19,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -222,6 +223,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             var lastReply = model.state?.details?.optString("replyId")
             var lastMessage = model.state?.messages?.lastOrNull()?.id
             var streamingPanel: OverlayPanel? = null
+            var finalText = mutableStateOf<String?>(null)
             var lastHidden = false
             var lastBounds = model.overlayVisibleBounds
             snapshotFlow { listOf(model.overlayVisible, model.overlayHidden, model.state, model.overlayVisibleBounds,
@@ -260,12 +262,23 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                     val notice = state.details.optString("notice")
                     if (streaming && lastReply == reply) {
                         if (streamingPanel == null && (panel == null || showingReply)) {
-                            bubble(model.overlayReply, streaming = true)
+                            val committed = mutableStateOf<String?>(null)
+                            finalText = committed
+                            val first = model.overlayReply
+                            bubble(first, stream = {
+                                committed.value ?: model.overlayReply.ifBlank { model.state?.status ?: first }
+                            })
                             streamingPanel = panel
                         }
                     } else if (notice.isNotBlank()) bubble(notice)
                     else if (reply.isNotBlank() && lastReply != reply && state.status.isNotBlank()) {
-                        bubble(state.status, compact = message == lastMessage)
+                        // A dismissed stream stays dismissed. Keep the existing window, anchor
+                        // and scroll state when the final text replaces its last fragment.
+                        if (streamingPanel == null) bubble(state.status, compact = message == lastMessage)
+                        else if (panel === streamingPanel) {
+                            finalText.value = state.status
+                            scheduleBubbleDismissal(state.status)
+                        }
                     }
                     else if (panel != null && panel === streamingPanel) dismissPanel()
                 }
@@ -397,19 +410,23 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         }
     }
 
-    private fun bubble(message: String, streaming: Boolean = false, compact: Boolean = false) {
+    private fun bubble(message: String, stream: (() -> String)? = null, compact: Boolean = false) {
         if (panel != null && !showingReply) return
         val name = model.state?.name.orEmpty()
-        showPanel(if (streaming || message.length > 12) 316 else 252, bubble = true) {
+        showPanel(if (stream != null || message.length > 12) 316 else 252, bubble = true) {
             OverlayReply(
                 name = name,
-                message = if (streaming) model.overlayReply else message,
+                message = stream?.invoke() ?: message,
                 compact = compact,
                 onReply = { select(Shortcut.Chat) },
                 onDismiss = ::dismissPanel,
             )
         }
-        if (streaming || message.length > 100) return
+        if (stream == null) scheduleBubbleDismissal(message)
+    }
+
+    private fun scheduleBubbleDismissal(message: String) {
+        if (message.length > 100) return
         hidePanel = scope.launch {
             delay((2000L + message.length * 220L).coerceIn(4200L, 15000L))
             dismissPanel()
