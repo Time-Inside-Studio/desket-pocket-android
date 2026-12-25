@@ -4,27 +4,33 @@
 
 ### for Android
 
-Desket Pocket 的 Android 原生客户端，把桌面角色带到手机与悬浮窗中随时陪伴
+将「桌宠 + 角色扮演（RP）」延伸到手机与悬浮窗的 Android 原生客户端，支持导入同人角色包、多端无感同步与原生低占用
 
 **简体中文** · [English](README.en.md)
 
 [![Platform](https://img.shields.io/badge/platform-Android%209%2B-1D1815?style=flat-square)](#获取与安装)
-[![Stack](https://img.shields.io/badge/stack-Kotlin%20%C2%B7%20Compose-4A423C?style=flat-square)](#从源码构建)
-[![Engine](https://img.shields.io/badge/engine-AndroidX%20JS%20Engine-766D66?style=flat-square)](#从源码构建)
+[![Stack](https://img.shields.io/badge/stack-Kotlin%20%C2%B7%20Compose-4A423C?style=flat-square)](#架构与工程设计)
+[![Engine](https://img.shields.io/badge/engine-AndroidX%20JS%20Engine-766D66?style=flat-square)](#架构与工程设计)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-1D1815?style=flat-square)](LICENSE)
 
-[功能](#功能) · [获取与安装](#获取与安装) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
+[核心体验](#核心体验) · [架构与工程设计](#架构与工程设计) · [获取与安装](#获取与安装) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
 
 </div>
 
-## 功能
+## 核心体验
 
-- **应用内与悬浮窗陪伴**：既可在专属陪伴页互动，也可开启悬浮窗陪伴让角色停留在其他应用顶层，支持单指拖动、双指缩放、长按快捷菜单以及从常驻通知快速恢复。
-- **衣柜换装与边缘互动**：可视化浏览服装、配饰、姿态与表情，按住「对比」即时查看试穿前后效果；支持贴边探头与底部坐姿互动。
-- **离线台词与在线 AI 聊天**：本地互动、台词与换装完全离线可用；接入兼容 OpenAI 协议的 AI 聊天服务后，支持逐字显示回复、长期记忆、角色手记、背景资料（世界书）、对话辅助、主动关心与 2–4 人群聊。
-- **桌面小组件与限时陪伴**：开启共享陪伴状态后可添加桌面小组件查看角色状态；启动角色后支持开启 30 / 60 分钟限时陪伴倒计时通知（Android 16 及以上支持系统实时更新）。
-- **省电与流畅度档位**：内置流畅、均衡、省电三档调度，可按需平衡动画帧率、深度待机时机与续航表现，并支持「防止立绘模糊放大」。
-- **点对点设备同步与安全存储**：通过配对码与 Desket 桌面端或 Apple 端组成设备组，在局域网或 Tailscale 下点对点同步角色包、聊天记录、长期记忆与设置；访问密钥保存在 Android Keystore，资源包经 Ed25519 来源验证。
+面向日常陪伴与移动端使用，无需了解底层技术即可上手：
+
+- **桌宠与角色扮演（RP）随身融合**：不只是纯文字聊天框，也不只是静态挂件。既可在专属陪伴页互动换装（可视化衣柜试穿、按住对比、贴边探头与坐姿互动），也可开启悬浮窗陪伴让角色停留在其他应用顶层，单指拖动、双指缩放、长按唤出快捷菜单；离线可用内置台词，接入 AI 聊天服务后拥有长期记忆、角色手记、背景资料、主动关心、2–4 人群聊，以及桌面小组件与锁屏限时陪伴。
+- **轻松把同人角色包带在身边**：直接导入通过 [Desket 桌面端](https://github.com/Time-Inside-Studio/desket)（图形化角色编辑器或 AI 助手一键制包引导）制作的 `.petpkg` 角色包与合集包，核对来源后即可在手机上体验完整立绘、服装与世界观设定。
+- **方便无感的跨设备同步**：与电脑端或 Apple 端扫码配对后，角色包、单聊与群聊记录、长期记忆、相处设定、衣柜搭配与状态在局域网或私人网络下自动点对点同步。出门切手机、回家回电脑，打开就能接着聊，不经过公共云端服务器。
+
+## 架构与工程设计
+
+面向关注原生性能、续航控制与跨端架构的开发者：
+
+- **全原生实现与低资源占用**：界面与渲染完全基于 **Kotlin + Jetpack Compose** 原生实现（无跨端套壳或 WebView UI 渲染开销），配合「流畅 / 均衡 / 省电」三档省电与流畅度调度及悬浮窗深度待机机制，减少后台内存与电量消耗；访问密钥由 Android Keystore 加密存储。
+- **统一的 Core 设计与可扩展性**：内置与桌面端、Apple 端同源的 [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core)（运行于 AndroidX JavaScriptEngine 隔离沙箱），经由 Host Protocol v1 与 Presentation IR / Plan 驱动原生动画播放器，保证三端对话编排、记忆召回、外观规则、Ed25519 来源验证与 `.petpkg` v4 生态高度一致且便于扩展。
 
 ## 获取与安装
 

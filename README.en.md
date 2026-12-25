@@ -4,27 +4,33 @@
 
 ### for Android
 
-Native Android client for Desket Pocket — bring your desktop companions to your phone and floating overlay
+Native Android client bringing desktop pets and deep roleplay (RP) to your phone and floating overlay, with fan-made packages, seamless sync, and native low overhead
 
 [简体中文](README.md) · **English**
 
 [![Platform](https://img.shields.io/badge/platform-Android%209%2B-1D1815?style=flat-square)](#download)
-[![Stack](https://img.shields.io/badge/stack-Kotlin%20%C2%B7%20Compose-4A423C?style=flat-square)](#build-from-source)
-[![Engine](https://img.shields.io/badge/engine-AndroidX%20JS%20Engine-766D66?style=flat-square)](#build-from-source)
+[![Stack](https://img.shields.io/badge/stack-Kotlin%20%C2%B7%20Compose-4A423C?style=flat-square)](#architecture-and-engineering)
+[![Engine](https://img.shields.io/badge/engine-AndroidX%20JS%20Engine-766D66?style=flat-square)](#architecture-and-engineering)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-1D1815?style=flat-square)](LICENSE)
 
-[Features](#features) · [Download](#download) · [Quick Start](#quick-start) · [Build from Source](#build-from-source)
+[Experience](#experience) · [Architecture and Engineering](#architecture-and-engineering) · [Download](#download) · [Quick Start](#quick-start) · [Build from Source](#build-from-source)
 
 </div>
 
-## Features
+## Experience
 
-- **In-app & floating overlay companionship**: Interact on the dedicated companion screen or enable the floating overlay to keep your character on top of other apps with one-finger drag, pinch-to-resize, long-press quick actions, and restore from the persistent notification.
-- **Visual wardrobe & edge interactions**: Preview outfits, accessories, poses, and expressions in a grid with hold-to-compare, plus side edge-peeking and bottom sitting interactions.
-- **Offline lines & online AI chat**: Built-in lines, touch interactions, and wardrobe switching work offline. Connect any OpenAI-compatible AI chat service for streaming replies, long-term memory, memory journals, worldbooks, chat assist, proactive care, and 2–4 character group chat.
-- **Home widgets & timed companion**: Share companion status to Home Screen widgets, or start a 30 / 60 minute timed companion countdown notification (with Android 16+ live updates where supported).
-- **Power & smoothness profiles**: Choose between Smooth, Balanced, and Power Saving schedules to balance frame rates, deep-idle transitions, and battery life, with optional native-resolution scaling protection.
-- **Peer-to-peer sync & secure storage**: Pair with Desket desktop or Apple clients via pairing codes over LAN or Tailscale with no cloud relay. API keys are protected by Android Keystore and packages are verified with Ed25519 signatures.
+Designed for everyday mobile companionship, with no technical setup required to get started:
+
+- **Desktop pets & roleplay (RP) on the go**: More than a chat box, and more than a static sticker. Interact on the dedicated companion screen or enable the floating overlay to keep characters on top of other apps with one-finger drag, pinch-to-resize, edge-peeking, sitting interactions, and a visual wardrobe with hold-to-compare. Built-in lines work offline; connect an AI chat service for long-term memory, memory journals, worldbooks, proactive care, 2–4 character group chats, Home Screen widgets, and timed companion countdowns.
+- **Carry fan-made character packages effortlessly**: Import `.petpkg` character and collection packages authored on [Desket desktop](https://github.com/Time-Inside-Studio/desket) (via the visual Character Editor or AI-assisted authoring workflow) to enjoy full artwork, outfits, and lore right on your phone.
+- **Seamless cross-device sync**: Pair with Desket desktop or Apple clients via a pairing code to sync packages, solo and group chats, long-term memories, preferences, and outfits peer-to-peer over LAN or private networks. Switch devices and pick up right where you left off with no public cloud server.
+
+## Architecture and Engineering
+
+For developers exploring native performance, power efficiency, and cross-platform architecture:
+
+- **Fully native UI & low resource footprint**: Built natively in **Kotlin + Jetpack Compose** with a native presentation player (no WebView UI wrapper), paired with Smooth / Balanced / Power Saving schedules and deep-idle floating overlay throttling to minimize background memory and battery use. API keys are encrypted via Android Keystore.
+- **Unified Core architecture & extensibility**: Embeds the same [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core) engine shared with desktop and Apple clients inside AndroidX JavaScriptEngine, communicating through Host Protocol v1 and Presentation IR / Plan. Dialogue orchestration, memory recall, wardrobe rules, Ed25519 signature verification, and `.petpkg` v4 behavior stay consistent and extensible across platforms.
 
 ## Download
 
