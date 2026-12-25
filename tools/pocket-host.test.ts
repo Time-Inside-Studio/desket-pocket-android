@@ -794,3 +794,85 @@ test('sensitive candidates stay out of chats until confirmed and undo is scoped 
   const undone = await call('memory.undo',{id:saved.view.memorySettings.change.id});
   expect(undone.view.memories.map((m:any)=>m.id)).toEqual([id]);
 });
+
+test('story timeline isolates node context, skips daily memory, and restores daily history', async () => {
+  const characterId = pack.manifest.characterId;
+  const timeline = {
+    format: 'desket-story-timeline', version: 1, collectionId: 'demo.story', timelineId: 'main',
+    defaultNodeId: 'before', playerId: 'player',
+    entities: [{ id: 'player', name: '你' }, { id: 'hero', name: '测试角色' }],
+    routes: [{ id: 'common', name: '共通线' }, { id: 'bond', name: '羁绊线' }],
+    nodes: [
+      { id: 'before', name: '初遇', parentId: null, routeId: 'common', order: 1, eventIds: ['meet'] },
+      { id: 'promise', name: '约定', parentId: 'before', routeId: 'bond', order: 2, eventIds: ['pact'] },
+    ],
+    events: [
+      { id: 'meet', text: '在车站初遇', sourceIds: ['s1'], knowledge: [{ entityId: 'hero', knownFrom: 'before' }] },
+      { id: 'pact', text: '定下风铃约定', sourceIds: ['s2'], knowledge: [{ entityId: 'hero', knownFrom: 'promise' }] },
+    ],
+    entries: [
+      { id: 'e1', text: '蓝色的旧书店', visibility: { fromNode: 'promise', knownBy: ['hero'] }, sourceIds: ['s2'] },
+    ],
+    sources: [{ id: 's1', locator: 'ch1' }, { id: 's2', locator: 'ch2' }],
+  };
+  const storyStates = {
+    format: 'desket-story-states', version: 1, collectionId: 'demo.story', timelineId: 'main',
+    characterId, entityId: 'hero', playerId: 'player', base: '测试基础人设', sourceIds: ['s1'],
+    routeIds: ['bond'],
+    states: [
+      { nodeId: 'before', changes: { relationship: '初识' }, sourceIds: ['s1'] },
+      { nodeId: 'promise', changes: { relationship: '亲近伙伴' }, sourceIds: ['s2'] },
+    ],
+  };
+  const group = {
+    id: 'demo.story', revision: '1', name: '测试作品',
+    members: [{ characterId, entityId: 'hero' }],
+    timeline,
+  };
+  const call = boot();
+  const started = await call('runtime.start', {
+    pack: { ...pack, storyStates, collection: group },
+    instanceId: 'story-test', assetRevision: '1', modelSettings: { ...onlineModel, memoryModel: 'offline-test' },
+  });
+  expect(started.view.storyChoices).toHaveLength(2);
+  expect(started.view.storyError).toBe('');
+
+  const beforeKey = started.view.storyChoices.find((c: any) => c.id === 'before').key;
+  const promiseKey = started.view.storyChoices.find((c: any) => c.id === 'promise').key;
+
+  await call('memory.add', { text: '日常记忆秘密词' });
+  await call('chat.send', { text: '日常暗号是海鸥' }, () => completion('记住了海鸥。'));
+
+  await expect(call('session.story', { id: started.view.session.id, key: 'invalid-key' })).rejects.toThrow('剧情节点无效');
+  const switched = await call('session.story', { id: started.view.session.id, key: promiseKey });
+  expect(switched.view.session.storyKey).toBe(promiseKey);
+
+  const prompts: string[] = [];
+  const storyReply = await call('chat.send', { text: '约定暗号是风铃' }, body => {
+    prompts.push(JSON.stringify(body.messages));
+    return completion('嗯，风铃。');
+  });
+  expect(prompts[0]).toContain('蓝色的旧书店');
+  expect(prompts[0]).not.toContain('日常记忆秘密词');
+  expect(prompts[0]).not.toContain('海鸥');
+  const storyUserMsg = storyReply.view.messages.find((m: any) => m.text === '约定暗号是风铃');
+  expect(storyUserMsg.storyKey).toBe(promiseKey);
+  await expect(call('memory.remember', { sessionId: started.view.session.id, sourceId: storyUserMsg.id })).rejects.toThrow('故事进度');
+
+  await call('session.story', { id: started.view.session.id, key: beforeKey });
+  await call('chat.send', { text: '你好' }, body => {
+    prompts.push(JSON.stringify(body.messages));
+    return completion('你好。');
+  });
+  expect(prompts[1]).not.toContain('风铃');
+  expect(prompts[1]).not.toContain('蓝色的旧书店');
+
+  await call('session.story', { id: started.view.session.id, key: null });
+  const dailyAgain = await call('chat.send', { text: '还记得刚才的暗号吗' }, body => {
+    prompts.push(JSON.stringify(body.messages));
+    return completion('海鸥。');
+  });
+  expect(dailyAgain.view.session.storyKey).toBeUndefined();
+  expect(prompts[2]).toContain('海鸥');
+  expect(prompts[2]).not.toContain('风铃');
+});

@@ -35,6 +35,8 @@ internal data class ChatLine(
     val fromUser: Boolean,
     val text: String,
     val time: Long = 0L,
+    val storyKey: String = "",
+    val storyLabel: String = "",
     val rawJson: String = "",
     val durationMs: Long? = null,
     val inputTokens: Int? = null,
@@ -74,6 +76,8 @@ internal fun chatLineFromJson(row: JSONObject): ChatLine {
         fromUser = row.getString("role") == "user",
         text = row.getString("text"),
         time = row.optLong("time"),
+        storyKey = row.optString("storyKey"),
+        storyLabel = formatStoryLabel(row.optString("storyLabel")),
         rawJson = runCatching { row.toString(2) }.getOrDefault(row.toString()),
         durationMs = durationMs,
         inputTokens = inputTokens,
@@ -1133,6 +1137,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         return false
     }
     fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params, requireForeground = method != "sync.pair")
+
+    fun selectStory(sessionId: String, key: String?) =
+        command("session.story", json("id" to sessionId, "key" to key))
 
     suspend fun messagePreviews(entries: List<CharacterEntry>) = withContext(Dispatchers.IO) {
         entries.mapNotNull { entry ->

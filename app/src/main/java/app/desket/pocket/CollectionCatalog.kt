@@ -129,7 +129,9 @@ internal class CollectionCatalog(private val root: File, private val publisherSo
             }
         }
         return json("id" to group.id, "name" to group.name, "revision" to group.key, "enabled" to group.enabled,
-            "spoilers" to group.spoilers, "worldbook" to resource(group, manifest, "worldbook"), "nodes" to JSONArray(combined),
+            "spoilers" to group.spoilers, "worldbook" to resource(group, manifest, "worldbook"),
+            "timeline" to resource(group, manifest, "timeline"), "members" to JSONArray(members),
+            "nodes" to JSONArray(combined),
             "edges" to JSONArray(graph.rows("edges").filter { group.spoilers || !it.optBoolean("spoiler") }))
     }
 }

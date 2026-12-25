@@ -133,7 +133,9 @@ internal fun PocketScreen(model: PocketViewModel, showBetaNotice: Boolean, dismi
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Box(Modifier.fillMaxSize()) {
-                PocketWorkspace(model)
+                GuideHost(suppressed = model.showBrandIntro || showBetaNotice) {
+                    PocketWorkspace(model)
+                }
                 if (model.showBrandIntro) {
                     BrandIntroOverlay(onComplete = model::markBrandIntroSeen)
                 }
@@ -199,7 +201,28 @@ internal fun ChatDrawer(
     val pending = model.pendingChat.takeIf { standalone == model.pendingStandalone }
     val streaming by remember(model) { derivedStateOf { model.pendingReply.isNotEmpty() } }
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var timelineOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
     var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
+    val guide = LocalGuideController.current
+    val hasTimeline = remember(pocket.details) {
+        pocket.storyChoices().isNotEmpty() || pocket.storyError().isNotEmpty() || pocket.activeStoryKey() != null
+    }
+    LaunchedEffect(hasTimeline, standalone, drawer, guide?.skipped, guide?.dismissed) {
+        val visible = hasTimeline && (standalone || drawer != ChatSize.Compact)
+        if (visible && guide != null && guide.isEligible(GuideTask.Story)) {
+            delay(360)
+            guide.startIfEligible(
+                GuideTask.Story,
+                listOf(
+                    GuideStep(
+                        targetId = "story-timeline-pill",
+                        title = "选择故事进度",
+                        body = "点这里可以展开原作故事进度并切换到指定剧情节点，也可以随时切回「日常陪伴」。剧情对话与日常长期记忆互相隔离，避免剧透或串线",
+                    ),
+                ),
+            )
+        }
+    }
     val history = remember(sessionId) { LazyListState() }
     val scrollScope = rememberCoroutineScope()
     val awayFromBottom by remember(history) { derivedStateOf {
@@ -402,6 +425,7 @@ internal fun ChatDrawer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(handleHeight)
+                            .guideTarget("companion-drawer-handle")
                             .draggable(
                                 state = draggableState,
                                 orientation = Orientation.Vertical,
@@ -470,6 +494,15 @@ internal fun ChatDrawer(
                                 .fillMaxWidth()
                                 .graphicsLayer { alpha = (sheetFraction / 0.18f).coerceIn(0f, 1f) },
                         ) {
+                            if (hasTimeline) {
+                                StoryTimelineStrip(
+                                    pocket = pocket,
+                                    enabled = enabled,
+                                    expanded = timelineOpen,
+                                    onToggle = { timelineOpen = !timelineOpen },
+                                    onSelect = { key -> model.selectStory(sessionId, key) },
+                                )
+                            }
                             pocket.details.optJSONObject("memorySettings")?.optJSONObject("change")?.let { change ->
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
                                     val label = when {
@@ -524,9 +557,11 @@ internal fun ChatDrawer(
                                     itemsIndexed(reversed, key = { _, it -> it.id }, contentType = { _, it -> it.fromUser }) { index, line ->
                                         val typing = pending != null && index == 0
                                         val prev = reversed.getOrNull(index + 1)
+                                        val showStoryDivider = line.id != "sending" &&
+                                            if (prev == null) line.storyKey.isNotEmpty() else line.storyKey != prev.storyKey
                                         val showDivider = standalone && line.time > 0L &&
                                             (prev == null || prev.time <= 0L || line.time - prev.time >= 5 * 60 * 1000L)
-                                        val sameCluster = standalone && !showDivider && prev != null && prev.fromUser == line.fromUser
+                                        val sameCluster = standalone && !showDivider && !showStoryDivider && prev != null && prev.fromUser == line.fromUser
                                         val bubbleShape = if (standalone) {
                                             if (line.fromUser) {
                                                 RoundedCornerShape(
@@ -551,8 +586,28 @@ internal fun ChatDrawer(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(top = if (!standalone || sameCluster || showDivider) 0.dp else 8.dp),
+                                                .padding(top = if (!standalone || sameCluster || showDivider || showStoryDivider) 0.dp else 8.dp),
                                         ) {
+                                            if (showStoryDivider) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 8.dp, bottom = 6.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = if (line.storyKey.isNotEmpty()) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    ) {
+                                                        Text(
+                                                            text = line.storyLabel.ifEmpty { "日常陪伴" },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (line.storyKey.isNotEmpty()) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             if (showDivider) {
                                                 Box(
                                                     modifier = Modifier
@@ -578,7 +633,7 @@ internal fun ChatDrawer(
                                                 horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start,
                                                 verticalAlignment = Alignment.Bottom,
                                             ) {
-                                                val canRemember = line.fromUser && line.id != "sending" &&
+                                                val canRemember = line.fromUser && line.id != "sending" && line.storyKey.isEmpty() &&
                                                     pocket.details.optJSONObject("memorySettings")?.optBoolean("allowOnline") == true &&
                                                     pocket.details.getJSONObject("session").optString("memoryPolicy") != "isolated"
                                                 val ctx = LocalContext.current
@@ -916,6 +971,32 @@ internal fun CompanionScene(
 
     val stageGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
     val stageBg = MaterialTheme.colorScheme.surface
+    val guide = LocalGuideController.current
+    LaunchedEffect(guide?.skipped, guide?.dismissed, pocket.name) {
+        if (guide != null && guide.isEligible(GuideTask.Companion)) {
+            delay(420)
+            guide.startIfEligible(
+                GuideTask.Companion,
+                listOf(
+                    GuideStep(
+                        targetId = "companion-stage",
+                        title = "轻触角色互动",
+                        body = "点击角色不同部位可以触发动作与台词回应，离线也能使用角色包内置台词",
+                    ),
+                    GuideStep(
+                        targetId = "companion-drawer-handle",
+                        title = "展开对话抽屉",
+                        body = "向上拖动或点击右侧按钮展开完整对话，也可以在这里管理会话或切换故事进度",
+                    ),
+                    GuideStep(
+                        targetId = "companion-menu-btn",
+                        title = "陪伴菜单",
+                        body = "点击右上角随时打开衣柜换装、切换陪伴背景、管理长期记忆与单角色「角色设置」",
+                    ),
+                ),
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -935,7 +1016,8 @@ internal fun CompanionScene(
             model = model,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = topPadding, bottom = 128.dp),
+                .padding(top = topPadding, bottom = 128.dp)
+                .guideTarget("companion-stage"),
             interactive = true,
             limitScale = model.limitArtworkScale,
         )
@@ -974,7 +1056,12 @@ internal fun CompanionScene(
                     }
                 }
             }
-            TooltipIconButton(tooltip = "陪伴菜单", onClick = openMenu, style = TooltipIconStyle.FilledTonal) {
+            TooltipIconButton(
+                tooltip = "陪伴菜单",
+                onClick = openMenu,
+                style = TooltipIconStyle.FilledTonal,
+                modifier = Modifier.guideTarget("companion-menu-btn"),
+            ) {
                 Icon(Icons.Default.MoreVert, contentDescription = "陪伴菜单")
             }
         }

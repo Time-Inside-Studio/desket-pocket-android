@@ -294,6 +294,15 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
+                            val storyKey = session.optString("storyKey")
+                            if (storyKey.isNotEmpty()) {
+                                val choiceName = pocket.storyChoices().find { it.key == storyKey }?.name ?: "故事进度"
+                                StatusPill(
+                                    text = choiceName,
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
                             if (isPinned) StatusPill("置顶")
                             if (isArchived) {
                                 StatusPill(

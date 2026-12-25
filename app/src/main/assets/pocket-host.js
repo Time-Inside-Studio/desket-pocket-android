@@ -26,6 +26,9 @@
   let book;
   let collection;
   let collectionWarning;
+  let storyStates;
+  let story;
+  let storyWarning;
   let previewId = 0;
   const books = core.createCollectionWorldbook({ byteLength: bytes, randomUUID: () => scope?.platform.newId() ?? 'preview-' + ++previewId,
     hash: value => [0, 1, 2, 3].map(seed => stableKey(seed + JSON.stringify(value))).join('') });
@@ -40,8 +43,26 @@
   function useCollection(group) {
     collection = null;
     collectionWarning = '';
+    story = null;
+    storyWarning = '';
     try { collection = collectionSnapshot(group); }
     catch (error) { collectionWarning = '集合世界书加载失败：' + error.message; }
+    if (storyStates && group?.timeline) {
+      try {
+        const data = group.timeline;
+        if (data.format === 'desket-story-timeline') {
+          const member = Array.isArray(group.members)
+            ? group.members.find(row => row.characterId === manifest.characterId)
+            : null;
+          if (data.collectionId !== group.id || (member?.entityId && member.entityId !== storyStates.entityId)) {
+            throw Error('剧情资料身份冲突');
+          }
+          story = core.storyTimeline.compileTimeline(data).bind(storyStates, manifest.characterId);
+        }
+      } catch (error) {
+        storyWarning = '故事进度加载失败：' + error.message;
+      }
+    }
   }
   let wardrobe;
   let tryingOn = false;
@@ -174,6 +195,8 @@
           occurrence, revision: event.revision }];
       }),
       collectionWarning,
+      storyChoices: story ? story.choices : [],
+      storyError: storyWarning || '',
       collection: collection && { name: collection.base.name, enabled: collection.workspace.enabled,
         entries: collection.base.entries.filter(entry => !entry.spoiler || collection.workspace.spoilers).map(({ id, title }) => ({ id, title })) },
       book: { enabled: book.enabled, budget: book.budget, entries: book.entries.map(({ id, title, enabled }) => ({ id, title, enabled })) },
@@ -493,6 +516,7 @@
           reconcilePermission();
           setupCare();
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
+          storyStates = pack.storyStates ?? null;
           useCollection(pack.collection);
           if (!publish) return;
           presets = wardrobePresets(pack);
@@ -579,14 +603,31 @@
     return plan.events[0];
   }
 
+  function contextHistory(rows, storyKey) {
+    return rows
+      .filter(row => row.kind !== 'event' && !row.localMemory && !row.incomplete && (storyKey ? row.storyKey === storyKey : !row.storyKey))
+      .slice(-12)
+      .map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
+  }
+
   function chat(text, signal, textOnly) {
     if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
     const request = core.admitDialogue(text, { name: manifest.name });
     if (request.error) return { ...view(), notice: request.error };
+    let activeStory = null;
+    if (session.storyKey) {
+      const choice = story?.choices.find(item => item.key === session.storyKey);
+      if (!choice) return { ...view(), notice: '当前剧情节点不可用，请重新选择故事进度或日常陪伴' };
+      activeStory = {
+        position: { storyKey: choice.key, storyLabel: choice.label },
+        context: story.resolve(choice.id, request.input.text).context,
+        history: contextHistory(messages, choice.key),
+      };
+    }
     if (companion.proactiveConfig.enabled) care.noteUser(careContext);
     let presentation;
     let notice;
-    return core.runDialogue(request.input, { channel: 'pocket' }, {
+    return core.runDialogue(request.input, { channel: 'pocket', ...(activeStory ? { story: activeStory.position } : {}) }, {
       now: scope.platform.now, newId: scope.platform.newId, signal,
       current: runtime.accepting, sessions: () => ({
         active: () => session,
@@ -598,12 +639,13 @@
           dirty = true;
         },
       }),
-      history: () => state.history, pending(value) { draftReply = value?.draft || ''; },
+      history: () => activeStory ? activeStory.history : state.history, pending(value) { draftReply = value?.draft || ''; },
       config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
       localMemory(user, current) {
+        if (activeStory) return;
         if (!core.memoryRuntime.memoryIntent(user.text)) return;
         const next = JSON.parse(JSON.stringify(companion));
-        const last = messages.slice().reverse().find(row => row.role === 'user');
+        const last = messages.slice().reverse().find(row => row.role === 'user' && !row.storyKey);
         const result = core.memoryRuntime.localCommand(next, user, current, memoryPorts(), last?.id);
         if (!result) return;
         return { message: result.message, commit() {
@@ -618,10 +660,18 @@
           const choice = textOnly ? null : chatAppearance(request.input);
           const streaming = model.streaming !== false;
           const filter = new core.StreamDialogueFilter();
-          const reply = await core.generateDialogue({ config: { ...request.config, ...state.character,
+          const dialogueConfig = activeStory ? {
+            ...request.config,
+            inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
+            prompt: model.prompt || '', storyContext: activeStory.context, memoryPolicy: 'isolated', memories: [],
+            sessionSummary: '', worldbook: null, collectionWorldbook: null,
+          } : {
+            ...request.config, ...state.character,
             collectionWorldbook: collection, inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
             prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
-            memories: session.memoryPolicy === 'isolated' ? [] : recall(request.prepared.text) },
+            memories: session.memoryPolicy === 'isolated' ? [] : recall(request.prepared.text),
+          };
+          const reply = await core.generateDialogue({ config: dialogueConfig,
             history: request.history, text: request.prepared.text, stats: state, structured: true,
             onDelta(delta) {
               const visible = filter.push(delta);
@@ -665,12 +715,12 @@
           edgePose = '';
         }
         presentation = assistant.presentation;
-        state.history = history ?? state.history;
+        if (!activeStory) state.history = history ?? state.history;
         status = assistant.spokenText;
         storeSession();
       },
       remember(user, assistant, _plan, extract) {
-        if (onlineMemory() && extract) {
+        if (!activeStory && onlineMemory() && extract) {
           companion.routes.memory.enabled = true;
           core.memoryRuntime.recordChat(companion, { ...user, origin: core.memoryRuntime.origin(session) }, recall(user.text).map(item => item.id), true, scope.platform.now);
         }
@@ -804,6 +854,7 @@
     const record = sessions.get(sessionId);
     if (!record || (kind !== 'title' && sessionId !== session.id)) throw Error('会话已切换');
     const { info } = record;
+    if (info.storyKey) throw Error('故事进度使用独立对话上下文');
     const revision = JSON.stringify([manifest.characterId, info.createdAt, messageRevision(record),
       ...(kind === 'title' ? [info.title, info.updatedAt] : [])]);
     if (method === 'assist.prepare') {
@@ -1061,6 +1112,15 @@
         if (session.id === params.id) setSession(record);
         break;
       }
+      case 'session.story': {
+        const record = sessions.get(params.id);
+        if (!record) throw Error('会话不存在');
+        const key = params.key == null || params.key === '' ? null : String(params.key);
+        if (key !== null && !story?.choices.some(item => item.key === key)) throw Error('剧情节点无效');
+        record.info = sessionRules.update(record.info, { storyKey: key });
+        if (session.id === params.id) setSession(record);
+        break;
+      }
       case 'session.history': {
         if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset >= Math.max(1, messages.length)) throw Error('消息位置已改变');
         historyOffset = params.offset;
@@ -1129,6 +1189,7 @@
         if (session.memoryPolicy === 'isolated') throw Error('独立会话已暂停记忆');
         const source = messages.find(row => row.id === params.sourceId && row.role === 'user');
         if (!source || session.id !== params.sessionId) throw Error('请在当前会话选择自己的消息');
+        if (source.storyKey) throw Error('故事进度对话独立运行，不记入日常长期记忆');
         return extractMemories(signal, source);
       }
       case 'event.save': {
@@ -1233,7 +1294,7 @@
       throw Error('请先启动陪伴');
     }
     if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
-        'session.select', 'session.create', 'session.delete', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
+        'session.select', 'session.create', 'session.delete', 'session.story', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
     if (method === 'runtime.activity') {
       await runtime.activity('background', !params.active);
       return params.active ? update() : view();

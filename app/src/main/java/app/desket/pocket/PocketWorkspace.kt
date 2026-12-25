@@ -548,7 +548,11 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             enter = PocketMotion.fabEnter(),
                             exit = PocketMotion.fabExit(),
                         ) {
-                            TooltipIconButton(tooltip = "设置", onClick = { open(Page.Settings) }) {
+                            TooltipIconButton(
+                                tooltip = "设置",
+                                onClick = { open(Page.Settings) },
+                                modifier = Modifier.guideTarget("top-settings-btn"),
+                            ) {
                                 Icon(Icons.Default.Settings, contentDescription = "设置")
                             }
                         }
@@ -683,8 +687,24 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Groups -> GroupChatPage(model)
                     Page.Resources -> ResourcesPage(model, enabled, choosePackage, { open(Page.Sync) }, ::showCharacter)
                     Page.Settings -> PageBody {
+                        val guide = LocalGuideController.current
+                        LaunchedEffect(guide?.skipped, guide?.dismissed) {
+                            if (guide != null && guide.isEligible(GuideTask.Settings)) {
+                                kotlinx.coroutines.delay(320)
+                                guide.startIfEligible(
+                                    GuideTask.Settings,
+                                    listOf(
+                                        GuideStep(
+                                            targetId = "settings-global-group",
+                                            title = "全局设置与角色设置分工",
+                                            body = "这里的「设置」对整个应用生效（外观、悬浮陪伴、AI 服务与设备同步）；单个角色的称呼、主动关心与背景资料请在角色的「角色设置」中单独调整",
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
                         SectionLabel("外观与显示")
-                        GroupedSurface {
+                        GroupedSurface(modifier = Modifier.guideTarget("settings-global-group")) {
                             DestinationRow(
                                 title = Page.Theme.title,
                                 detail = "主题色与深浅配色方案",
@@ -779,6 +799,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         }
                         SectionLabel("帮助与关于")
                         GroupedSurface {
+                            GuideHelpRow(onReplay = { root(Page.Home) })
+                            GroupedDivider()
                             DestinationRow(Page.Feedback.title, "快速自查、近期问题与诊断报告预览", PocketIcons.Chat) { open(Page.Feedback) }
                             GroupedDivider()
                             DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
@@ -1157,6 +1179,40 @@ private fun HomePage(
     onImport: () -> Unit,
 ) {
     val uniqueCount = model.libraryEntries.distinctBy { it.id }.size
+    val guide = LocalGuideController.current
+    LaunchedEffect(guide?.skipped, guide?.dismissed, pocket != null, uniqueCount) {
+        if (guide != null && guide.isEligible(GuideTask.Home)) {
+            kotlinx.coroutines.delay(380)
+            val firstStep = when {
+                pocket != null -> GuideStep(
+                    targetId = "home-primary",
+                    title = "当前陪伴状态",
+                    body = "从这里可以一键进入全屏陪伴画布或打开对话，随时互动与换装",
+                )
+                uniqueCount > 0 -> GuideStep(
+                    targetId = "home-primary",
+                    title = "启动一位角色",
+                    body = "前往角色库选择已安装的角色包即可开始陪伴，离线也能互动与换装",
+                )
+                else -> GuideStep(
+                    targetId = "home-primary",
+                    title = "导入或同步角色",
+                    body = "导入 .petpkg 角色包，或通过设备同步从电脑无线传过来，随时在手机上陪伴与聊天",
+                )
+            }
+            guide.startIfEligible(
+                GuideTask.Home,
+                listOf(
+                    firstStep,
+                    GuideStep(
+                        targetId = "top-settings-btn",
+                        title = "AI 聊天与设备同步",
+                        body = "点右上角进入「设置」，配置 AI 聊天服务、主题配色与多设备同步。随时可在「帮助与关于」重看引导",
+                    ),
+                ),
+            )
+        }
+    }
     PageBody {
         when {
             pocket != null -> {
@@ -1165,7 +1221,7 @@ private fun HomePage(
                 val dark = isSystemInDarkTheme()
                 val glowTint = if (pocket.sleeping) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().guideTarget("home-primary"),
                     shape = MaterialTheme.shapes.extraLarge,
                     color = immersiveCardContainerColor(),
                     border = immersiveCardBorder(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))),
@@ -2340,7 +2396,8 @@ private fun ImportPrompt(
                 enabled = enabled,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+                    .heightIn(min = 48.dp)
+                    .guideTarget("home-primary"),
                 shape = MaterialTheme.shapes.medium,
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2392,7 +2449,11 @@ private fun LibraryPrompt(onBrowse: () -> Unit) {
         title = "选择一位伙伴",
         detail = "从角色库选择伙伴，继续上次的陪伴与对话",
         action = {
-            Button(onClick = onBrowse, shape = MaterialTheme.shapes.medium) {
+            Button(
+                onClick = onBrowse,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.guideTarget("home-primary"),
+            ) {
                 Text("打开角色库")
             }
         },
