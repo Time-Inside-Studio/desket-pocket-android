@@ -64,6 +64,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent) {
         pocket.openCare = intent.getStringExtra("careCharacter")
         pocket.openCompanion = intent.action == OPEN_COMPANION
+        pocket.openStage = intent.action == OPEN_WIDGET_COMPANION
+        pocket.openWardrobe = intent.action == OPEN_WIDGET_WARDROBE
+        pocket.openSettings = intent.action == OPEN_WIDGET_SETTINGS
         pocket.openGroups = intent.action == OPEN_GROUPS
         pocket.openSync = intent.action == OPEN_SYNC
     }

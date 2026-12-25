@@ -28,16 +28,48 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal const val OPEN_COMPANION = "${BuildConfig.APPLICATION_ID}.OPEN_COMPANION"
+internal const val OPEN_WIDGET_COMPANION = "${BuildConfig.APPLICATION_ID}.OPEN_WIDGET_COMPANION"
+internal const val OPEN_WIDGET_WARDROBE = "${BuildConfig.APPLICATION_ID}.OPEN_WIDGET_WARDROBE"
+internal const val OPEN_WIDGET_SETTINGS = "${BuildConfig.APPLICATION_ID}.OPEN_WIDGET_SETTINGS"
 
-internal fun openCompanion(context: Context): PendingIntent = PendingIntent.getActivity(context, 2,
-    Intent(context, MainActivity::class.java).setAction(OPEN_COMPANION)
+internal enum class WidgetTapAction(val key: String, val label: String) {
+    QUICK_CHAT("quickChat", "快速聊天"),
+    COMPANION("companion", "打开陪伴"),
+    WARDROBE("wardrobe", "打开衣柜"),
+    SETTINGS("settings", "打开设置");
+
+    companion object {
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: QUICK_CHAT
+    }
+}
+
+private fun widgetAppearanceLabel(value: String): String = mapOf(
+    "work" to "工作服", "casual" to "便服", "shirt" to "衬衫", "suit" to "西装",
+    "swim" to "泳装", "matsuri" to "祭典服", "underwear" to "内衣",
+    "standing" to "站立", "sitting" to "坐下",
+)[value] ?: value
+
+internal fun openCompanion(context: Context, action: WidgetTapAction = WidgetTapAction.QUICK_CHAT): PendingIntent = PendingIntent.getActivity(context, 2,
+    Intent(context, MainActivity::class.java).setAction(when (action) {
+        WidgetTapAction.WARDROBE -> OPEN_WIDGET_WARDROBE
+        WidgetTapAction.SETTINGS -> OPEN_WIDGET_SETTINGS
+        WidgetTapAction.COMPANION -> OPEN_WIDGET_COMPANION
+        else -> OPEN_COMPANION
+    })
         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
 // The package key locates the installed thumbnail. No chat, profile or artwork is copied into preferences.
-internal data class CompanionSnapshot(val key: String, val name: String, val hunger: Int, val energy: Int, val cleanliness: Int) {
-    constructor(entry: CharacterEntry, state: PocketState) : this(entry.key, entry.name.take(40),
-        state.hunger.coerceIn(0, 100), state.energy.coerceIn(0, 100), state.cleanliness.coerceIn(0, 100))
+internal data class CompanionSnapshot(
+    val key: String, val name: String, val hunger: Int, val energy: Int, val cleanliness: Int,
+    val showMeters: Boolean = true, val outfit: String = "", val pose: String = "", val expression: String = "",
+) {
+    constructor(entry: CharacterEntry, state: PocketState, showMeters: Boolean = true) : this(entry.key, entry.name.take(40),
+        state.hunger.coerceIn(0, 100), state.energy.coerceIn(0, 100), state.cleanliness.coerceIn(0, 100),
+        showMeters = showMeters,
+        outfit = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("outfit").orEmpty(),
+        pose = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("pose").orEmpty(),
+        expression = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("expression").orEmpty())
 
     fun needsUpdate(previous: CompanionSnapshot?, updated: Long, now: Long) =
         previous != this || now - updated !in 0L until 900_000L
@@ -170,7 +202,9 @@ class CompanionWidget : AppWidgetProvider() {
         private fun read(prefs: SharedPreferences): CompanionSnapshot? {
             val key = prefs.getString("key", null) ?: return null
             return CompanionSnapshot(key, prefs.getString("name", null).orEmpty(), prefs.getInt("hunger", 0),
-                prefs.getInt("energy", 0), prefs.getInt("cleanliness", 0))
+                prefs.getInt("energy", 0), prefs.getInt("cleanliness", 0),
+                prefs.getBoolean("showMeters", true), prefs.getString("outfit", null).orEmpty(),
+                prefs.getString("pose", null).orEmpty(), prefs.getString("expression", null).orEmpty())
         }
 
         internal fun clear(context: Context) {
@@ -180,9 +214,15 @@ class CompanionWidget : AppWidgetProvider() {
             refresh(context)
         }
 
-        internal fun update(context: Context, entry: CharacterEntry, state: PocketState) {
-            val next = CompanionSnapshot(entry, state)
+        internal fun setTapAction(context: Context, action: WidgetTapAction) {
+            storage(context).edit { putString("tapAction", action.key) }
+            refresh(context)
+        }
+
+        internal fun update(context: Context, entry: CharacterEntry, state: PocketState, showMeters: Boolean = true) {
+            val next = CompanionSnapshot(entry, state, showMeters)
             val prefs = storage(context)
+            val tapAction = prefs.getString("tapAction", null)
             val now = System.currentTimeMillis()
             if (!next.needsUpdate(read(prefs), prefs.getLong("updated", 0), now)) return
             prefs.edit {
@@ -192,6 +232,11 @@ class CompanionWidget : AppWidgetProvider() {
                 putInt("hunger", next.hunger)
                 putInt("energy", next.energy)
                 putInt("cleanliness", next.cleanliness)
+                putBoolean("showMeters", next.showMeters)
+                putString("outfit", next.outfit)
+                putString("pose", next.pose)
+                putString("expression", next.expression)
+                if (tapAction != null) putString("tapAction", tapAction)
                 putLong("updated", now)
             }
             refresh(context)
@@ -222,7 +267,7 @@ class CompanionWidget : AppWidgetProvider() {
 
         private fun smallViews(context: Context, snapshot: CompanionSnapshot?, avatar: FramedAvatar?) =
             RemoteViews(context.packageName, R.layout.companion_widget_small).apply {
-                setOnClickPendingIntent(R.id.widget_root, openCompanion(context))
+                setOnClickPendingIntent(R.id.widget_root, openCompanion(context, WidgetTapAction.fromKey(storage(context).getString("tapAction", null))))
                 val name = snapshot?.name ?: context.getString(R.string.widget_brand)
                 val cover = snapshot != null && avatar?.placement == WidgetAvatarPlacement.COVER_LEADING
                 setTextViewText(R.id.widget_name, name)
@@ -240,7 +285,7 @@ class CompanionWidget : AppWidgetProvider() {
 
         private fun mediumViews(context: Context, snapshot: CompanionSnapshot?, updated: Long, avatar: FramedAvatar?) =
             RemoteViews(context.packageName, R.layout.companion_widget).apply {
-                setOnClickPendingIntent(R.id.widget_root, openCompanion(context))
+                setOnClickPendingIntent(R.id.widget_root, openCompanion(context, WidgetTapAction.fromKey(storage(context).getString("tapAction", null))))
                 val placement = avatar?.placement
                 setViewVisibility(R.id.widget_avatar, if (placement == WidgetAvatarPlacement.COVER_LEADING) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.widget_avatar_cutout,
@@ -263,7 +308,13 @@ class CompanionWidget : AppWidgetProvider() {
                 val endPad = if (placement == WidgetAvatarPlacement.BOTTOM_TRAILING) dp(context, 10f) else dp(context, 14f)
                 setViewPadding(R.id.widget_body, startPad, dp(context, 8f), endPad, dp(context, 8f))
                 setTextViewText(R.id.widget_name, snapshot?.name ?: context.getString(R.string.widget_brand))
-                setViewVisibility(R.id.widget_meters, if (snapshot == null) View.GONE else View.VISIBLE)
+                setViewVisibility(R.id.widget_meters, if (snapshot == null || !snapshot.showMeters) View.GONE else View.VISIBLE)
+                setViewVisibility(R.id.widget_appearance, if (snapshot == null || snapshot.outfit.isBlank()) View.GONE else View.VISIBLE)
+                if (snapshot != null && snapshot.outfit.isNotBlank()) {
+                    val appearance = listOf(widgetAppearanceLabel(snapshot.outfit), snapshot.pose.takeIf { it.isNotBlank() }?.let(::widgetAppearanceLabel), snapshot.expression.takeIf { it.isNotBlank() })
+                        .joinToString(" · ")
+                    setTextViewText(R.id.widget_appearance, appearance)
+                }
                 setViewVisibility(R.id.widget_empty, if (snapshot == null) View.VISIBLE else View.GONE)
                 if (snapshot == null) return@apply
                 fun meter(bar: Int, number: Int, value: Int) {

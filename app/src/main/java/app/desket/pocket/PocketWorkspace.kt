@@ -300,9 +300,14 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     val topLevel = page in topLevelPages
     val stage = page == Page.Companion && pocket != null
     LaunchedEffect(stage) { model.careStage = stage }
-    LaunchedEffect(model.openCare, model.openCompanion, model.openGroups, model.openSync, enabled) {
-        if (!enabled || (!model.openCompanion && !model.openGroups && !model.openSync && model.openCare == null)) return@LaunchedEffect
+    LaunchedEffect(model.openCare, model.openCompanion, model.openStage, model.openWardrobe, model.openSettings, model.openGroups, model.openSync, enabled) {
+        if (!enabled || (!model.openCompanion && !model.openStage && !model.openWardrobe && !model.openSettings && !model.openGroups && !model.openSync && model.openCare == null)) return@LaunchedEffect
         when {
+            model.openSettings -> root(Page.Settings)
+            model.openWardrobe && pocket != null -> {
+                root(Page.Companion)
+                open(Page.Wardrobe)
+            }
             model.openGroups -> {
                 root(Page.Groups)
                 if (!model.groupChat.generating) model.liveUpdates.dismiss(LiveActivityKind.GROUP)
@@ -311,7 +316,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 root(Page.Sync)
                 if (!model.syncRunning) model.liveUpdates.dismiss(LiveActivityKind.SYNC)
             }
-            model.openCompanion && pocket == null -> root(Page.Home)
+            model.openStage && pocket == null -> root(Page.Home)
+            model.openStage -> root(Page.Companion)
             model.openCompanion || model.openCare == model.currentCharacter?.id -> {
                 root(Page.Companion)
                 drawer = ChatSize.Half
@@ -319,6 +325,9 @@ internal fun PocketWorkspace(model: PocketViewModel) {
         }
         model.openCare = null
         model.openCompanion = false
+        model.openStage = false
+        model.openWardrobe = false
+        model.openSettings = false
         model.openGroups = false
         model.openSync = false
     }
@@ -868,6 +877,24 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 tip = "开启后应用会把角色名、头像与饱腹/精力/洁净状态同步给系统桌面小组件，刷新频率由系统决定",
                                 onCheckedChange = model::shareWidget,
                             )
+                            GroupedDivider()
+                            SwitchRow(
+                                title = "显示养成状态",
+                                subtitle = "只控制小组件上的饱腹、精力与洁净，不影响互动",
+                                checked = model.widgetShowMeters,
+                                icon = PocketIcons.Visibility,
+                                onCheckedChange = model::showWidgetMeters,
+                            )
+                            GroupedDivider()
+                            Text("点击小组件后", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                            WidgetTapAction.entries.forEach { action ->
+                                FilterChip(
+                                    selected = model.widgetTapAction == action,
+                                    onClick = { model.updateWidgetTapAction(action) },
+                                    label = { Text(action.label) },
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                         CompanionTimerControls(model)
                     }

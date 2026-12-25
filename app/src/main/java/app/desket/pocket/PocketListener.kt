@@ -32,6 +32,7 @@ internal class PocketListener(private val context: Context, private val scope: C
     private val events: DeviceEvents,
     private val current: () -> CharacterEntry?,
     private val outboundCount: () -> Int,
+    private val automatic: () -> Boolean,
     private val relay: (String?) -> Unit,
     private val found: (String) -> Unit,
     private val onRemoteRemoved: (pin: String, owner: String) -> Unit = { _, _ -> },
@@ -87,7 +88,6 @@ internal class PocketListener(private val context: Context, private val scope: C
     private var inviting = false
     private var expiry: Job? = null
     private var scopes = emptySet<String>()
-    private var allowCredentials = false
     private var pending: JSONObject? = null
     private val outcomes = mutableMapOf<String, JSONObject>()
     var preview by mutableStateOf("")
@@ -292,8 +292,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         }
         if (active || !invite && devices.isEmpty() && outboundCount() == 0) return
         val epoch = ++generation
-        allowCredentials = "credentials" in allowed
-        scopes = allowed - "credentials"
+        scopes = allowed.intersect(allSyncScopes)
         active = true
         job = scope.launch(Dispatchers.IO) {
             try {
@@ -566,7 +565,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                 changed()
                 relay(null)
             }
-            return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray((if (allowCredentials) scopes + "credentials" else scopes).toList()), "automatic" to true,
+            return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray(syncGrants(scopes).toList()), "automatic" to automatic(),
             "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction", "objects", "modelKeysV1")))
         }
         if (route == "changes") {
@@ -574,7 +573,7 @@ internal class PocketListener(private val context: Context, private val scope: C
             return json("cursor" to revision.value)
         }
         if (route == "modelkeys") {
-            check(allowCredentials && "model" in scopes) { "模型密钥同步已关闭" }
+            check(automatic() && "model" in scopes) { "模型配置同步已关闭" }
             val request = json("route" to route, "owner" to selected, "epoch" to epoch, "body" to body)
             return try {
                 val result = dispatch(request)

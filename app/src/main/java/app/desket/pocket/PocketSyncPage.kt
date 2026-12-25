@@ -78,10 +78,9 @@ private val syncScopeLabels = linkedMapOf(
     *profileScopes.toList().toTypedArray(),
     "messages" to "对话记录",
     "groups" to "多人文字记录",
-    "model" to "模型设置",
+    "model" to "模型配置",
     "characters" to "角色包",
     "collections" to "角色集合包",
-    "credentials" to "同步访问密钥",
 )
 
 private fun deviceTitle(rawLabel: String, platform: String): String = when (platform) {
@@ -149,6 +148,22 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                         enabled = canEditSettings,
                         onRemove = { removeTarget = "out:${peer.id}" to title },
                     )
+                    if (!review && "model" in scopes && !model.syncPending &&
+                        (model.modelConflict(peer.id) || model.selectedPeer == peer.id && model.syncPreview.isNotBlank())) {
+                        if (model.selectedPeer != peer.id) {
+                            TextButton(onClick = { model.command("sync.select", json("id" to peer.id)) },
+                                enabled = ready && model.syncPreview.isBlank()) { Text("处理配置冲突") }
+                        } else if (model.syncPreview.isNotBlank()) {
+                            Text(model.syncPreview)
+                            Button(onClick = { model.command("sync.apply") }, enabled = ready) { Text("确认使用对方配置") }
+                            TextButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("取消") }
+                        } else {
+                            val params = json("kind" to "model", "address" to model.syncPeer)
+                            OutlinedButton(onClick = { model.command("sync.pull", params) }, enabled = ready) { Text("查看对方配置") }
+                            OutlinedButton(onClick = { model.command("sync.push", params) },
+                                enabled = ready && model.modelSettings.optString("baseUrl").isNotEmpty()) { Text("发送本机配置供对方确认") }
+                        }
+                    }
                 }
                 for (id in model.uniqueIncomingDevices) key("in-" + id) {
                     val realtime = id in receiver.connectedDevices
@@ -230,9 +245,8 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                         "preferences" -> "称呼、关系、口头禅和备注"
                         "groups" -> "自动补齐已结束的多人文字聊天"
                         "messages" -> "合并最近 500 条单聊，删除仅影响本机"
-                        "model" -> "聊天与整理记忆的模型接口配置"
+                        "model" -> "聊天与记忆使用的服务和模型"
                         "characters", "collections" -> "自动补齐角色包与合集包"
-                        "credentials" -> "随模型配置自动同步，包括更换和清除密钥"
                         else -> "关键词和条目自动合并"
                     }
                     SwitchRow(syncScopeLabels.getValue(kind), detail, checked = kind in scopes, enabled = canEditSettings) { checked ->
@@ -243,30 +257,6 @@ internal fun PocketSyncPage(model: PocketViewModel) {
             if (review) {
                 Text("请核对同步内容，确认后即可开始自动同步")
                 Button(onClick = { save(confirm = true) }, enabled = canEditSettings) { Text("确认同步设置") }
-            }
-        }
-
-        if (paired && !review && "model" in scopes) {
-            Section("模型服务同步", "配对设备会自动同步双方都开启的内容") {
-                if (model.trustedPeers.size > 1) for (peer in model.trustedPeers) {
-                    val title = deviceTitle(peer.address, model.memberPlatform(peer.id))
-                    TextButton(onClick = { model.command("sync.select", json("id" to peer.id)) },
-                        enabled = ready && model.syncPreview.isBlank() && model.selectedPeer != peer.id) {
-                        Text(if (model.selectedPeer == peer.id) "已选择 $title" else "选择 $title")
-                    }
-                }
-                if ("credentials" in model.syncConflicts) Text("访问密钥尚未同步，请保持两端在线后点「立即同步」")
-                if ("model" in model.syncConflicts) Text("模型服务未同步，请核对两端地址与密钥，再选择来源")
-                if (model.syncPreview.isNotBlank()) {
-                    Text(model.syncPreview)
-                    Button(onClick = { model.command("sync.apply") }, enabled = ready) { Text("确认使用对方配置") }
-                    TextButton(onClick = { model.command("sync.cancel") }, enabled = enabled) { Text("取消") }
-                } else {
-                    val params = json("kind" to "model", "address" to model.syncPeer)
-                    OutlinedButton(onClick = { model.command("sync.pull", params) }, enabled = ready) { Text("查看对方配置") }
-                    OutlinedButton(onClick = { model.command("sync.push", params) },
-                        enabled = ready && model.modelSettings.optString("baseUrl").isNotEmpty()) { Text("发送本机配置供对方确认") }
-                }
             }
         }
 

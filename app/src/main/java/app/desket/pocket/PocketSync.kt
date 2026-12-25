@@ -340,11 +340,19 @@ internal fun syncDirection(kind: String, local: JSONObject, remote: JSONObject, 
 internal val scopeSections = linkedMapOf(
     "角色与集合" to listOf("characters", "collections"),
     "相处与养成" to listOf("preferences", "wardrobe", "care", "events"),
-    "聊天与记忆" to listOf("messages", "groups", "summaries", "memories", "worldbook"),
-    "模型与服务" to listOf("model", "credentials"),
+    "聊天与记忆" to listOf("messages", "groups", "summaries", "memories", "worldbook", "model"),
 )
 internal val allSyncScopes = scopeSections.values.flatten().toSet()
-internal fun sharedSyncScopes(previous: List<Set<String>>) = previous.fold(allSyncScopes) { a, b -> a.intersect(b) }
+// v1 stores and advertises both grants. Respect an earlier opt-out on upgrade.
+internal fun syncGrants(scopes: Set<String>): Set<String> {
+    val selected = scopes.intersect(allSyncScopes)
+    return if ("model" in selected) selected + "credentials" else selected
+}
+internal fun savedSyncScopes(grants: Set<String>): Set<String> {
+    val selected = grants.intersect(allSyncScopes)
+    return if ("credentials" in grants) selected else selected - "model"
+}
+internal fun sharedSyncScopes(previous: List<Set<String>>) = previous.fold(allSyncScopes) { a, b -> a.intersect(savedSyncScopes(b)) }
 
 internal class PocketSync(private val context: Context, private val store: PeerStore = PeerStore(context),
                           val groups: GroupHistory = GroupHistory(context),
@@ -854,7 +862,8 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         remote.optString("cursor").takeIf { it.isNotBlank() }?.let { monitor = peer to it }
         store.rememberPlatform(remote.optString("platform"))
         supportsWs = remote.optJSONArray("capabilities")?.strings()?.contains("ws") == true
-        val shared = scopes.intersect(remote.getJSONArray("scopes").strings().toSet()).toMutableSet()
+        val remoteGrants = remote.getJSONArray("scopes").strings().toSet()
+        val shared = scopes.intersect(remoteGrants).toMutableSet()
         val current = remote.optJSONObject("activeCharacter")
         if (remote.optString("platform") in setOf("Android", "iOS") &&
             (entry == null || current?.optString("id") != entry.id || current.optString("version") != entry.version)) {
@@ -955,10 +964,11 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             doneSteps++
         }
 
-        if ("model" in enabled && "model" !in conflicts && "credentials" in shared && automatic && remote.optBoolean("automatic") &&
+        var retryModel = false
+        if ("model" in enabled && "model" !in conflicts && "credentials" in remoteGrants && automatic && remote.optBoolean("automatic") &&
             remote.optJSONArray("capabilities")?.strings()?.contains("modelKeysV1") == true) {
             fun verify() {
-                check(store.automatic && !store.needsReview && store.scopes.containsAll(listOf("credentials", "model")) &&
+                check(store.automatic && !store.needsReview && "model" in store.scopes &&
                     !group.removed(peer.fingerprint) && store.devices().any { it.id == selected }) { "设备授权已变化" }
             }
             try {
@@ -966,12 +976,9 @@ internal class PocketSync(private val context: Context, private val store: PeerS
                     verify()
                     withContext(Dispatchers.IO) { peer.request("modelkeys", body) }
                 })
-                conflicts = conflicts - "credentials"
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                conflicts = conflicts + "credentials"
-                notes.add("访问密钥尚未同步，请保持两端在线后点「立即同步」")
-            }
+            catch (revoked: PeerRevokedException) { throw revoked }
+            catch (_: Exception) { retryModel = true }
         }
         val resources = enabled.intersect(setOf("characters", "collections"))
         if (resources.isNotEmpty()) {
@@ -992,11 +999,17 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             attempt("多人文字记录") { if (groups.sync(peer)) onChange() }
             doneSteps++
         }
+        // Finish unrelated work before retrying through the normal per-device backoff.
+        if (retryModel) {
+            pendingKinds = null
+            report("模型配置尚未同步完成，稍后会自动重试")
+            throw java.io.IOException("模型配置同步未完成")
+        }
         if (!narrow && notes.isEmpty()) lastFullCheck = System.currentTimeMillis()
         if (notes.isNotEmpty()) pendingKinds = null
         report(notes.joinToString("\n").ifBlank {
             when {
-                enabled.none { it != "credentials" } -> "请在两台设备上选中相同的同步内容"
+                enabled.isEmpty() -> "请在两台设备上选中相同的同步内容"
                 entry == null && enabled.any { it in profileScopes || it == "preferences" || it == "worldbook" || it == "messages" } -> "已检查，启动角色后会同步它的资料"
                 else -> "同步完成"
             }
@@ -1042,8 +1055,11 @@ internal class PocketSync(private val context: Context, private val store: PeerS
             when (method) {
                 "sync.select" -> {
                     check(!pending && preview == null)
-                    withContext(Dispatchers.IO) { store.activate(params.getString("id")) }
+                    val id = params.getString("id")
+                    val unresolved = members[id]?.conflicts.orEmpty()
+                    withContext(Dispatchers.IO) { store.activate(id) }
                     reloadDevice()
+                    conflicts = unresolved
                     message = "已切换至 $address"
                 }
                 "sync.pair" -> {

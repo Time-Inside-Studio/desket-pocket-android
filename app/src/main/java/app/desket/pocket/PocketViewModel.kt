@@ -416,7 +416,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private val syncGroup = PocketGroup(application)
     val deviceEvents get() = sync.events
     val receiver = PocketListener(
-        application, viewModelScope, deviceEvents, { currentCharacter }, { sync.devices.size },
+        application, viewModelScope, deviceEvents, { currentCharacter }, { sync.devices.size }, { sync.automatic && !sync.needsReview },
         ::relayChange, ::memberFound, ::handleRemoteRemoval,
     ) {
         queued("sync.peer", it)
@@ -686,6 +686,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     var careStage = false
     var careOverlayBusy = false
     var openCompanion by mutableStateOf(false)
+    var openStage by mutableStateOf(false)
+    var openWardrobe by mutableStateOf(false)
+    var openSettings by mutableStateOf(false)
     var openGroups by mutableStateOf(false)
     var openSync by mutableStateOf(false)
     val companionTimer = (application as PocketApplication).companionTimer
@@ -694,6 +697,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private var chatLivePosted = false
     private var chatLiveTimer: Job? = null
     var widgetSharing by mutableStateOf(appearance.getBoolean("widgetSharing", false))
+        private set
+    var widgetShowMeters by mutableStateOf(appearance.getBoolean("widgetShowMeters", true))
+        private set
+    var widgetTapAction by mutableStateOf(WidgetTapAction.fromKey(appearance.getString("widgetTapAction", null)))
         private set
     var openCare by mutableStateOf<String?>(null)
     var careNotifications by mutableStateOf(appearance.getBoolean("careNotifications", false))
@@ -1024,10 +1031,22 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         updateWidget()
     }
 
+    fun showWidgetMeters(show: Boolean) {
+        widgetShowMeters = show
+        appearance.edit { putBoolean("widgetShowMeters", show) }
+        updateWidget()
+    }
+
+    fun updateWidgetTapAction(action: WidgetTapAction) {
+        widgetTapAction = action
+        appearance.edit { putString("widgetTapAction", action.key) }
+        CompanionWidget.setTapAction(getApplication(), action)
+    }
+
     private fun updateWidget() {
         val entry = currentCharacter
         val snapshot = state
-        if (widgetSharing && entry != null && snapshot != null) CompanionWidget.update(getApplication(), entry, snapshot)
+        if (widgetSharing && entry != null && snapshot != null) CompanionWidget.update(getApplication(), entry, snapshot, widgetShowMeters)
         else CompanionWidget.clear(getApplication())
     }
 
@@ -1257,8 +1276,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private suspend fun exchangeModelKey(body: JSONObject): JSONObject {
-        check(unlocked && sync.automatic && !sync.needsReview && sync.scopes.containsAll(listOf("credentials", "model"))) {
-            "模型密钥同步已关闭"
+        check(unlocked && sync.automatic && !sync.needsReview && "model" in sync.scopes) {
+            "模型配置同步已关闭"
         }
         val result = withContext(Dispatchers.IO) { connection.exchangeKey(body) }
         if (body.getString("op") == "put") {
@@ -1449,7 +1468,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 }
             } finally {
                 syncSchedule.activity(active, quietMinutes)
-                if (command.method == "sync.pair") syncSchedule.schedule(50L)
+                if (command.method in setOf("sync.pair", "sync.options", "sync.status", "sync.apply")) syncSchedule.schedule(50L)
             }
             return
         }

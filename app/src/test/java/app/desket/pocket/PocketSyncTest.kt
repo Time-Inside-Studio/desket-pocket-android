@@ -284,8 +284,12 @@ class PocketSyncTest {
     }
 
     @Test fun groupOptionsAreSharedAndDoNotExpandLegacyAccess() {
-        assertEquals(13, scopeSections.values.flatten().size)
-        assertEquals(13, sharedSyncScopes(emptyList()).size)
+        assertEquals(12, scopeSections.values.flatten().size)
+        assertEquals(12, sharedSyncScopes(emptyList()).size)
+        assertFalse("credentials" in allSyncScopes)
+        assertEquals(setOf("model", "credentials"), syncGrants(setOf("model")))
+        assertEquals(setOf("messages"), savedSyncScopes(setOf("model", "messages")))
+        assertEquals(emptySet<String>(), savedSyncScopes(setOf("credentials")))
         assertEquals(setOf("care"), sharedSyncScopes(listOf(setOf("messages", "care"), setOf("care", "model"))))
         assertEquals(emptySet<String>(), sharedSyncScopes(listOf(emptySet())))
         val token = "a".repeat(43)
@@ -310,7 +314,7 @@ class PocketSyncTest {
             val waiting = peer.request("hello", JSONObject())
             assertEquals(false, waiting.getBoolean("needsReview"))
             assertEquals(true, waiting.getBoolean("group"))
-            assertEquals(allSyncScopes, waiting.getJSONArray("scopes").strings().toSet())
+            assertEquals(syncGrants(allSyncScopes), waiting.getJSONArray("scopes").strings().toSet())
             input.write("confirm\n")
             input.flush()
             assertEquals("confirmed", output.readLine())

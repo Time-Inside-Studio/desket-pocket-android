@@ -606,7 +606,7 @@ internal class PeerStore(private val context: Context, private val member: Strin
             val ranges = legacy.map { it.getStringSet("scopes", setOf("preferences", "worldbook", "model")).orEmpty() }
             val incoming = context.getSharedPreferences("pocket-listener", Context.MODE_PRIVATE).all.isNotEmpty()
             val review = incoming || legacy.size > 1 || legacy.any { it.getBoolean("needsReview", false) }
-            directory.edit().putStringSet("scopes", sharedSyncScopes(ranges))
+            directory.edit().putStringSet("scopes", syncGrants(sharedSyncScopes(ranges)))
                 .putBoolean("automatic", legacy.all { it.getBoolean("automatic", true) })
                 .putBoolean("needsReview", review).apply()
         }
@@ -630,7 +630,7 @@ internal class PeerStore(private val context: Context, private val member: Strin
     }
     private val secret = PocketSecret("${context.packageName}.pairing.v1")
     val address get() = settings.getString("address", "").orEmpty()
-    val scopes get() = directory.getStringSet("scopes", allSyncScopes).orEmpty().toSet()
+    val scopes get() = savedSyncScopes(directory.getStringSet("scopes", syncGrants(allSyncScopes)).orEmpty())
     val automatic get() = directory.getBoolean("automatic", true)
     val needsReview get() = directory.getBoolean("needsReview", false)
     val endpoints get() = settings.getStringSet("endpoints", emptySet()).orEmpty().toList()
@@ -654,7 +654,7 @@ internal class PeerStore(private val context: Context, private val member: Strin
     }
 
     fun options(scopes: Set<String>, automatic: Boolean, confirm: Boolean) {
-        check(directory.edit().putStringSet("scopes", scopes.intersect(allSyncScopes)).putBoolean("automatic", automatic)
+        check(directory.edit().putStringSet("scopes", syncGrants(scopes)).putBoolean("automatic", automatic)
             .putBoolean("needsReview", needsReview && !confirm).commit()) { "同步设置保存失败" }
     }
 

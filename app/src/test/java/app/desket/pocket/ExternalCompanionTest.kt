@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONObject
 
 class ExternalCompanionTest {
     private val entry = CharacterEntry("pack-a", "example.a", "小白", "1")
@@ -17,6 +18,20 @@ class ExternalCompanionTest {
         assertEquals(snapshot, CompanionSnapshot(entry, state.copy(status = "私密内容", sleeping = true,
             messages = listOf(ChatLine("id", true, "对话")))))
         assertEquals(40, CompanionSnapshot(entry.copy(name = "长".repeat(55)), state).name.length)
+    }
+
+    @Test fun snapshotCarriesAppearanceAndIndependentMeterVisibility() {
+        val state = PocketState(details = JSONObject("{\"settings\":{\"outfit\":\"casual\",\"pose\":\"sitting\",\"expression\":\"happy\"}}"))
+        val snapshot = CompanionSnapshot(entry, state, showMeters = false)
+        assertEquals("casual", snapshot.outfit)
+        assertEquals("sitting", snapshot.pose)
+        assertEquals("happy", snapshot.expression)
+        assertFalse(snapshot.showMeters)
+    }
+
+    @Test fun widgetTapActionDefaultsToQuickChat() {
+        assertEquals(WidgetTapAction.QUICK_CHAT, WidgetTapAction.fromKey(null))
+        assertEquals(WidgetTapAction.WARDROBE, WidgetTapAction.fromKey("wardrobe"))
     }
 
     @Test fun refreshOnChangeOrAfterFifteenMinutes() {

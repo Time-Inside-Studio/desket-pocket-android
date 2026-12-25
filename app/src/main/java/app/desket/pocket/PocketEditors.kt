@@ -1575,8 +1575,7 @@ internal fun ModelPage(model: PocketViewModel) {
         }
         Section(
             title = "1. 服务连接",
-            detail = if (model.hasSyncGroup && model.syncAutomatic && model.syncScopes.containsAll(listOf("model", "credentials")))
-                "更换或清除密钥会同步到已开启密钥同步的配对设备" else "密钥加密保存在本机",
+            detail = "密钥加密保存在本机",
             badge = if (serviceSaved) "已保存" else "待保存",
             tip = "支持兼容 OpenAI 协议的聊天服务，访问密钥加密保存在各设备的安全凭据库",
             tipRich = true,
@@ -1589,7 +1588,7 @@ internal fun ModelPage(model: PocketViewModel) {
             EditorField("服务地址", address, { address = it }, 500, placeholder = "https://api.example.com/v1")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("访问密钥", style = MaterialTheme.typography.labelLarge)
-                InfoTip("访问密钥", "访问密钥保存在系统安全凭据库，不会写入日志或诊断报告。可在「设备同步」关闭访问密钥同步")
+                InfoTip("访问密钥", "访问密钥保存在系统安全凭据库，不会写入日志或诊断报告。开启自动同步后，访问密钥随模型配置同步到已配对设备")
             }
             EditorField(
                 label = if (providerId.isNotEmpty() && saved.optBoolean("hasKey")) "访问密钥（已保存，留空则保持不变）" else "访问密钥",
