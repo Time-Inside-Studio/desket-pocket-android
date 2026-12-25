@@ -94,6 +94,13 @@ private val ABOUT_AUTHORS = listOf(
         profileUrl = "https://github.com/colour93",
         role = "工程化开发",
     ),
+    AboutPerson(
+        name = "阿泰",
+        github = "torahiko",
+        email = "srkgou@gmail.com",
+        profileUrl = "https://github.com/torahiko",
+        role = "协助开发",
+    ),
 )
 
 private val ABOUT_SPECIAL_THANKS = listOf(

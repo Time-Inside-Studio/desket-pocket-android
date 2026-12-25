@@ -48,7 +48,7 @@ android {
         applicationId = namespace
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
+        versionCode = 4
         versionName = "0.1.2-dev"
         val vendor = JsonSlurper().parseText(file("src/main/assets/vendor.json").readText(Charsets.UTF_8)) as Map<*, *>
         val coreVersion = vendor["coreVersion"] as String
