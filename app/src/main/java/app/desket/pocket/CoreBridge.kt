@@ -3,17 +3,24 @@ package app.desket.pocket
 import android.content.Context
 import android.os.SystemClock
 import android.util.AtomicFile
-import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.function
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import java.io.FileNotFoundException
+import java.text.BreakIterator
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 internal fun json(vararg entries: Pair<String, Any?>) = JSONObject().apply {
@@ -45,17 +52,99 @@ internal class PocketProfile(context: Context, characterId: String) {
     }
 }
 
-internal class CoreSandbox(private val context: Context) : AutoCloseable {
-    private var sandbox: JavaScriptSandbox? = null
+internal interface CoreIsolate : AutoCloseable {
+    val backend: String
+    suspend fun evaluate(script: String): String
+    suspend fun awaitString(expression: String): String = evaluate(expression)
+}
 
-    private suspend fun newIsolate(): JavaScriptIsolate {
-        check(JavaScriptSandbox.isSupported()) { "请更新 Android System WebView，然后重试" }
-        val host = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).awaitResult { it.close() }
-            .also { sandbox = it }
-        check(host.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) {
-            "当前 Android System WebView 缺少 Core 所需的异步执行能力"
+// Each bridge owns a separate JS heap. Only the packaged scripts execute here.
+internal class EmbeddedIsolate : CoreIsolate {
+    override val backend = "quickjs"
+    private val js = QuickJs.create(Dispatchers.Default)
+
+    init {
+        try {
+            // QuickJS has no Intl.Segmenter. Android's character iterator also uses UTF-16 offsets.
+            val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+            js.function<String, String>("pocketGraphemeEnds") { text ->
+                iterator.setText(text)
+                buildString {
+                    append("[0")
+                    var end = iterator.next()
+                    while (end != BreakIterator.DONE) {
+                        append(',').append(end)
+                        end = iterator.next()
+                    }
+                    append(']')
+                }
+            }
+        } catch (failure: Throwable) {
+            js.close()
+            throw failure
         }
-        return host.createIsolate()
+    }
+
+    override suspend fun evaluate(script: String) = js.evaluate<String>(script)
+    override suspend fun awaitString(expression: String) = js.evaluate<String>("await ($expression)")
+    override fun close() = js.close()
+}
+
+internal class CoreSandbox(private val context: Context) : AutoCloseable {
+    // Bound service startup and the Promise probe share this part of the command timeout.
+    private companion object { const val SYSTEM_PROBE_MS = 5_000L }
+
+    private var sandbox: JavaScriptSandbox? = null
+    private val creation = Mutex()
+    private var embedded = false
+
+    private suspend fun systemIsolate(): CoreIsolate? {
+        if (!JavaScriptSandbox.isSupported()) return null
+        val host = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).awaitResult { it.close() }
+        try {
+            if (!host.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN)) return null
+            val isolate = host.createIsolate()
+            val supported = try {
+                isolate.evaluateJavaScriptAsync("Promise.resolve(typeof globalThis.Intl?.Segmenter)").awaitResult()
+            } catch (failure: Throwable) {
+                isolate.close()
+                throw failure
+            }
+            if (supported != "function") {
+                isolate.close()
+                return null
+            }
+            sandbox = host
+            return object : CoreIsolate {
+                override val backend = "androidx"
+                override suspend fun evaluate(script: String) = isolate.evaluateJavaScriptAsync(script).awaitResult()
+                override fun close() = isolate.close()
+            }
+        } finally {
+            if (sandbox !== host) host.close()
+        }
+    }
+
+    private suspend fun newIsolate(): CoreIsolate = creation.withLock {
+        if (!embedded) {
+            val system = try {
+                withTimeoutOrNull(SYSTEM_PROBE_MS) { systemIsolate() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } catch (_: LinkageError) {
+                null
+            }
+            if (system != null) return@withLock system
+            embedded = true
+            DiagnosticLogger.info("pocket.runtime", "engine.fallback", details = mapOf("backend" to "quickjs"))
+        }
+        try {
+            EmbeddedIsolate()
+        } catch (error: LinkageError) {
+            throw IllegalStateException("当前环境无法加载内置运行组件，请检查应用安装包", error)
+        }
     }
 
     suspend fun modelBridge(connection: ModelConnection): CoreBridge {
@@ -73,7 +162,7 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
         val isolate = newIsolate()
         try {
             return CoreBridge.open(context, isolate, character, connection, textOnly)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             isolate.close()
             throw failure
         }
@@ -86,11 +175,12 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
 }
 
 internal class CoreBridge private constructor(
-    private val isolate: JavaScriptIsolate,
+    private val isolate: CoreIsolate,
     private val profile: PocketProfile,
     private val connection: ModelConnection,
     private val characterId: String,
 ) : AutoCloseable {
+    val backend get() = isolate.backend
     private var nextId = 0L
     private var serviceBase = ""
     private var serviceProtocol = "chat"
@@ -139,9 +229,9 @@ internal class CoreBridge private constructor(
                         lastFlush = SystemClock.elapsedRealtime()
                         val argument = provideArgument(json("text" to batch.toString()))
                         batch.clear()
-                        val draft = isolate.evaluateJavaScriptAsync(
+                        val draft = isolate.evaluate(
                             "PocketHost.transportDelta($argument.text, ${System.currentTimeMillis()})"
-                        ).awaitResult()
+                        )
                         if (draft.isNotBlank() && context != null && !context.has("firstTextMs")) {
                             context.put("firstTextMs", SystemClock.elapsedRealtime() - started)
                         }
@@ -203,11 +293,11 @@ internal class CoreBridge private constructor(
     }
 
     private suspend fun readOutput(expression: String): JSONObject {
-        val length = isolate.evaluateJavaScriptAsync("PocketHost.stage($expression)").awaitResult().toInt()
+        val length = isolate.awaitString("PocketHost.stage($expression)").toInt()
         check(length in 1..40_000_000) { "Core 响应大小超限" }
         val contents = StringBuilder(length)
         while (contents.length < length) {
-            val chunk = isolate.evaluateJavaScriptAsync("PocketHost.read(${contents.length})").awaitResult()
+            val chunk = isolate.evaluate("PocketHost.read(${contents.length})")
             check(chunk.isNotEmpty()) { "Core 响应不完整" }
             contents.append(chunk)
         }
@@ -217,7 +307,7 @@ internal class CoreBridge private constructor(
     override fun close() = isolate.close()
 
     companion object {
-        suspend fun open(context: Context, isolate: JavaScriptIsolate, character: CharacterAssets,
+        suspend fun open(context: Context, isolate: CoreIsolate, character: CharacterAssets,
                          connection: ModelConnection, textOnly: Boolean): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
             val bridge = prepare(context, isolate, connection, character.entry.id)
             val params = json("textOnly" to textOnly, "pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
@@ -225,7 +315,7 @@ internal class CoreBridge private constructor(
             bridge to bridge.call("runtime.start", params)
         }
 
-        suspend fun prepare(context: Context, isolate: JavaScriptIsolate, connection: ModelConnection, id: String): CoreBridge = withContext(Dispatchers.IO) {
+        suspend fun prepare(context: Context, isolate: CoreIsolate, connection: ModelConnection, id: String): CoreBridge = withContext(Dispatchers.IO) {
             val assets = context.assets
             val vendor = JSONObject(assets.open("vendor.json").bufferedReader(Charsets.UTF_8).use { it.readText() })
             val source = assets.open("desket-core.js").use { it.readBytes() }
@@ -233,19 +323,19 @@ internal class CoreBridge private constructor(
 
             val adapter = assets.open("pocket-host.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
             pushChunks(isolate, source.toString(Charsets.UTF_8))
-            isolate.evaluateJavaScriptAsync("(0, eval)(coreSource.splice(0).join('')); 'ready';").awaitResult()
-            isolate.evaluateJavaScriptAsync("$adapter\n;'ready';").awaitResult()
+            isolate.evaluate("(0, eval)(coreSource.splice(0).join('')); 'ready';")
+            isolate.evaluate("$adapter\n;'ready';")
             CoreBridge(isolate, PocketProfile(context, id), connection, id)
         }
 
-        private suspend fun pushChunks(isolate: JavaScriptIsolate, script: String) {
-            isolate.evaluateJavaScriptAsync("globalThis.coreSource = []; 'ready';").awaitResult()
+        private suspend fun pushChunks(isolate: CoreIsolate, script: String) {
+            isolate.evaluate("globalThis.coreSource = []; 'ready';")
             var start = 0
             while (start < script.length) {
                 var end = (start + 32_768).coerceAtMost(script.length)
                 if (end < script.length && script[end - 1].isHighSurrogate()) end--
                 val chunk = JSONObject.quote(script.substring(start, end))
-                isolate.evaluateJavaScriptAsync("coreSource.push($chunk); 'ready';").awaitResult()
+                isolate.evaluate("coreSource.push($chunk); 'ready';")
                 start = end
             }
         }

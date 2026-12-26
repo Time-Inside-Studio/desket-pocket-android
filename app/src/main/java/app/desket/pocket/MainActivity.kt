@@ -73,7 +73,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        pocket.refreshPower()
         pocket.currentCharacter?.let { pocket.companionTimer.restore(it.key) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) pocket.refreshPower()
     }
 
     override fun onStart() {

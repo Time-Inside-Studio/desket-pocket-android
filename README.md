@@ -30,7 +30,7 @@
 面向关注原生性能、续航控制与跨端架构的开发者：
 
 - **全原生实现与低资源占用**：界面与渲染完全基于 **Kotlin + Jetpack Compose** 原生实现（无跨端套壳或 WebView UI 渲染开销），配合「流畅 / 均衡 / 省电」三档省电与流畅度调度及悬浮窗深度待机机制，减少后台内存与电量消耗；访问密钥由 Android Keystore 加密存储。
-- **统一的 Core 设计与可扩展性**：内置与桌面端、Apple 端同源的 [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core)（运行于 AndroidX JavaScriptEngine 隔离沙箱），经由 Host Protocol v1 与 Presentation IR / Plan 驱动原生动画播放器，保证三端对话编排、记忆召回、外观规则、Ed25519 来源验证与 `.petpkg` v4 生态高度一致且便于扩展。
+- **统一的 Core 设计与可扩展性**：内置与桌面端、Apple 端同源的 [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core)（运行于 AndroidX JavaScriptEngine 或内置 QuickJS），经由 Host Protocol v1 与 Presentation IR / Plan 驱动原生动画播放器，保证三端对话编排、记忆召回、外观规则、Ed25519 来源验证与 `.petpkg` v4 生态高度一致且便于扩展。
 
 ## 获取与安装
 
@@ -38,7 +38,7 @@
 
 | 平台 | 运行要求 | 说明 |
 | --- | --- | --- |
-| Android | Android 9（API 28）及以上 | 需保持系统 Android System WebView 为较新版本，并支持 AndroidX JavaScriptSandbox |
+| Android | Android 9（API 28）及以上 | 优先使用系统 JavaScript 沙箱，系统能力受限时自动使用内置 QuickJS |
 
 **系统权限说明**
 

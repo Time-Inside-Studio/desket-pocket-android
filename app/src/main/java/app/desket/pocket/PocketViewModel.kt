@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class ChatLine(
@@ -921,10 +922,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     init {
         if (!widgetSharing) CompanionWidget.clear(application)
         power.start { next, clockChanged ->
-            val previous = device
-            device = next
-            if (previous.unlocked != unlocked) syncActivity()
-            else if (previous != next) scheduleIdle()
+            updatePower(next)
             if (clockChanged && active) {
                 queue.trySend(Command("role.refresh", JSONObject()))
                 scheduleCareTimer()
@@ -1072,10 +1070,26 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (!foreground) syncActivity()
     }
 
+    private fun updatePower(next: PowerState) {
+        val previous = device
+        device = next
+        if (previous.unlocked != unlocked) syncActivity()
+        else if (previous != next) scheduleIdle()
+    }
+
+    fun refreshPower() {
+        if (foreground) updatePower(power.current())
+    }
+
+    fun runtimeReport(): String = "foreground=$foreground unlocked=$unlocked system_unlocked=${power.current().unlocked} " +
+        "runtime_active=$active busy=$busy engine=${engine?.backend ?: "idle"} rendering=${rendering(false)} " +
+        "textures=${textures.size} missing_textures=${if (state == null) 0 else player.missingTextures(textures.keys)}"
+
     fun activity(visible: Boolean) {
         if (foreground == visible) return
         foreground = visible
         if (visible) {
+            device = power.current()
             refreshAvatars(libraryEntries)
             if (chatLiveTarget == null) liveUpdates.dismiss(LiveActivityKind.CHAT)
         } else {
@@ -1212,7 +1226,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true, fromOverlay: Boolean = false): Boolean {
         val chatTarget = conversation?.key?.takeIf { !fromOverlay &&
             (method == "chat.send" || method.startsWith("session.") || method.startsWith("memory.")) }
-        if (busy || requireForeground && !active) return false
+        if (requireForeground && !active) refreshPower()
+        if (busy || requireForeground && !active) {
+            if (method == "character.stop" || method == "character.select") {
+                error = if (busy) "正在处理上一次操作，请稍后重试" else "请解锁屏幕并返回应用后重试"
+                DiagnosticLogger.warn("pocket.runtime", "character.command.blocked", details = mapOf(
+                    "method" to method, "busy" to busy, "foreground" to foreground, "unlocked" to unlocked,
+                ))
+            }
+            return false
+        }
         if (chatTarget == null && engine == null && !method.startsWith("package.") && !method.startsWith("model.") && !method.startsWith("sync.") &&
             !method.startsWith("character.") && method != "archive.read") return false
         if (chatTarget == null && method != "character.chat") overlayInteraction()
@@ -1336,6 +1359,21 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     it.id == target.getString("characterId") && it.version == target.getString("version")
                 } ?: error("请先安装参与角色的对应版本") }
                 if (command.method == "group.prompt") {
+                    val participants = params.optJSONArray("participants")
+                    if (participants != null) params.put("participantsContext", withContext(Dispatchers.IO) {
+                        JSONArray((0 until participants.length()).map { index ->
+                            val target = participants.getJSONObject(index)
+                            val participant = libraryEntries.find {
+                                it.id == target.getString("characterId") && it.version == target.getString("version")
+                            } ?: error("请先安装参与角色的对应版本")
+                            val saved = PocketProfile(getApplication(), participant.id).load()
+                            val context = packages.roleText(participant)
+                            collections.resolve(participant)?.let { context.put("collection", packages.catalog.read(it)) }
+                            context.put("preferences", saved?.optJSONObject("state")?.optJSONObject("character"))
+                                .put("book", saved?.optJSONObject("book"))
+                            context
+                        })
+                    })
                     if (entry != null) params.put("speaker", withContext(Dispatchers.IO) {
                         val saved = PocketProfile(getApplication(), entry.id).load()
                         val speaker = packages.roleText(entry)
@@ -1800,13 +1838,20 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private suspend fun applyResult(bridge: CoreBridge, result: CoreBridge.Result, published: () -> Unit = {}) {
         val render = foreground || floating
         if (render) loadTextures(result)
-        if (!accept(result)) {
+        val accepted = accept(result)
+        // Background workers can start a player without bitmaps. A resume plan only references its existing scene.
+        val missing = if (render && active) player.missingTextures(textures.keys) else 0
+        val resync = !accepted || missing > 0
+        if (resync) {
             val restored = bridge.call("presentation.resync")
             if (render) loadTextures(restored)
             check(accept(restored)) { "Player 场景恢复失败" }
+            DiagnosticLogger.info("pocket.runtime", "presentation.resync", details = mapOf(
+                "missingTextures" to missing, "sequenceAccepted" to accepted, "textures" to textures.size,
+            ))
         }
         published()
-        if (render && result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") }) {
+        if (render && (resync || result.presentation.any { it.optString("kind") in setOf("describe", "state", "resync") })) {
             val frame = player.sample(SystemClock.elapsedRealtime())
             val bitmaps = textures
             if (frame != null && bitmaps.isNotEmpty()) {

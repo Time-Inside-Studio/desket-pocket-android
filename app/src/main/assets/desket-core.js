@@ -15,8 +15,8 @@
   };
 
   // index.ts
-  var exports_desket_pocket_core_s1Lroh = {};
-  __export(exports_desket_pocket_core_s1Lroh, {
+  var exports_desket_pocket_core_UaqVXB = {};
+  __export(exports_desket_pocket_core_UaqVXB, {
     AppearanceRequests: () => AppearanceRequests,
     BODY_START: () => BODY_START,
     Behavior: () => Behavior,
@@ -95,6 +95,7 @@
     createTransitions: () => createTransitions,
     createWardrobeCatalog: () => createWardrobeCatalog,
     createWardrobeDraft: () => createWardrobeDraft,
+    decodeGroupRound: () => decodeGroupRound,
     decodeModelResponse: () => decodeModelResponse,
     decodePacket: () => decodePacket,
     dialogueConfig: () => dialogueConfig,
@@ -108,6 +109,7 @@
     genericFacts: () => exports_generic_facts,
     groupPrompt: () => groupPrompt,
     groupRecord: () => groupRecord,
+    groupRoundPrompt: () => groupRoundPrompt,
     importantEvents: () => exports_important_events,
     inlineAppearanceHint: () => inlineAppearanceHint,
     inlineProtocolInstruction: () => inlineProtocolInstruction,
@@ -150,6 +152,7 @@
     resolvePersona: () => resolve2,
     runDialogue: () => runDialogue,
     selectContext: () => selectContext,
+    splitDialogueText: () => splitDialogueText,
     storyTimeline: () => exports_story_timeline,
     substateCatalog: () => exports_substate_catalog,
     wardrobe: () => exports_chat_wardrobe,
@@ -825,6 +828,93 @@
     return { bind };
   }
   // group-dialogue.ts
+  var groupModes = new Set(["normal", "interrupt", "reaction"]);
+  var groupMotions = new Set(["none", "nod", "bounce", "eat"]);
+  function parseGroupText(value) {
+    if (typeof value !== "string" || !value.trim())
+      throw Error("共同聊天没有返回可用正文");
+    const clean = value.trim();
+    try {
+      return JSON.parse(clean);
+    } catch {
+      throw Error("共同聊天回复格式不完整");
+    }
+  }
+  function decodeGroupRound(value, participantIds, maxBeats = 6) {
+    if (!Array.isArray(participantIds) || participantIds.length < 1 || participantIds.length > 8)
+      throw Error("共同聊天参与者无效");
+    const allowed = new Set(participantIds);
+    const payload = typeof value === "string" ? parseGroupText(value) : value;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      throw Error("共同聊天回复格式无效");
+    const legacy = !Array.isArray(payload.beats) && Array.isArray(payload.turns);
+    const source = Array.isArray(payload.beats) ? payload.beats : legacy ? payload.turns : null;
+    if (!source || source.length > maxBeats)
+      throw Error("共同聊天发言数量无效");
+    if (legacy && (source.length !== participantIds.length || source.some((item, index) => item?.speaker !== participantIds[index])))
+      throw Error(source.length !== participantIds.length ? "共同聊天角色数量不完整" : "共同聊天发言顺序无效");
+    const beats = source.map((item, index) => {
+      if (!item || typeof item !== "object" || !allowed.has(item.speaker))
+        throw Error("共同聊天发言人无效");
+      const text = typeof item.text === "string" ? item.text.trim() : "";
+      const action = typeof item.action === "string" ? item.action.trim() : "";
+      if (!text && !action)
+        throw Error("共同聊天没有台词或动作");
+      if (text.length > 240 || action.length > 240)
+        throw Error("共同聊天台词或动作过长");
+      const motion = item.motion === undefined ? "none" : item.motion;
+      if (!groupMotions.has(motion))
+        throw Error("共同聊天动作无效");
+      const mode = item.mode === undefined ? "normal" : item.mode;
+      if (!groupModes.has(mode))
+        throw Error("共同聊天插话类型无效");
+      if (item.replyTo !== undefined && (!Number.isInteger(item.replyTo) || item.replyTo < 0 || item.replyTo >= index))
+        throw Error("共同聊天引用无效");
+      const stageMark = item.stageMark === undefined ? undefined : String(item.stageMark);
+      if (stageMark !== undefined && (stageMark.length === 0 || stageMark.length > 80))
+        throw Error("共同聊天走位无效");
+      const pauseMs = item.pauseMs === undefined ? 0 : Number(item.pauseMs);
+      const typingMs = item.typingMs === undefined ? 0 : Number(item.typingMs);
+      if (!Number.isInteger(pauseMs) || pauseMs < 0 || pauseMs > 8000 || !Number.isInteger(typingMs) || typingMs < 0 || typingMs > 12000)
+        throw Error("共同聊天节拍时间无效");
+      return {
+        speaker: item.speaker,
+        text,
+        ...action ? { action } : {},
+        motion,
+        mode,
+        ...item.replyTo === undefined ? {} : { replyTo: item.replyTo },
+        ...stageMark ? { stageMark } : {},
+        ...pauseMs ? { pauseMs } : {},
+        ...typingMs ? { typingMs } : {},
+        ...item.interruptible === undefined ? {} : { interruptible: item.interruptible === true }
+      };
+    });
+    return { beats, continue: payload.continue === true };
+  }
+  function groupRoundPrompt(session, participants, prompt = "") {
+    const rows = participants.map((person) => ({
+      characterId: person.characterId,
+      name: person.name,
+      summary: person.profile?.identity?.summary ?? person.profile?.summary ?? "",
+      traits: person.profile?.traits ?? [],
+      speech: person.profile?.speech ?? [],
+      roleInstruction: person.persona?.roleInstruction ?? "",
+      responseInstruction: person.persona?.responseInstruction ?? "",
+      preferences: person.preferences ?? {},
+      relations: person.relations ?? []
+    }));
+    const recent = session.lines.slice(-16).map(({ speaker, name, text }) => ({ speaker, name, text }));
+    return [
+      { role: "system", content: [
+        "为这场共同聊天生成一组自然的互动节拍。根据每位角色的人设、关系、当前话题和最近发言选择参与者。角色可以保持安静，也可以连续发言。",
+        "每条 beat 只属于一个参与者。需要抢话时使用 mode=interrupt，需要回应前一条时使用 mode=reaction，并用 replyTo 引用之前的 beat 序号。",
+        "每条 beat 是一次独立发言。pauseMs 表示发言前停顿，typingMs 表示模拟输入时间，interruptible 表示用户插话时是否可取消。只返回 JSON，字段为 beats 和 continue。beats 最多 6 条，每条台词和动作最多 240 字，speaker 只能使用参与者 ID。",
+        prompt
+      ].filter(Boolean).join("\\n") },
+      { role: "user", content: JSON.stringify({ topic: session.topic, participants: rows, recent }) }
+    ];
+  }
   function groupRecord(input) {
     function field(value, limit) {
       if (typeof value !== "string" || !value.trim() || value.length > limit || value.includes(String.fromCharCode(0)))
@@ -3527,7 +3617,95 @@
     return { text, dialogue, action, structured: !!action };
   }
 
+  // dialogue-plan.ts
+  var kinds2 = new Set(["message", "action", "pause"]);
+  var continuations = new Set(["await-user", "continue", "end"]);
+  var sceneActions = new Set(["none", "approach", "retreat", "leanIn", "peek", "kiss"]);
+  function decodeDialoguePlan(value, options = {}) {
+    const row = value;
+    const maxBeats = options.maxBeats ?? 4;
+    if (!row || typeof row !== "object" || row.version !== 1 || !Array.isArray(row.beats) || row.beats.length < 1 || row.beats.length > maxBeats)
+      throw Error("对话节拍计划格式无效");
+    const beats = row.beats.map((item) => {
+      const beat = item;
+      if (!beat || typeof beat !== "object" || !kinds2.has(beat.kind))
+        throw Error("对话节拍类型无效");
+      const text = typeof beat.text === "string" ? beat.text.trim() : "";
+      const pauseMs = beat.pauseMs === undefined ? 0 : Number(beat.pauseMs);
+      const typingMs = beat.typingMs === undefined ? 0 : Number(beat.typingMs);
+      if (!Number.isInteger(pauseMs) || pauseMs < 0 || pauseMs > 8000 || !Number.isInteger(typingMs) || typingMs < 0 || typingMs > 12000)
+        throw Error("对话节拍时间无效");
+      if (beat.kind === "message" && !text || text.length > 2000)
+        throw Error("对话节拍正文无效");
+      if (beat.kind === "action" && !text && beat.action === undefined)
+        throw Error("对话动作节拍为空");
+      if (beat.kind === "pause" && (text || beat.action !== undefined))
+        throw Error("等待节拍内容无效");
+      const action = beat.action === undefined ? undefined : Number(beat.action);
+      if (action !== undefined && (!Number.isInteger(action) || action < -1 || action > 15))
+        throw Error("对话外观动作无效");
+      if (beat.sceneMark !== undefined && !options.marks?.includes(String(beat.sceneMark)))
+        throw Error("对话走位点无效");
+      if (beat.sceneChange !== undefined && !options.choices?.includes(String(beat.sceneChange)))
+        throw Error("对话场景切换无效");
+      if (beat.sceneAction !== undefined && !sceneActions.has(String(beat.sceneAction)))
+        throw Error("对话演出动作无效");
+      return {
+        kind: beat.kind,
+        ...text ? { text } : {},
+        ...pauseMs ? { pauseMs } : {},
+        ...typingMs ? { typingMs } : {},
+        ...typeof beat.mood === "string" ? { mood: beat.mood } : {},
+        ...action === undefined ? {} : { action },
+        ...beat.interruptible === undefined ? {} : { interruptible: beat.interruptible === true },
+        ...beat.sceneMark === undefined ? {} : { sceneMark: String(beat.sceneMark) },
+        ...beat.sceneAction === undefined ? {} : { sceneAction: String(beat.sceneAction) },
+        ...beat.sceneChange === undefined ? {} : { sceneChange: String(beat.sceneChange) }
+      };
+    });
+    const continuation = row.continuation;
+    if (!continuations.has(continuation))
+      throw Error("对话后续状态无效");
+    if (beats.every((beat) => beat.kind === "pause"))
+      throw Error("对话计划没有可展示内容");
+    return { version: 1, beats, continuation };
+  }
+
   // dialogue-engine.ts
+  function splitDialogueText(text, maxParts = 4) {
+    const clean = text.trim();
+    if (!clean)
+      return [];
+    const lines = clean.split(/\r?\n+/).map((value) => value.trim()).filter(Boolean);
+    const parts = [];
+    for (const line of lines) {
+      const matches = line.match(/[^。！？!?；;…]+[。！？!?；;…]+|[^。！？!?；;…]+$/g) || [line];
+      for (const match of matches) {
+        const value = match.trim();
+        if (value)
+          parts.push(value);
+      }
+    }
+    if (parts.length <= 1)
+      return [{ text: clean, spokenText: clean }];
+    const selected = parts.slice(0, maxParts);
+    if (parts.length > maxParts)
+      selected[maxParts - 1] = parts.slice(maxParts - 1).join("");
+    return selected.map((value) => ({ text: value, spokenText: value }));
+  }
+  function plannedReplyParts(turn, fallbackText, scene) {
+    if (turn?.plan) {
+      const plan = decodeDialoguePlan(turn.plan, { marks: scene?.marks, choices: scene?.choices });
+      const parts = plan.beats.filter((beat) => beat.kind !== "pause" && (beat.text?.trim() || beat.kind === "action")).map((beat) => ({
+        text: beat.text?.trim() || "（动作）",
+        spokenText: beat.text?.trim() || "（动作）",
+        beat
+      }));
+      if (parts.length)
+        return parts;
+    }
+    return splitDialogueText(fallbackText);
+  }
   function dialogueConfig(context, extra = {}) {
     const { ai, character, session, connection, books } = context;
     return {
@@ -3570,7 +3748,7 @@
     if (state.external && input.structured)
       return { error: "QQ 消息不支持本地动作输入。" };
     if (state.busy)
-      return { error: "正在等他回复，请稍候。" };
+      return { input, interrupt: true };
     return { input };
   }
   async function runDialogue(input, options, ports) {
@@ -3583,8 +3761,11 @@
       return cancellation;
     const store = externalShared ? null : ports.sessions();
     const session = store?.active();
+    const turnId = ports.newId();
     const user = {
       id: options.id || ports.newId(),
+      turnId,
+      sequence: 0,
       time: options.time || ports.now(),
       channel,
       text,
@@ -3697,34 +3878,62 @@
       const spokenText = turn?.text || content;
       const userContext = (text + (hasImages ? `
 [本轮图片不保留在历史中，后续不能假装重新看到图片]` : "")).slice(0, 2000);
-      const next = localOnly || externalShared ? history : [...history, { role: "user", content: userContext }, { role: "assistant", content }].slice(-12);
-      let presentation = fallback ? null : turn?.presentation ?? null;
-      try {
-        ports.validatePresentation(spokenText, presentation);
-      } catch {
-        presentation = ports.localPresentation(spokenText, text, next);
-      }
-      const assistant = { id: ports.newId(), time: ports.now(), role: "assistant", text: content, spokenText, channel, presentation, ...options.story };
-      if (localMemory)
-        Object.assign(assistant, { localMemory: true });
+      const parts = plannedReplyParts(turn, spokenText, scene);
+      const replyParts = parts.length ? parts : [{ text: content, spokenText: content }];
+      const next = localOnly || externalShared ? history : [...history, { role: "user", content: userContext }, ...replyParts.map((part) => ({ role: "assistant", content: part.text }))].slice(-12);
+      const assistants = replyParts.map((part, index) => {
+        let presentation = index === 0 && !fallback ? turn?.presentation ?? null : null;
+        try {
+          ports.validatePresentation(part.spokenText, presentation);
+        } catch {
+          presentation = ports.localPresentation(part.spokenText, text, next);
+        }
+        const assistant = {
+          id: ports.newId(),
+          turnId,
+          sequence: index + 1,
+          time: ports.now(),
+          role: "assistant",
+          text: part.text,
+          spokenText: part.spokenText,
+          channel,
+          presentation,
+          ...part.beat ? { delivery: part.beat } : {},
+          ...options.story
+        };
+        if (localMemory)
+          Object.assign(assistant, { localMemory: true });
+        return assistant;
+      });
+      const assistant = assistants.at(-1);
+      const memoryAssistant = { ...assistant, text: content, spokenText };
+      const staged = !!ports.publishBatch && assistants.length > 1;
       if (store && session) {
         try {
-          store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, content] });
+          const saved = staged ? assistants.slice(0, 1) : assistants;
+          store.append(session.id, [user, ...saved], { contextTexts: localOnly || options.story ? [null, ...saved.map(() => null)] : [userContext, ...saved.map((item) => item.text)] });
         } catch (error) {
           throw Error("聊天记录写入失败，请检查磁盘空间和资料目录权限。", { cause: error });
         }
         committed = true;
         localMemory?.commit();
       }
-      ports.publish(user, assistant, store && !options.story ? next : null, {
+      const event = {
         canon,
         appearance: fallback ? null : turn?.appearanceEvent,
         diagnostic: fallback && turn?.diagnostic ? { ...turn.diagnostic, finalPlan: null, fallback: true, reason: "dialogue-fallback" } : turn?.diagnostic,
-        ...!fallback && scene?.key && turn?.sceneMark && scene.marks?.includes(turn.sceneMark) ? { sceneMark: { scene: scene.key, name: turn.sceneMark } } : {}
-      });
+        ...!fallback && scene?.key && turn?.sceneMark && scene.marks?.includes(turn.sceneMark) ? { sceneMark: { scene: scene.key, name: turn.sceneMark } } : {},
+        ...!fallback && turn?.sceneAction && turn.sceneAction !== "none" ? { sceneAction: turn.sceneAction } : {},
+        ...!fallback && scene?.choices?.includes(turn?.sceneChange) ? { sceneChange: turn.sceneChange } : {},
+        ...!fallback && turn?.plan ? { dialoguePlan: decodeDialoguePlan(turn.plan, { marks: scene?.marks, choices: scene?.choices }) } : {}
+      };
+      if (ports.publishBatch)
+        ports.publishBatch(user, assistants, store && !options.story ? next : null, event);
+      else
+        ports.publish(user, assistant, store && !options.story ? next : null, event);
       if (!options.story && !localOnly && !externalShared && session?.memoryPolicy !== "isolated") {
         try {
-          ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session);
+          ports.remember?.(user, memoryAssistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session);
         } catch {
           ports.memoryFailed?.();
         }
@@ -4174,6 +4383,7 @@
       return {
         text,
         presentation: valid ? presentation : null,
+        ...value.plan ? { plan: value.plan } : {},
         appearanceOffset,
         appearanceOffsets,
         ...typeof value.sceneMark === "string" ? { sceneMark: value.sceneMark } : {},
@@ -4461,9 +4671,11 @@
       invalid();
     return value;
   }
-  function structuredDialogue(mode, moods, appearance, marks, single = false) {
+  function structuredDialogue(mode, moods, appearance, marks, single = false, sceneChoices = []) {
     const ids = moods.length ? moods.map((row) => row.id) : ["neutral"];
     const segment = object2({ mood: choice(ids), action: { type: "integer" }, text: { type: "string" } });
+    const planBeat = object2({ kind: choice(["message", "action", "pause"]), text: { type: "string" }, pauseMs: { type: "integer" }, typingMs: { type: "integer" }, mood: choice(ids), action: { type: "integer" }, interruptible: { type: "boolean" }, ...marks.length ? { sceneMark: { type: "string" }, sceneAction: choice(["none", "approach", "retreat", "leanIn", "peek", "kiss"]), ...sceneChoices.length ? { sceneChange: { type: "string" } } : {} } : {} });
+    const plan = object2({ version: { type: "integer" }, continuation: choice(["await-user", "continue", "end"]), beats: { type: "array", items: planBeat } });
     const targets = single ? changes : desktopChanges;
     const step = object2(Object.fromEntries(targets.map((key) => [key, { type: "string" }])));
     const properties = {
@@ -4471,8 +4683,9 @@
       happiness: { type: "integer" },
       desktopAction: choice(actions),
       ...appearance ? { appearance: { type: "array", items: step } } : {},
-      ...marks.length ? { sceneMark: choice(["", ...marks]) } : {},
-      segments: { type: "array", items: segment }
+      ...marks.length ? { sceneMark: choice(["", ...marks]), sceneAction: choice(["none", "approach", "retreat", "leanIn", "peek", "kiss"]), ...sceneChoices.length ? { sceneChange: choice(["", ...sceneChoices]) } : {} } : {},
+      segments: { type: "array", items: segment },
+      plan
     };
     const schema = object2(properties);
     const format = mode === "prompt" ? undefined : mode === "object" ? { type: "json_object" } : {
@@ -4484,15 +4697,19 @@
       happiness: 1,
       desktopAction: "none",
       ...appearance ? { appearance: [] } : {},
-      ...marks.length ? { sceneMark: "" } : {},
-      segments: [{ mood: ids[0], action: -1, text: "我在。" }]
+      ...marks.length ? { sceneMark: "", sceneAction: "none", ...sceneChoices.length ? { sceneChange: "" } : {} } : {},
+      segments: [{ mood: ids[0], action: -1, text: "我在。" }],
+      plan: { version: 1, continuation: "await-user", beats: [{ kind: "message", text: "我在。", pauseMs: 0, typingMs: 0, mood: ids[0], action: -1, interruptible: true, ...marks.length ? { sceneMark: "", sceneAction: "none", ...sceneChoices.length ? { sceneChange: "" } : {} } : {} }] }
     };
     const instruction = [
       "只输出一个 JSON 对象，按示例顺序填写所有字段。台词分段，text 只写角色说的话，不写控制标记。",
       JSON.stringify(example),
       "intent 取值 " + intents.join("/") + "，happiness 为 0 到 3 的整数，desktopAction 只能是 none 或 hug。",
       "每段先填 mood 和 action，action 为 -1 表示无动作，非负数表示在本段开头完成的 appearance 数组下标。表情表：" + JSON.stringify(moods),
-      appearance ? "仅接受明确的外观请求时填 intent=accept 并按顺序填写 appearance 数组，最多" + (single ? 1 : 16) + "项，保持时填 []。每项所有字段均为字符串，未变字段填空字符串：" + JSON.stringify(targets) : ""
+      appearance ? "仅接受明确的外观请求时填 intent=accept 并按顺序填写 appearance 数组，最多" + (single ? 1 : 16) + "项，保持时填 []。每项所有字段均为字符串，未变字段填空字符串：" + JSON.stringify(targets) : "",
+      marks.length ? "sceneAction 只能使用 none、approach、retreat、leanIn、peek、kiss。贴近、亲吻或退回等演出使用语义动作，由本地场景播放器决定位移和时长。" : "",
+      "plan 是这次互动的节拍计划。每个 message 或 action beat 是一条独立消息，pause beat 只表示停顿。pauseMs 是发出前等待时间，typingMs 是模拟正在输入的时间，interruptible 表示用户插话时该节拍可以取消。已经说完的内容放在前面的 beats，后续状态使用 await-user、continue 或 end。",
+      sceneChoices.length ? "sceneChange 只能使用已提供的场景 ID，保持当前场景时填空字符串。" : ""
     ].filter(Boolean).join(`
 `);
     function decode(text) {
@@ -4501,8 +4718,14 @@
       const row = fields2(parser.finish(), schema.required);
       if (!intents.includes(row.intent) || !actions.includes(row.desktopAction) || ![0, 1, 2, 3].includes(row.happiness))
         invalid();
-      const { segments, ...head } = row;
+      const { segments, plan: rawPlan, ...head } = row;
+      const decodedPlan = decodeDialoguePlan(rawPlan, { marks, choices: sceneChoices });
+      head.plan = decodedPlan;
       if (marks.length && head.sceneMark !== "" && !marks.includes(head.sceneMark))
+        invalid();
+      if (marks.length && !["none", "approach", "retreat", "leanIn", "peek", "kiss"].includes(head.sceneAction))
+        invalid();
+      if (sceneChoices.length && head.sceneChange !== "" && !sceneChoices.includes(head.sceneChange))
         invalid();
       let count = 0;
       if (appearance) {
@@ -4628,7 +4851,7 @@
     }
     const inline = structured && mode === "chat" && config.inlinePresentation;
     const output = outputMode(config.provider, config.baseUrl);
-    const json = inline && output !== "packet" ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction) : null;
+    const json = inline && output !== "packet" ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction, config.sceneChoices || []) : null;
     const protocol = json?.instruction ?? (inline ? inlineProtocolInstruction({
       moodTable: Mood.table(),
       appearanceContext: config.inlineAppearanceContext,
@@ -14009,5 +14232,5 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
     }
   }
   // embedded.ts
-  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_s1Lroh });
+  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_UaqVXB });
 })();

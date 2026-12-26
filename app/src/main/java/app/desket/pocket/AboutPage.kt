@@ -132,6 +132,7 @@ private val ABOUT_OPEN_SOURCE_PROJECTS = listOf(
     AboutOpenSourceProject("Kotlin Coroutines", "https://github.com/Kotlin/kotlinx.coroutines"),
     AboutOpenSourceProject("AndroidX WorkManager", "https://developer.android.com/topic/libraries/architecture/workmanager"),
     AboutOpenSourceProject("AndroidX JavaScriptEngine", "https://developer.android.com/jetpack/androidx/releases/javascriptengine"),
+    AboutOpenSourceProject("QuickJS-KT", "https://github.com/dokar3/quickjs-kt"),
     AboutOpenSourceProject("Bouncy Castle", "https://www.bouncycastle.org"),
     AboutOpenSourceProject("Gson", "https://github.com/google/gson"),
     AboutOpenSourceProject("Lottie Android", "https://github.com/airbnb/lottie-android"),

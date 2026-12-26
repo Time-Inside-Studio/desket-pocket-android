@@ -4,7 +4,7 @@
 
 ## 构建和调试
 
-安装 JDK 17 或 21、Android SDK 36 与 Build Tools 35.0.0。通过 `ANDROID_HOME` 或 Android Studio 生成的 `local.properties` 指定 SDK。运行设备需要 Android 9 及以上，并支持 AndroidX JavaScriptSandbox 的 Promise 返回能力。
+安装 JDK 17 或 21、Android SDK 36 与 Build Tools 35.0.0。通过 `ANDROID_HOME` 或 Android Studio 生成的 `local.properties` 指定 SDK。运行设备需要 Android 9 及以上。Core 优先使用支持 Promise 返回和字素分段的 AndroidX JavaScriptSandbox，系统能力受限时自动使用内置 QuickJS 和 Android 字符边界迭代器。启动角色后可在诊断报告的 `engine` 字段核对当前引擎。
 
 在项目根目录使用 Gradle Wrapper。Windows PowerShell 把 `./gradlew` 换成 `.\gradlew.bat`。
 
@@ -35,7 +35,7 @@ Android 版采用 Kotlin、Jetpack Compose 与 AndroidX JavaScriptEngine。正�
 | 层 | 当前实现 |
 | --- | --- |
 | Core | `createCoreRuntime` 处理角色生命周期；共享规则处理养成、触摸、对话、会话、衣柜、记忆、重要事件和世界书 |
-| Android 宿主 | `CoreBridge.kt` 将 AndroidX 隔离环境、时钟、资源读取、存档接到 Core；调用经 Host Protocol v1 序列化，存档成功后向界面提交状态 |
+| Android 宿主 | `CoreBridge.kt` 将 AndroidX 沙箱或 QuickJS 实例、时钟、资源读取、存档接到 Core；调用经 Host Protocol v1 序列化，存档成功后向界面提交状态 |
 | Android Player | `PresentationPlayer.kt` 校验场景序号与 Plan 基准，在本地采样呼吸、眨眼、视线、口型及帧图层；`CharacterView.kt` 按显示帧反算触点并检查图层透明度 |
 | 悬浮陪伴 | `CompanionOverlay.kt` 通过用户启动的前台服务托管悬浮窗，和主界面共用一个运行实例、Player 和存档。应用进入后台且悬浮陪伴关闭时暂停播放 |
 | 设备同步 | `PocketDiscovery.kt` 负责局域网发现、活动 VPN 识别和选路；`PocketPeer.kt` 负责 TLS 证书指纹、连接与独立 Keystore 凭据；`PocketSync.kt` 负责预览、版本复核和发送状态。角色数据通过现有 Host 队列进入 Core，模型设置经本机连接仓库写入 |

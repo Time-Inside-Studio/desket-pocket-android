@@ -97,7 +97,7 @@ private fun NewGroupPicker(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "选择 2–4 位角色（按顺序轮流发言）",
+                        text = "选择 2–4 位角色，模型会根据人设和话题安排发言",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

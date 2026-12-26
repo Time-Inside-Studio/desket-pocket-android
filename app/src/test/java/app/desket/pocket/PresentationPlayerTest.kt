@@ -131,6 +131,22 @@ class PresentationPlayerTest {
     }
 
     @Test
+    fun resumePlanKeepsTextureRequirementsUntilTheSceneIsRestored() {
+        val player = PresentationPlayer()
+        val initial = scene(1)
+        initial.getJSONObject("payload").put("assets", JSONArray(listOf("body", "blink")))
+        assertTrue(player.receive(initial, 0))
+        player.activity(false, 5)
+        player.activity(true, 100)
+        assertTrue(player.receive(plan(2, 1), 100))
+        assertEquals(2, player.missingTextures(emptySet()))
+        assertEquals(1, player.missingTextures(setOf("body")))
+        assertEquals(0, player.missingTextures(setOf("body", "blink")))
+        assertTrue(player.receive(scene(3, "resync"), 120))
+        assertEquals(0, player.missingTextures(setOf("body")))
+    }
+
+    @Test
     fun resyncSupersedesMissingSequenceAndRejectsOldPlans() {
         val player = PresentationPlayer()
         assertTrue(player.receive(scene(1), 0))

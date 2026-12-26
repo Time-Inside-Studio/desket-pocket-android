@@ -114,12 +114,14 @@ internal fun FeedbackPage(model: PocketViewModel) {
     val jsonlEvents = remember(redact, model.recentIssues, model.rawRecentIssues) {
         DiagnosticLogger.exportJsonl(redact = redact)
     }
-    val logContent = remember(redact, jsonlEvents, model.hasSyncGroup, model.syncOnlineCount, model.syncTotalCount, model.syncMessage, model.state) {
+    val runtime = model.runtimeReport()
+    val logContent = remember(redact, jsonlEvents, runtime, model.hasSyncGroup, model.syncOnlineCount, model.syncTotalCount, model.syncMessage, model.state) {
         buildString {
             appendLine("Desket Pocket Diagnostics (desket-diagnostics v${DiagnosticLogger.SCHEMA_VERSION})")
             appendLine("app=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("os=Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
             appendLine("core=${BuildConfig.DESKET_CORE}")
+            appendLine(runtime)
             appendLine("redacted=$redact")
             appendLine("characters=${model.libraryEntries.size} collections=${model.collections.size} active=${model.state != null}")
             appendLine("chat_enabled=${settings.optBoolean("enabled")} streaming=${settings.optBoolean("streaming")} service=$serviceUrl")

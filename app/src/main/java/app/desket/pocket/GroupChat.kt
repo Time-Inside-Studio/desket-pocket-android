@@ -22,7 +22,9 @@ internal fun validateGroup(record: JSONObject) {
     val lines = record.rows("lines")
     require(lines.size in 1..80 && lines.map { it.getString("id") }.distinct().size == lines.size && lines.all {
         it.getString("text").length in 1..2000 && it.getString("name").length in 1..200 &&
-            (it.getString("kind") == "user" || it.getString("kind") == "assistant" && it.getString("speaker") in ids)
+            (it.getString("kind") == "user" || it.getString("kind") == "assistant" && it.getString("speaker") in ids) &&
+            (it.optString("mode", "normal") in setOf("normal", "interrupt", "reaction")) &&
+            (!it.has("replyTo") || it.optInt("replyTo", -1) in -1..79)
     })
 }
 
@@ -173,17 +175,74 @@ internal class GroupChat(
     }
     fun interject(text: String) { if (generating) waiting = text.trim().take(500) }
 
-    private suspend fun generate(record: JSONObject, speaker: JSONObject?): String {
+    private suspend fun generateRound(record: JSONObject, participants: List<JSONObject>, roundIndex: Int = 0): String {
         val config = settings()
         check(config.optBoolean("enabled")) { "请先启用文字聊天模型" }
-        val model = if (speaker == null) config.optString("memoryModel").ifBlank { config.getString("model") } else config.getString("model")
-        val body = command("group.prompt", json("record" to record, "participant" to speaker, "prompt" to config.optString("prompt")))
-        body.put("model", model).put("max_tokens", 700)
+        val body = command("group.prompt", json("record" to record, "participants" to JSONArray(participants), "prompt" to config.optString("prompt")))
+        body.put("model", config.getString("model")).put("max_tokens", 700)
         val result = withContext(Dispatchers.IO) {
-            complete(body, config.getString("baseUrl"), speaker?.optString("characterId").orEmpty(), "group")
+            complete(body, config.getString("baseUrl"), participants[roundIndex.coerceIn(0, participants.lastIndex)].getString("characterId"), "group")
         }
         return result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
             .also { check(it.isNotEmpty()) { "模型返回空白" } }
+    }
+
+    private suspend fun generateSummary(record: JSONObject): String {
+        val config = settings()
+        check(config.optBoolean("enabled")) { "请先启用文字聊天模型" }
+        val body = command("group.prompt", json("record" to record, "prompt" to config.optString("prompt")))
+        body.put("model", config.optString("memoryModel").ifBlank { config.getString("model") }).put("max_tokens", 700)
+        val result = withContext(Dispatchers.IO) {
+            complete(body, config.getString("baseUrl"), "group-summary", "group-memory")
+        }
+        return result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
+            .also { check(it.isNotEmpty()) { "模型返回空白" } }
+    }
+
+    private data class DecodedRound(val beats: List<JSONObject>, val continueChat: Boolean)
+
+    private fun decodeRound(raw: String, participants: List<JSONObject>, fallbackIndex: Int = 0): DecodedRound {
+        val fence = String(charArrayOf(96.toChar(), 96.toChar(), 96.toChar()))
+        val clean = raw.trim().removePrefix(fence).removePrefix("json").removeSuffix(fence).trim()
+        val payload = try { JSONObject(clean) } catch (_: Exception) {
+            val speaker = participants.firstOrNull { it.getString("characterId") == clean }
+                ?: participants[fallbackIndex.coerceIn(0, participants.lastIndex)]
+            return DecodedRound(listOf(json("speaker" to speaker.getString("characterId"), "text" to clean, "mode" to "normal")), true)
+        }
+        val source = payload.optJSONArray("beats") ?: payload.optJSONArray("turns")
+        if (source == null) {
+            val text = payload.optString("text").trim()
+            if (text.isEmpty()) throw IllegalStateException("共同聊天没有可用台词")
+            return DecodedRound(listOf(json("speaker" to participants.first().getString("characterId"), "text" to text, "mode" to "normal")), true)
+        }
+        val allowed = participants.map { it.getString("characterId") }.toSet()
+        if (payload.has("turns") && !payload.has("beats")) {
+            require(source.length() == participants.size) { "共同聊天角色数量不完整" }
+            for (index in 0 until source.length()) require(source.getJSONObject(index).optString("speaker") == participants[index].getString("characterId")) { "共同聊天发言顺序无效" }
+        }
+        val beats = buildList {
+            for (index in 0 until source.length()) {
+                val row = source.getJSONObject(index)
+                val speaker = row.optString("speaker")
+                require(speaker in allowed) { "共同聊天发言人无效" }
+                val text = row.optString("text").trim()
+                val action = row.optString("action").trim()
+                require(text.isNotEmpty() || action.isNotEmpty()) { "共同聊天发言内容为空" }
+                require(text.length <= 240 && action.length <= 240) { "共同聊天台词或动作过长" }
+                val mode = row.optString("mode", "normal")
+                require(mode in setOf("normal", "interrupt", "reaction")) { "共同聊天插话类型无效" }
+                val replyTo = if (row.has("replyTo")) row.optInt("replyTo", -1) else -1
+                require(replyTo < index) { "共同聊天引用无效" }
+                val pauseMs = row.optLong("pauseMs", 0L)
+                val typingMs = row.optLong("typingMs", 0L)
+                require(pauseMs in 0..8_000 && typingMs in 0..12_000) { "共同聊天节拍时间无效" }
+                add(json("speaker" to speaker, "text" to text, "action" to action, "mode" to mode,
+                    "replyTo" to replyTo, "motion" to row.optString("motion", "none"),
+                    "stageMark" to row.optString("stageMark"), "pauseMs" to pauseMs, "typingMs" to typingMs,
+                    "interruptible" to row.optBoolean("interruptible", true)))
+            }
+        }
+        return DecodedRound(beats, payload.optBoolean("continue", false))
     }
 
     fun start(entries: List<CharacterEntry>, topic: String) = run {
@@ -201,39 +260,41 @@ internal class GroupChat(
                 history.save(chat)
                 current = chat.getString("id")
             }
-            repeat(8) { turn ->
+            for (turn in 0 until 8) {
                 currentCoroutineContext().ensureActive()
-                val speaker = speakers[turn % speakers.size]
-                lastSpeaker = speaker
                 onProgress(GroupChatProgress(
-                    topic = topic.trim(),
-                    speakerName = speaker.getString("name"),
-                    speakerId = speaker.getString("characterId"),
-                    speakerVersion = speaker.getString("version"),
-                    turn = turn + 1,
-                    total = 8,
-                    lastLine = lastLine,
+                    topic = topic.trim(), speakerName = lastSpeaker.getString("name"), speakerId = lastSpeaker.getString("characterId"),
+                    speakerVersion = lastSpeaker.getString("version"), turn = turn + 1, total = 8, lastLine = lastLine,
                 ))
-                val text = generate(chat, speaker).take(240)
-                currentCoroutineContext().ensureActive()
-                lastLine = text
-                lines.put(json("id" to uuid(), "kind" to "assistant", "name" to speaker.getString("name"),
-                    "speaker" to speaker.getString("characterId"), "text" to text, "time" to System.currentTimeMillis()))
-                if (waiting.isNotBlank()) {
-                    lines.put(json("id" to uuid(), "kind" to "user", "name" to "你", "speaker" to "user",
-                        "text" to waiting, "time" to System.currentTimeMillis()))
-                    waiting = ""
+                val decoded = decodeRound(generateRound(chat, speakers, turn % speakers.size), speakers, turn % speakers.size)
+                if (decoded.beats.isEmpty()) {
+                    if (!decoded.continueChat) break
+                    continue
                 }
-                history.save(chat, true)
-                onProgress(GroupChatProgress(
-                    topic = topic.trim(),
-                    speakerName = speaker.getString("name"),
-                    speakerId = speaker.getString("characterId"),
-                    speakerVersion = speaker.getString("version"),
-                    turn = turn + 1,
-                    total = 8,
-                    lastLine = text,
-                ))
+                for (beat in decoded.beats) {
+                    currentCoroutineContext().ensureActive()
+                    delay((beat.optLong("pauseMs", 0L) + beat.optLong("typingMs", 0L)).coerceAtMost(20_000L))
+                    val speaker = speakers.single { it.getString("characterId") == beat.getString("speaker") }
+                    lastSpeaker = speaker
+                    val action = beat.optString("action").trim()
+                    val text = listOf(action.takeIf { it.isNotEmpty() }?.let { "（$it）" }, beat.optString("text").trim())
+                        .filterNotNull().joinToString(" ").take(240)
+                    lastLine = text
+                    lines.put(json("id" to uuid(), "kind" to "assistant", "name" to speaker.getString("name"),
+                        "speaker" to speaker.getString("characterId"), "text" to text, "mode" to beat.optString("mode", "normal"),
+                        "replyTo" to beat.optInt("replyTo", -1), "time" to System.currentTimeMillis()))
+                    if (waiting.isNotBlank()) {
+                        lines.put(json("id" to uuid(), "kind" to "user", "name" to "你", "speaker" to "user",
+                            "text" to waiting, "time" to System.currentTimeMillis()))
+                        waiting = ""
+                    }
+                    history.save(chat, true)
+                    onProgress(GroupChatProgress(
+                        topic = topic.trim(), speakerName = speaker.getString("name"), speakerId = speaker.getString("characterId"),
+                        speakerVersion = speaker.getString("version"), turn = lines.length(), total = 8, lastLine = text,
+                    ))
+                    if ((0 until lines.length()).count { lines.getJSONObject(it).optString("kind") == "assistant" } >= 8) break
+                }
             }
             outcome = "completed"
         } finally {
@@ -274,7 +335,7 @@ internal class GroupChat(
     fun summarize() = run {
         val chat = JSONObject(checkNotNull(record).toString())
         check((chat.optJSONArray("confirmed")?.length() ?: 0) == 0)
-        chat.put("candidate", generate(chat, null).take(500))
+        chat.put("candidate", generateSummary(chat).take(500))
         history.save(chat, true)
     }
 

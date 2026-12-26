@@ -48,6 +48,7 @@ android {
         applicationId = namespace
         minSdk = 28
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 4
         versionName = "0.1.2-dev"
         val vendor = JsonSlurper().parseText(file("src/main/assets/vendor.json").readText(Charsets.UTF_8)) as Map<*, *>
@@ -114,10 +115,12 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.3.2")
     implementation("com.airbnb.android:lottie-compose:6.6.6")
     implementation("androidx.javascriptengine:javascriptengine:1.0.0")
+    implementation("io.github.dokar3:quickjs-kt:1.0.5")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("androidx.work:work-runtime:2.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

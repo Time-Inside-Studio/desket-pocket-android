@@ -30,7 +30,7 @@ Designed for everyday mobile companionship, with no technical setup required to 
 For developers exploring native performance, power efficiency, and cross-platform architecture:
 
 - **Fully native UI & low resource footprint**: Built natively in **Kotlin + Jetpack Compose** with a native presentation player (no WebView UI wrapper), paired with Smooth / Balanced / Power Saving schedules and deep-idle floating overlay throttling to minimize background memory and battery use. API keys are encrypted via Android Keystore.
-- **Unified Core architecture & extensibility**: Embeds the same [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core) engine shared with desktop and Apple clients inside AndroidX JavaScriptEngine, communicating through Host Protocol v1 and Presentation IR / Plan. Dialogue orchestration, memory recall, wardrobe rules, Ed25519 signature verification, and `.petpkg` v4 behavior stay consistent and extensible across platforms.
+- **Unified Core architecture & extensibility**: Embeds the same [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core) engine shared with desktop and Apple clients using AndroidX JavaScriptEngine or bundled QuickJS, communicating through Host Protocol v1 and Presentation IR / Plan. Dialogue orchestration, memory recall, wardrobe rules, Ed25519 signature verification, and `.petpkg` v4 behavior stay consistent and extensible across platforms.
 
 ## Download
 
@@ -38,7 +38,7 @@ Get APK builds from [GitHub Releases](https://github.com/Time-Inside-Studio/desk
 
 | Platform | Requirements | Notes |
 | --- | --- | --- |
-| Android | Android 9 (API 28) or higher | Requires an up-to-date Android System WebView with AndroidX JavaScriptSandbox support |
+| Android | Android 9 (API 28) or higher | Uses the system JavaScript sandbox when available and falls back to bundled QuickJS automatically |
 
 **System permissions**
 

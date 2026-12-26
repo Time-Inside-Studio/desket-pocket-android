@@ -100,6 +100,7 @@ internal class PresentationPlayer {
         private set
     private var base = 0L
     private var scene by mutableStateOf<Scene?>(null)
+    private var requiredAssets = emptySet<String>()
     private var mirror by mutableStateOf(false)
     private var tracks by mutableStateOf(emptyList<RunningTrack>())
     private var frozenTime = 0L
@@ -111,6 +112,8 @@ internal class PresentationPlayer {
     private var phaseStart = 0L
     private var bounceStart: Long? = null
     private var idleSince = 0L
+
+    fun missingTextures(loaded: Set<String>): Int = requiredAssets.count { it !in loaded }
 
     private fun phaseAt(at: Long) = phase + (at - phaseStart).coerceAtLeast(0) / if (sleeping) 900.0 else 1300.0
 
@@ -139,6 +142,8 @@ internal class PresentationPlayer {
                 pose = frame.optString("pose")
                 val motion = decodeTracks(frame.getJSONArray("tracks"))
                 scene = decoded
+                requiredAssets = frame.optJSONArray("assets")?.strings()?.toSet()
+                    ?: decoded.layers.mapTo(mutableSetOf()) { it.asset }
                 mirror = frame.getBoolean("mirror")
                 if (source != generation) speech = null
                 animation(frame.optJSONObject("nativeAnimation"), false, now)

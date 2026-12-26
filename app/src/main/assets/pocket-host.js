@@ -470,8 +470,10 @@
     persona = documents.persona;
     hashText = stableKey;
     model = modelSettings ?? { baseUrl: '', model: '', enabled: false, hasKey: false };
-    const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
-    const boundaries = text => new Set([0, ...Array.from(segmenter.segment(text), part => part.index + part.segment.length)]);
+    const segmenter = globalThis.Intl?.Segmenter && new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
+    const boundaries = segmenter
+      ? text => new Set([0, ...Array.from(segmenter.segment(text), part => part.index + part.segment.length)])
+      : text => new Set(JSON.parse(globalThis.pocketGraphemeEnds(text)));
     decodeDialogue = core.createDialogueDecoder({ boundaries, maxText: 2000, diagnostic: () => ({}),
       validateDialogue(value) {
         if (!Array.isArray(value?.segments)) throw Error('模型返回的台词格式无效。');
@@ -625,7 +627,7 @@
 
   function chat(text, signal, textOnly) {
     if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
-    const request = core.admitDialogue(text, { name: manifest.name });
+    const request = core.admitDialogue(text, { name: manifest.name, busy: !!pendingTransport });
     if (request.error) return { ...view(), notice: request.error };
     let activeStory = null;
     if (session.storyKey) {
@@ -737,16 +739,27 @@
       },
       validatePresentation() {}, localPresentation: core.expression.segments,
       publish(_, assistant, history, event) {
+        this.publishBatch(_, [assistant], history, event);
+      },
+      publishBatch(_, assistants, history, event) {
         const change = event.appearance;
         if (change && appearanceSession.commit(change.id, change.revision)) {
           state.settings = appearanceSession.settings;
           edgePose = '';
         }
-        presentation = assistant.presentation;
+        presentation = assistants[0]?.presentation;
         if (!activeStory) state.history = history ?? state.history;
-        status = assistant.spokenText;
+        status = assistants.at(-1)?.spokenText || '';
+        assistants.slice(1).forEach(assistant => this.commitAssistant(assistant));
         const committed = session;
         if (!activeStory) schedule(0, () => { if (runtime.accepting() && session === committed) updateArchive(); });
+        storeSession();
+      },
+      commitAssistant(assistant) {
+        historyOffset = 0;
+        messages = trimTranscript([...messages, assistant]);
+        session = sessionRules.append(session, [assistant]);
+        dirty = true;
         storeSession();
       },
       remember(user, assistant, _plan, extract) {
@@ -1312,7 +1325,10 @@
 
   async function dispatch(method, params) {
     if (method === 'group.prompt') {
-      const { record, speaker, prompt } = params;
+      const { record, speaker, participants, participantsContext, prompt } = params;
+      if (Array.isArray(participantsContext) && participantsContext.length) {
+        return { messages: core.groupRoundPrompt(record, participantsContext, prompt) };
+      }
       const query = [record.topic, ...record.lines.slice(-16).map(item => item.text)].join('\n');
       const personal = speaker?.book ? core.worldbook.validate(speaker.book, speaker.characterId) : null;
       const references = speaker ? books.select(collectionSnapshot(speaker.collection), personal, query).text : '';
