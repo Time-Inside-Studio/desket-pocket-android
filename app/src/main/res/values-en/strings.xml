@@ -17,4 +17,18 @@
     <string name="sampling_top_k">Maximum number of candidate tokens; enter a positive integer. Available with compatible services that support this parameter</string>
     <string name="sampling_frequency">Discourage frequently repeated tokens; negative values encourage repetition</string>
     <string name="sampling_presence">Discourage tokens already present; negative values encourage repetition</string>
+    <string name="changelog_current">Current development build</string>
+    <string name="changelog_nav_detail">View additions, improvements, removals, and fixes for this app</string>
+    <string name="changelog_intro">A version-based summary of additions, improvements, removals, and fixes for this app.</string>
+    <string name="changelog_range">v0.1.2-dev → current · 2026-12-27</string>
+    <string name="changelog_added">Added</string>
+    <string name="changelog_improved">Improved</string>
+    <string name="changelog_removed">Removed</string>
+    <string name="changelog_fixed">Fixed</string>
+    <string name="changelog_entry_model">Advanced chat model parameters for finer control over generated replies</string>
+    <string name="changelog_entry_care">Proactive messages let characters start interactions at suitable moments</string>
+    <string name="changelog_entry_widget">Companion widget configuration for choosing displayed content and tap actions</string>
+    <string name="changelog_entry_group">Group chat and embedded core synchronization with fewer inconsistent multi-character states</string>
+    <string name="changelog_entry_brand">Brand marks and launcher art now use a consistent visual treatment</string>
+    <string name="changelog_entry_stream">Streaming chat, floating bubbles, and drag posture issues that could interrupt replies or change poses</string>
 </resources>

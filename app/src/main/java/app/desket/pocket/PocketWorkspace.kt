@@ -109,6 +109,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -142,6 +143,7 @@ private enum class Page(val title: String) {
     Power("省电与流畅度"),
     Usage("使用统计"),
     Feedback("日志与诊断"),
+    Changelog("更新日志"),
     About("关于 Desket Pocket"),
     Sync("设备同步"),
     Archive("角色档案"),
@@ -344,7 +346,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
     val showImmersiveBackdrop = !stage && bgSettings.mode != ImmersiveBackgroundMode.Off && bgArt != null &&
         (bgSettings.scope == ImmersiveBackgroundScope.All || page == Page.Home)
     val dimImmersiveBackdrop = page == Page.Direct || page == Page.Groups || page == Page.Settings ||
-        page == Page.Model || page == Page.Preferences || page == Page.Power
+        page == Page.Model || page == Page.Preferences || page == Page.Power || page == Page.Changelog
 
     CompositionLocalProvider(LocalImmersiveBackdropActive provides showImmersiveBackdrop) {
     Box(Modifier.fillMaxSize()) {
@@ -803,6 +805,8 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             GroupedDivider()
                             DestinationRow(Page.Feedback.title, "快速自查、近期问题与诊断报告预览", PocketIcons.Chat) { open(Page.Feedback) }
                             GroupedDivider()
+                            DestinationRow(Page.Changelog.title, stringResource(R.string.changelog_nav_detail), Icons.Default.Info) { open(Page.Changelog) }
+                            GroupedDivider()
                             DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
                                 open(Page.About)
                             }
@@ -985,6 +989,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.Model -> ModelPage(model)
                     Page.Usage -> UsagePage(model)
                     Page.Feedback -> FeedbackPage(model)
+                    Page.Changelog -> ChangelogPageContent()
                     Page.Sync -> PocketSyncPage(model)
                     Page.Archive -> profile?.let { ArchivePage(model, it, { open(Page.Preferences) }, { open(Page.Relations) }) }
                     Page.Preferences -> profile?.let { PreferencesPage(model, it) }
@@ -1074,7 +1079,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                 }
 
                 val needsActiveCompanion = currentPage == Page.Companion && pocket == null
-                if ((needsActiveCompanion || (profile == null && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback))) && !model.busy) {
+                if ((needsActiveCompanion || (profile == null && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.Changelog, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback))) && !model.busy) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }

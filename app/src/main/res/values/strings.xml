@@ -88,4 +88,18 @@
     <string name="sampling_top_k">候选词数量上限，须为正整数。适用于支持此参数的兼容服务</string>
     <string name="sampling_frequency">降低高频词反复出现的概率，负值提高重复概率</string>
     <string name="sampling_presence">降低已经出现过的词再次出现的概率，负值提高重复概率</string>
+    <string name="changelog_current">当前开发版</string>
+    <string name="changelog_nav_detail">查看本端各版本的新增、优化与修复</string>
+    <string name="changelog_intro">按仓库版本整理本端的新增、优化、移除与修复</string>
+    <string name="changelog_range">v0.1.2-dev → 当前 · 2026-12-27</string>
+    <string name="changelog_added">新增</string>
+    <string name="changelog_improved">优化</string>
+    <string name="changelog_removed">移除</string>
+    <string name="changelog_fixed">修复</string>
+    <string name="changelog_entry_model">高级聊天模型参数，支持更细致地调整聊天生成效果</string>
+    <string name="changelog_entry_care">主动消息，让角色可以在合适时机发起互动</string>
+    <string name="changelog_entry_widget">桌面小组件配置，方便选择显示内容和点击后的操作</string>
+    <string name="changelog_entry_group">群聊与核心脚本同步，减少多角色对话状态不一致</string>
+    <string name="changelog_entry_brand">品牌图标与启动图，统一应用内外的视觉表现</string>
+    <string name="changelog_entry_stream">流式聊天、悬浮气泡与拖动姿态问题，避免回复中断或姿态跳变</string>
 </resources>
