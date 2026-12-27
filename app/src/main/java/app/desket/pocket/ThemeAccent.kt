@@ -9,7 +9,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -570,7 +568,7 @@ private fun SplitAccentDot(
             ) {
                 Icon(
                     imageVector = Icons.Default.Check,
-                    contentDescription = null,
+                    contentDescription = "已选择",
                     modifier = Modifier.size(11.dp),
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
@@ -581,6 +579,7 @@ private fun SplitAccentDot(
 
 @Composable
 private fun ThemeAccentSwatchChip(
+    modifier: Modifier = Modifier,
     label: String,
     subtitle: String,
     lightColor: Color,
@@ -602,7 +601,7 @@ private fun ThemeAccentSwatchChip(
         shape = RoundedCornerShape(14.dp),
         color = containerColor,
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
     ) {
@@ -804,57 +803,63 @@ internal fun ThemeAccentSettingsCard(model: PocketViewModel) {
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (supportsDynamic) {
-                val dynamicLight = dynamicLightColorScheme(androidx.compose.ui.platform.LocalContext.current).primary
-                val dynamicDark = dynamicDarkColorScheme(androidx.compose.ui.platform.LocalContext.current).primary
-                ThemeAccentSwatchChip(
-                    label = "系统取色",
-                    subtitle = "Material You",
-                    lightColor = dynamicLight,
-                    darkColor = dynamicDark,
-                    selected = settings.mode == ThemeAccentMode.System,
-                    onClick = { model.updateThemeAccent(settings.copy(mode = ThemeAccentMode.System)) },
-                )
-            }
-            ThemeAccentPresets.forEach { preset ->
-                ThemeAccentSwatchChip(
-                    label = preset.label,
-                    subtitle = preset.source,
-                    lightColor = ThemeAccentColorMath.toComposeColor(preset.lightHex),
-                    darkColor = ThemeAccentColorMath.toComposeColor(preset.darkHex),
-                    selected = settings.mode == ThemeAccentMode.Preset && settings.presetId == preset.id,
-                    onClick = {
-                        model.updateThemeAccent(
-                            settings.copy(
-                                mode = ThemeAccentMode.Preset,
-                                presetId = preset.id,
+        val dynamicLight = if (supportsDynamic) dynamicLightColorScheme(androidx.compose.ui.platform.LocalContext.current).primary else Color.Unspecified
+        val dynamicDark = if (supportsDynamic) dynamicDarkColorScheme(androidx.compose.ui.platform.LocalContext.current).primary else Color.Unspecified
+        val optionCount = ThemeAccentPresets.size + 1 + if (supportsDynamic) 1 else 0
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            (0 until optionCount).chunked(2).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    row.forEach { index ->
+                        val presetIndex = index - if (supportsDynamic) 1 else 0
+                        when {
+                            supportsDynamic && index == 0 -> ThemeAccentSwatchChip(
+                                modifier = Modifier.weight(1f),
+                                label = "系统取色",
+                                subtitle = "Material You",
+                                lightColor = dynamicLight,
+                                darkColor = dynamicDark,
+                                selected = settings.mode == ThemeAccentMode.System,
+                                onClick = { model.updateThemeAccent(settings.copy(mode = ThemeAccentMode.System)) },
                             )
-                        )
-                    },
-                )
+                            presetIndex < ThemeAccentPresets.size -> {
+                                val preset = ThemeAccentPresets[presetIndex]
+                                ThemeAccentSwatchChip(
+                                    modifier = Modifier.weight(1f),
+                                    label = preset.label,
+                                    subtitle = preset.source,
+                                    lightColor = ThemeAccentColorMath.toComposeColor(preset.lightHex),
+                                    darkColor = ThemeAccentColorMath.toComposeColor(preset.darkHex),
+                                    selected = settings.mode == ThemeAccentMode.Preset && settings.presetId == preset.id,
+                                    onClick = {
+                                        model.updateThemeAccent(settings.copy(mode = ThemeAccentMode.Preset, presetId = preset.id))
+                                    },
+                                )
+                            }
+                            else -> ThemeAccentSwatchChip(
+                                modifier = Modifier.weight(1f),
+                                label = "自定义取色",
+                                subtitle = "自由配色",
+                                lightColor = ThemeAccentColorMath.toComposeColor(resolvedPair.lightHex),
+                                darkColor = ThemeAccentColorMath.toComposeColor(resolvedPair.darkHex),
+                                selected = settings.mode == ThemeAccentMode.Custom,
+                                onClick = {
+                                    model.updateThemeAccent(
+                                        settings.copy(
+                                            mode = ThemeAccentMode.Custom,
+                                            customLightHex = if (settings.mode == ThemeAccentMode.Custom) settings.customLightHex else resolvedPair.lightHex,
+                                            customDarkHex = if (settings.mode == ThemeAccentMode.Custom) settings.customDarkHex else resolvedPair.darkHex,
+                                        )
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
             }
-            ThemeAccentSwatchChip(
-                label = "自定义取色",
-                subtitle = "自由配色",
-                lightColor = ThemeAccentColorMath.toComposeColor(resolvedPair.lightHex),
-                darkColor = ThemeAccentColorMath.toComposeColor(resolvedPair.darkHex),
-                selected = settings.mode == ThemeAccentMode.Custom,
-                onClick = {
-                    model.updateThemeAccent(
-                        settings.copy(
-                            mode = ThemeAccentMode.Custom,
-                            customLightHex = if (settings.mode == ThemeAccentMode.Custom) settings.customLightHex else resolvedPair.lightHex,
-                            customDarkHex = if (settings.mode == ThemeAccentMode.Custom) settings.customDarkHex else resolvedPair.darkHex,
-                        )
-                    )
-                },
-            )
         }
 
         AnimatedVisibility(
