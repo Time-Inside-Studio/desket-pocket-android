@@ -15,8 +15,8 @@
   };
 
   // index.ts
-  var exports_desket_pocket_core_UaqVXB = {};
-  __export(exports_desket_pocket_core_UaqVXB, {
+  var exports_desket_pocket_core_7Re1vS = {};
+  __export(exports_desket_pocket_core_7Re1vS, {
     AppearanceRequests: () => AppearanceRequests,
     BODY_START: () => BODY_START,
     Behavior: () => Behavior,
@@ -64,6 +64,7 @@
     compilePresentationPlan: () => compilePresentationPlan,
     contextIntent: () => contextIntent,
     contextLimits: () => contextLimits,
+    continuations: () => continuations,
     createAppearanceDialogue: () => createAppearanceDialogue,
     createAppearanceSelection: () => createAppearanceSelection,
     createAppearanceTurn: () => createAppearanceTurn,
@@ -95,6 +96,7 @@
     createTransitions: () => createTransitions,
     createWardrobeCatalog: () => createWardrobeCatalog,
     createWardrobeDraft: () => createWardrobeDraft,
+    decodeDialoguePlan: () => decodeDialoguePlan,
     decodeGroupRound: () => decodeGroupRound,
     decodeModelResponse: () => decodeModelResponse,
     decodePacket: () => decodePacket,
@@ -109,7 +111,6 @@
     genericFacts: () => exports_generic_facts,
     groupPrompt: () => groupPrompt,
     groupRecord: () => groupRecord,
-    groupRoundPrompt: () => groupRoundPrompt,
     importantEvents: () => exports_important_events,
     inlineAppearanceHint: () => inlineAppearanceHint,
     inlineProtocolInstruction: () => inlineProtocolInstruction,
@@ -123,6 +124,7 @@
     isSessionCreateInput: () => isSessionCreateInput,
     isSessionId: () => isSessionId,
     isSessionUpdateInput: () => isSessionUpdateInput,
+    matchingPlan: () => matchingPlan,
     memoryConcepts: () => exports_memory_concepts,
     memoryRecall: () => exports_memory_recall,
     memoryRuntime: () => exports_memory_runtime,
@@ -138,9 +140,11 @@
     outputLimit: () => outputLimit,
     outputMode: () => outputMode,
     packetReminder: () => packetReminder,
+    packetTagPattern: () => packetTagPattern,
     packetViolationMessage: () => packetViolationMessage,
     parseRpcPacket: () => parseRpcPacket,
     personaStyle: () => exports_persona_style,
+    planInstruction: () => planInstruction,
     planningLimit: () => planningLimit,
     planningTimeout: () => planningTimeout,
     portableProfile: () => exports_portable_profile,
@@ -151,8 +155,9 @@
     request: () => request,
     resolvePersona: () => resolve2,
     runDialogue: () => runDialogue,
+    sceneActions: () => sceneActions,
+    sceneCue: () => sceneCue,
     selectContext: () => selectContext,
-    splitDialogueText: () => splitDialogueText,
     storyTimeline: () => exports_story_timeline,
     substateCatalog: () => exports_substate_catalog,
     wardrobe: () => exports_chat_wardrobe,
@@ -318,6 +323,8 @@
   var exports_proactive_runtime = {};
   __export(exports_proactive_runtime, {
     createProactiveRuntime: () => createProactiveRuntime,
+    followupDelayMs: () => followupDelayMs,
+    followupInstruction: () => followupInstruction,
     instruction: () => instruction2
   });
 
@@ -849,18 +856,22 @@
       throw Error("共同聊天回复格式无效");
     const legacy = !Array.isArray(payload.beats) && Array.isArray(payload.turns);
     const source = Array.isArray(payload.beats) ? payload.beats : legacy ? payload.turns : null;
-    if (!source || source.length > maxBeats)
+    if (!source?.length || source.length > maxBeats)
       throw Error("共同聊天发言数量无效");
     if (legacy && (source.length !== participantIds.length || source.some((item, index) => item?.speaker !== participantIds[index])))
       throw Error(source.length !== participantIds.length ? "共同聊天角色数量不完整" : "共同聊天发言顺序无效");
     const beats = source.map((item, index) => {
       if (!item || typeof item !== "object" || !allowed.has(item.speaker))
         throw Error("共同聊天发言人无效");
+      if ([item.text, item.action].some((value) => value !== undefined && typeof value !== "string"))
+        throw Error("共同聊天台词或动作无效");
+      if (item.interruptible !== undefined && typeof item.interruptible !== "boolean")
+        throw Error("共同聊天打断设置无效");
       const text = typeof item.text === "string" ? item.text.trim() : "";
       const action = typeof item.action === "string" ? item.action.trim() : "";
       if (!text && !action)
         throw Error("共同聊天没有台词或动作");
-      if (text.length > 240 || action.length > 240)
+      if (text.length > 120 || action.length > 120)
         throw Error("共同聊天台词或动作过长");
       const motion = item.motion === undefined ? "none" : item.motion;
       if (!groupMotions.has(motion))
@@ -873,8 +884,8 @@
       const stageMark = item.stageMark === undefined ? undefined : String(item.stageMark);
       if (stageMark !== undefined && (stageMark.length === 0 || stageMark.length > 80))
         throw Error("共同聊天走位无效");
-      const pauseMs = item.pauseMs === undefined ? 0 : Number(item.pauseMs);
-      const typingMs = item.typingMs === undefined ? 0 : Number(item.typingMs);
+      const pauseMs = item.pauseMs === undefined ? 0 : item.pauseMs;
+      const typingMs = item.typingMs === undefined ? 0 : item.typingMs;
       if (!Number.isInteger(pauseMs) || pauseMs < 0 || pauseMs > 8000 || !Number.isInteger(typingMs) || typingMs < 0 || typingMs > 12000)
         throw Error("共同聊天节拍时间无效");
       return {
@@ -891,29 +902,6 @@
       };
     });
     return { beats, continue: payload.continue === true };
-  }
-  function groupRoundPrompt(session, participants, prompt = "") {
-    const rows = participants.map((person) => ({
-      characterId: person.characterId,
-      name: person.name,
-      summary: person.profile?.identity?.summary ?? person.profile?.summary ?? "",
-      traits: person.profile?.traits ?? [],
-      speech: person.profile?.speech ?? [],
-      roleInstruction: person.persona?.roleInstruction ?? "",
-      responseInstruction: person.persona?.responseInstruction ?? "",
-      preferences: person.preferences ?? {},
-      relations: person.relations ?? []
-    }));
-    const recent = session.lines.slice(-16).map(({ speaker, name, text }) => ({ speaker, name, text }));
-    return [
-      { role: "system", content: [
-        "为这场共同聊天生成一组自然的互动节拍。根据每位角色的人设、关系、当前话题和最近发言选择参与者。角色可以保持安静，也可以连续发言。",
-        "每条 beat 只属于一个参与者。需要抢话时使用 mode=interrupt，需要回应前一条时使用 mode=reaction，并用 replyTo 引用之前的 beat 序号。",
-        "每条 beat 是一次独立发言。pauseMs 表示发言前停顿，typingMs 表示模拟输入时间，interruptible 表示用户插话时是否可取消。只返回 JSON，字段为 beats 和 continue。beats 最多 6 条，每条台词和动作最多 240 字，speaker 只能使用参与者 ID。",
-        prompt
-      ].filter(Boolean).join("\\n") },
-      { role: "user", content: JSON.stringify({ topic: session.topic, participants: rows, recent }) }
-    ];
   }
   function groupRecord(input) {
     function field(value, limit) {
@@ -1075,6 +1063,10 @@
 
   // proactive-config.ts
   var defaults = () => ({
+    messagingEnabled: false,
+    followupEnabled: true,
+    checkInEnabled: false,
+    careEnabled: false,
     enabled: false,
     channel: "desktop",
     minHours: 2,
@@ -1087,36 +1079,67 @@
   function config(value = {}, old = defaults()) {
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw Error("主动关心设置格式无效");
-    const out = { ...old, ...value };
-    if (typeof out.enabled !== "boolean" || !["desktop", "qq"].includes(out.channel) || ![out.minHours, out.maxHours].every(Number.isFinite) || out.minHours < 0.5 || out.maxHours > 24 || out.maxHours < out.minHours || ![out.quietStart, out.quietEnd].every((number) => Number.isInteger(number) && number >= 0 && number <= 23) || !Number.isInteger(out.maxUnanswered) || out.maxUnanswered < 1 || out.maxUnanswered > 100) {
+    for (const key of ["enabled", "messagingEnabled", "followupEnabled", "checkInEnabled", "careEnabled"]) {
+      if (key in value && typeof value[key] !== "boolean")
+        throw Error("主动消息开关无效");
+    }
+    const legacyEnabled = ["messagingEnabled", "careEnabled", "followupEnabled", "checkInEnabled"].some((key) => (key in value)) ? undefined : value.enabled;
+    const out = {
+      ...old,
+      ...value,
+      followupEnabled: value.followupEnabled ?? old.followupEnabled ?? true,
+      checkInEnabled: value.checkInEnabled ?? old.checkInEnabled ?? false,
+      messagingEnabled: value.messagingEnabled ?? legacyEnabled ?? old.messagingEnabled ?? old.enabled,
+      careEnabled: value.careEnabled ?? legacyEnabled ?? old.careEnabled ?? old.enabled
+    };
+    if (typeof out.messagingEnabled !== "boolean" || typeof out.careEnabled !== "boolean" || !["desktop", "qq"].includes(out.channel) || ![out.minHours, out.maxHours].every(Number.isFinite) || out.minHours < 0.5 || out.maxHours > 24 || out.maxHours < out.minHours || ![out.quietStart, out.quietEnd].every((number) => Number.isInteger(number) && number >= 0 && number <= 23) || !Number.isInteger(out.maxUnanswered) || out.maxUnanswered < 1 || out.maxUnanswered > 100) {
       throw Error("主动关心开关、渠道、间隔或未回复上限无效");
     }
     outputLimit(out.maxOutputTokens);
     const normalized = out;
+    normalized.enabled = out.messagingEnabled && out.careEnabled;
     return Object.fromEntries(Object.keys(defaults()).map((key) => [key, normalized[key]]));
   }
   function legacy(qq = {}) {
     return config({
-      ...defaults(),
       enabled: qq.proactive === true,
       channel: qq.proactive ? "qq" : "desktop",
       ...Object.fromEntries(["minHours", "maxHours", "quietStart", "quietEnd"].filter((key) => qq[key] !== undefined).map((key) => [key, qq[key]]))
     });
   }
   function state(value = {}) {
-    return { unanswered: 0, lastDelivery: 0, lastResult: "尚未执行", task: null, ...value };
+    const activeSession = value.activeSession && typeof value.activeSession === "object" ? value.activeSession : {};
+    return {
+      unanswered: 0,
+      lastDelivery: 0,
+      lastResult: "尚未执行",
+      task: null,
+      ...value,
+      activeSession: {
+        id: typeof activeSession.id === "string" ? activeSession.id : null,
+        mode: activeSession.mode === "manual" ? "manual" : "last-used",
+        updatedAt: Number.isFinite(activeSession.updatedAt) ? activeSession.updatedAt : 0
+      }
+    };
   }
   function validateState(value) {
     if (!Number.isSafeInteger(value.unanswered) || value.unanswered < 0 || !Number.isFinite(value.lastDelivery) || typeof value.lastResult !== "string" || value.lastResult.length > 240) {
       throw Error("主动关心执行状态无效");
     }
     const task = value.task;
+    const binding = value.activeSession;
+    if (!binding || binding.id !== null && !isSessionId(binding.id) || !["last-used", "manual"].includes(binding.mode) || !Number.isFinite(binding.updatedAt) || binding.mode === "manual" && !binding.id) {
+      throw Error("主动消息目标会话无效");
+    }
     if (task !== null && (!task || typeof task.id !== "string" || !["desktop", "qq"].includes(task.channel) || !["generating", "sending", "queued", "done", "skipped", "failed", "expired", "uncertain"].includes(task.status) || !Number.isFinite(task.created) || !Number.isFinite(task.expires) || task.text !== undefined && (typeof task.text !== "string" || task.text.length > 40000))) {
       throw Error("主动关心任务无效");
     }
   }
   var schema = {
-    enabled: { label: "允许 AI 主动关心（会调用聊天模型）", type: "boolean" },
+    messagingEnabled: { label: "主动消息发送", type: "boolean" },
+    followupEnabled: { label: "对话后主动补充", type: "boolean" },
+    checkInEnabled: { label: "长时间未回复时主动跟进", type: "boolean" },
+    careEnabled: { label: "主动关心", type: "boolean" },
     channel: { label: "发送渠道", type: "select", options: { desktop: "仅桌面", qq: "仅已绑定 QQ" } },
     minHours: { label: "最小间隔（小时）", type: "number", min: 0.5, max: 24, step: 0.5 },
     maxHours: { label: "最大间隔（小时）", type: "number", min: 0.5, max: 24, step: 0.5 },
@@ -1633,6 +1656,9 @@
   var BODY_START = "<<<DESKET:BODY>>>";
   var END_MARKER = "<<<DESKET:END>>>";
   var MAX_HEAD_CHARS = 4096;
+  function packetTagPattern() {
+    return /\[(m|a):([a-zA-Z0-9_-]{1,32})\]/g;
+  }
   function inlineAppearanceHint(appearanceContext) {
     return appearanceContext ? `
 外观变更规则（仅在用户明确请求且角色同意时填写，否则填 null）：` + JSON.stringify({
@@ -1891,7 +1917,7 @@
     }
     _consumeTags(segment, final) {
       let visible = "";
-      const pattern = /\[(m|a):([a-zA-Z0-9_-]{1,32})\]/g;
+      const pattern = packetTagPattern();
       let last = 0;
       let match;
       while ((match = pattern.exec(segment)) !== null) {
@@ -3618,93 +3644,107 @@
   }
 
   // dialogue-plan.ts
-  var kinds2 = new Set(["message", "action", "pause"]);
-  var continuations = new Set(["await-user", "continue", "end"]);
-  var sceneActions = new Set(["none", "approach", "retreat", "leanIn", "peek", "kiss"]);
+  var continuations = ["await-user", "continue", "end", "check-in-30m", "check-in-1h", "check-in-3h"];
+  var sceneActions = ["approach", "retreat", "leanIn", "peek", "kiss"];
+  var planInstruction = "依据角色性格、情绪和用户意图决定消息条数，简短回应通常一条。需要追问、补充或演出时可用 plan，最多4个节拍。示例 " + '{"version":1,"continuation":"await-user","beats":[{"kind":"message","text":"等一下。"},{"kind":"message","text":"我也去！","pauseMs":600}]}。' + "beats 的 text 只写纯台词，使用 HEAD/BODY 格式时，表情和动作标记如 [m:neutral] 仅放在 BODY。按顺序拼接所有节拍台词必须与去掉标记的正文逐字相同。message 写台词，action 可单独演出，pause 只停顿。pauseMs 为前置等待 0–8000 毫秒，typingMs 为输入等待 0–12000 毫秒，默认均为0，interruptible 默认 true。" + "plan.continuation 是唯一的后续安排字段，以下六个值选一个。普通回复填 await-user，用户希望独处、明确告别或谢绝打扰填 end。" + "用户明确请求过一段时间再联系，或有值得牵挂且尚未解决的具体事情时，即使现在只回一句也要输出 plan。依据用户约定、角色关系、担心程度和预计耗时选择：十几秒后补充填 continue，半小时后填 check-in-30m，一小时后填 check-in-1h，三小时后填 check-in-3h。" + "beats 只写现在要说的话。用户持续未回复时，系统会在约定时间重新询问你，届时再说后续内容。示例：用户想休息一小时后再联系，plan 为 " + '{"version":1,"continuation":"check-in-1h","beats":[{"kind":"message","text":"好，你先休息。"}]}。';
+  function duration(value, max) {
+    if (value === undefined)
+      return 0;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max)
+      throw Error("对话节拍时间无效");
+    return value;
+  }
+  function sceneCue(value, options) {
+    const cue = {};
+    if (typeof value.sceneMark === "string" && options.marks?.includes(value.sceneMark))
+      cue.sceneMark = value.sceneMark;
+    if (typeof value.sceneChange === "string" && options.choices?.includes(value.sceneChange))
+      return { sceneChange: value.sceneChange };
+    const action = sceneActions.find((id) => id === value.sceneAction && options.actions?.includes(id));
+    if (action)
+      cue.sceneAction = action;
+    return cue;
+  }
   function decodeDialoguePlan(value, options = {}) {
     const row = value;
-    const maxBeats = options.maxBeats ?? 4;
-    if (!row || typeof row !== "object" || row.version !== 1 || !Array.isArray(row.beats) || row.beats.length < 1 || row.beats.length > maxBeats)
+    if (!row || row.version !== 1 || !Array.isArray(row.beats) || !row.beats.length || row.beats.length > 4)
       throw Error("对话节拍计划格式无效");
-    const beats = row.beats.map((item) => {
-      const beat = item;
-      if (!beat || typeof beat !== "object" || !kinds2.has(beat.kind))
-        throw Error("对话节拍类型无效");
-      const text = typeof beat.text === "string" ? beat.text.trim() : "";
-      const pauseMs = beat.pauseMs === undefined ? 0 : Number(beat.pauseMs);
-      const typingMs = beat.typingMs === undefined ? 0 : Number(beat.typingMs);
-      if (!Number.isInteger(pauseMs) || pauseMs < 0 || pauseMs > 8000 || !Number.isInteger(typingMs) || typingMs < 0 || typingMs > 12000)
-        throw Error("对话节拍时间无效");
-      if (beat.kind === "message" && !text || text.length > 2000)
-        throw Error("对话节拍正文无效");
-      if (beat.kind === "action" && !text && beat.action === undefined)
-        throw Error("对话动作节拍为空");
-      if (beat.kind === "pause" && (text || beat.action !== undefined))
-        throw Error("等待节拍内容无效");
-      const action = beat.action === undefined ? undefined : Number(beat.action);
-      if (action !== undefined && (!Number.isInteger(action) || action < -1 || action > 15))
-        throw Error("对话外观动作无效");
-      if (beat.sceneMark !== undefined && !options.marks?.includes(String(beat.sceneMark)))
-        throw Error("对话走位点无效");
-      if (beat.sceneChange !== undefined && !options.choices?.includes(String(beat.sceneChange)))
-        throw Error("对话场景切换无效");
-      if (beat.sceneAction !== undefined && !sceneActions.has(String(beat.sceneAction)))
-        throw Error("对话演出动作无效");
-      return {
-        kind: beat.kind,
-        ...text ? { text } : {},
-        ...pauseMs ? { pauseMs } : {},
-        ...typingMs ? { typingMs } : {},
-        ...typeof beat.mood === "string" ? { mood: beat.mood } : {},
-        ...action === undefined ? {} : { action },
-        ...beat.interruptible === undefined ? {} : { interruptible: beat.interruptible === true },
-        ...beat.sceneMark === undefined ? {} : { sceneMark: String(beat.sceneMark) },
-        ...beat.sceneAction === undefined ? {} : { sceneAction: String(beat.sceneAction) },
-        ...beat.sceneChange === undefined ? {} : { sceneChange: String(beat.sceneChange) }
-      };
-    });
-    const continuation = row.continuation;
-    if (!continuations.has(continuation))
+    let continuation = row.continuation;
+    if (!continuations.includes(continuation))
       throw Error("对话后续状态无效");
-    if (beats.every((beat) => beat.kind === "pause"))
-      throw Error("对话计划没有可展示内容");
+    if (continuation === "await-user" || continuation === "continue") {
+      const checkIn = continuations.find((value) => value.startsWith("check-in-") && value === row.checkIn);
+      if (checkIn)
+        continuation = checkIn;
+    }
+    const beats = row.beats.map((item) => {
+      if (!item || typeof item !== "object" || !["message", "action", "pause"].includes(item.kind))
+        throw Error("对话节拍类型无效");
+      const text = item.text ?? "";
+      if (typeof text !== "string" || text.length > 12000 || (item.kind === "message" || text) && !text.trim())
+        throw Error("对话节拍正文无效");
+      const pauseMs = duration(item.pauseMs, 8000);
+      const typingMs = duration(item.typingMs, 12000);
+      if (item.interruptible !== undefined && typeof item.interruptible !== "boolean")
+        throw Error("对话打断设置无效");
+      const cue = sceneCue(item, options);
+      if (item.sceneMark && !cue.sceneMark || item.sceneChange && !cue.sceneChange || item.sceneAction && item.sceneAction !== "none" && !cue.sceneAction)
+        throw Error("当前场景无法执行该动作");
+      if (item.kind === "pause" && (text || Object.keys(cue).length))
+        throw Error("等待节拍内容无效");
+      if (item.kind === "action" && !text.trim() && !Object.keys(cue).length)
+        throw Error("对话动作节拍为空");
+      return { kind: item.kind, ...cue, ...text ? { text } : {}, pauseMs, typingMs, interruptible: item.interruptible !== false };
+    });
+    if (beats.some((beat) => beat.sceneChange) && (beats.filter((beat) => beat.sceneChange).length > 1 || beats.some((beat) => beat.sceneMark || beat.sceneAction)))
+      throw Error("换景需要单独执行");
+    if (!beats.some((beat) => beat.text?.trim()))
+      throw Error("对话计划缺少台词");
     return { version: 1, beats, continuation };
+  }
+  function matchingPlan(value, text, options) {
+    if (!value)
+      return;
+    try {
+      const plan = decodeDialoguePlan(value, options);
+      const matches = (beats) => {
+        const lines = beats.filter((beat) => beat.text).map((beat) => beat.text);
+        return lines.join("") === text || lines.join(`
+`) === text;
+      };
+      if (matches(plan.beats))
+        return plan;
+      const tags = packetTagPattern();
+      const beats = plan.beats.map((beat) => beat.text ? { ...beat, text: beat.text.replace(tags, "") } : beat);
+      if (matches(beats))
+        return decodeDialoguePlan({ ...plan, beats }, options);
+    } catch {}
   }
 
   // dialogue-engine.ts
-  function splitDialogueText(text, maxParts = 4) {
-    const clean = text.trim();
-    if (!clean)
-      return [];
-    const lines = clean.split(/\r?\n+/).map((value) => value.trim()).filter(Boolean);
+  function messages(beats) {
     const parts = [];
-    for (const line of lines) {
-      const matches = line.match(/[^。！？!?；;…]+[。！？!?；;…]+|[^。！？!?；;…]+$/g) || [line];
-      for (const match of matches) {
-        const value = match.trim();
-        if (value)
-          parts.push(value);
+    let before = [];
+    for (const beat of beats) {
+      if (!beat.text) {
+        before.push(beat);
+        continue;
       }
+      parts.push({ ...beat, ...before.length ? { before } : {} });
+      before = [];
     }
-    if (parts.length <= 1)
-      return [{ text: clean, spokenText: clean }];
-    const selected = parts.slice(0, maxParts);
-    if (parts.length > maxParts)
-      selected[maxParts - 1] = parts.slice(maxParts - 1).join("");
-    return selected.map((value) => ({ text: value, spokenText: value }));
+    if (before.length)
+      parts[parts.length - 1].after = before;
+    return parts;
   }
-  function plannedReplyParts(turn, fallbackText, scene) {
-    if (turn?.plan) {
-      const plan = decodeDialoguePlan(turn.plan, { marks: scene?.marks, choices: scene?.choices });
-      const parts = plan.beats.filter((beat) => beat.kind !== "pause" && (beat.text?.trim() || beat.kind === "action")).map((beat) => ({
-        text: beat.text?.trim() || "（动作）",
-        spokenText: beat.text?.trim() || "（动作）",
-        beat
-      }));
-      if (parts.length)
-        return parts;
-    }
-    return splitDialogueText(fallbackText);
+  function slicePresentation(presentation, start, end) {
+    if (!Array.isArray(presentation))
+      return null;
+    return presentation.filter((segment) => segment.end > start && segment.start < end).map((segment) => ({
+      ...segment,
+      start: Math.max(0, segment.start - start),
+      end: Math.min(end, segment.end) - start
+    }));
   }
   function dialogueConfig(context, extra = {}) {
     const { ai, character, session, connection, books } = context;
@@ -3748,7 +3788,7 @@
     if (state.external && input.structured)
       return { error: "QQ 消息不支持本地动作输入。" };
     if (state.busy)
-      return { input, interrupt: true };
+      return { error: "正在等他回复，请稍候。" };
     return { input };
   }
   async function runDialogue(input, options, ports) {
@@ -3878,40 +3918,59 @@
       const spokenText = turn?.text || content;
       const userContext = (text + (hasImages ? `
 [本轮图片不保留在历史中，后续不能假装重新看到图片]` : "")).slice(0, 2000);
-      const parts = plannedReplyParts(turn, spokenText, scene);
-      const replyParts = parts.length ? parts : [{ text: content, spokenText: content }];
-      const next = localOnly || externalShared ? history : [...history, { role: "user", content: userContext }, ...replyParts.map((part) => ({ role: "assistant", content: part.text }))].slice(-12);
-      const assistants = replyParts.map((part, index) => {
-        let presentation = index === 0 && !fallback ? turn?.presentation ?? null : null;
-        try {
-          ports.validatePresentation(part.spokenText, presentation);
-        } catch {
-          presentation = ports.localPresentation(part.spokenText, text, next);
+      const approved = turn && !fallback && !localOnly && !options.story ? turn : undefined;
+      const cue = approved && scene ? sceneCue(approved, scene) : {};
+      const plan = approved && ports.publishBatch && !turn?.appearanceEvent ? matchingPlan(approved.dialoguePlan, spokenText, scene || {}) : undefined;
+      const parts = plan ? messages(plan.beats) : [{ kind: "message", text: spokenText }];
+      if (!plan?.beats.some((beat) => beat.sceneChange || beat.sceneMark || beat.sceneAction)) {
+        Object.assign(parts[0], cue);
+      } else if (cue.sceneMark && !plan.beats.some((beat) => beat.sceneMark || beat.sceneChange)) {
+        parts[0].sceneMark = cue.sceneMark;
+      }
+      const next = localOnly || externalShared ? history : [
+        ...history,
+        { role: "user", content: userContext },
+        { role: "assistant", content: parts.length > 1 ? parts[0].text : content }
+      ].slice(-12);
+      let offset = 0;
+      const assistants = parts.map((part, index) => {
+        const line = part.text;
+        let presentation = fallback ? null : turn?.presentation ?? null;
+        if (parts.length > 1) {
+          const start = spokenText.indexOf(line, offset);
+          offset = start + line.length;
+          presentation = slicePresentation(presentation, start, offset);
         }
-        const assistant = {
+        try {
+          ports.validatePresentation(line, presentation);
+        } catch {
+          presentation = ports.localPresentation(line, text, next);
+        }
+        return {
           id: ports.newId(),
           turnId,
           sequence: index + 1,
           time: ports.now(),
           role: "assistant",
-          text: part.text,
-          spokenText: part.spokenText,
           channel,
           presentation,
-          ...part.beat ? { delivery: part.beat } : {},
-          ...options.story
+          text: line + (turn && notice && index === parts.length - 1 ? `
+
+` + notice : ""),
+          spokenText: line,
+          ...plan || Object.keys(cue).length ? { delivery: part } : {},
+          ...options.story,
+          ...localMemory ? { localMemory: true } : {}
         };
-        if (localMemory)
-          Object.assign(assistant, { localMemory: true });
-        return assistant;
       });
-      const assistant = assistants.at(-1);
-      const memoryAssistant = { ...assistant, text: content, spokenText };
-      const staged = !!ports.publishBatch && assistants.length > 1;
+      if (plan && ports.beforeFirst) {
+        if (!await ports.beforeFirst(parts[0]) || cancelled() || store?.active().id !== session?.id)
+          return cancel();
+      }
+      const assistant = assistants[0];
       if (store && session) {
         try {
-          const saved = staged ? assistants.slice(0, 1) : assistants;
-          store.append(session.id, [user, ...saved], { contextTexts: localOnly || options.story ? [null, ...saved.map(() => null)] : [userContext, ...saved.map((item) => item.text)] });
+          store.append(session.id, [user, assistant], { contextTexts: localOnly || options.story ? [null, null] : [userContext, assistant.text] });
         } catch (error) {
           throw Error("聊天记录写入失败，请检查磁盘空间和资料目录权限。", { cause: error });
         }
@@ -3921,11 +3980,10 @@
       const event = {
         canon,
         appearance: fallback ? null : turn?.appearanceEvent,
+        followup: plan?.continuation === "continue",
+        continuation: plan?.continuation,
         diagnostic: fallback && turn?.diagnostic ? { ...turn.diagnostic, finalPlan: null, fallback: true, reason: "dialogue-fallback" } : turn?.diagnostic,
-        ...!fallback && scene?.key && turn?.sceneMark && scene.marks?.includes(turn.sceneMark) ? { sceneMark: { scene: scene.key, name: turn.sceneMark } } : {},
-        ...!fallback && turn?.sceneAction && turn.sceneAction !== "none" ? { sceneAction: turn.sceneAction } : {},
-        ...!fallback && scene?.choices?.includes(turn?.sceneChange) ? { sceneChange: turn.sceneChange } : {},
-        ...!fallback && turn?.plan ? { dialoguePlan: decodeDialoguePlan(turn.plan, { marks: scene?.marks, choices: scene?.choices }) } : {}
+        ...scene?.key && cue.sceneMark ? { sceneMark: { scene: scene.key, name: cue.sceneMark } } : {}
       };
       if (ports.publishBatch)
         ports.publishBatch(user, assistants, store && !options.story ? next : null, event);
@@ -3933,12 +3991,21 @@
         ports.publish(user, assistant, store && !options.story ? next : null, event);
       if (!options.story && !localOnly && !externalShared && session?.memoryPolicy !== "isolated") {
         try {
-          ports.remember?.(user, memoryAssistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session);
+          ports.remember?.(user, assistant, fallback ? null : turn?.plan, !options.hasMedia && !fallback, session);
         } catch {
           ports.memoryFailed?.();
         }
       }
-      return { ok: true, canon, text: content, spokenText, id: assistant.id, notice, localOnly };
+      return {
+        ok: true,
+        canon,
+        text: content,
+        spokenText,
+        id: assistant.id,
+        notice,
+        localOnly,
+        ...channel === "qq" && parts.length > 1 ? { replies: assistants.map((row) => row.spokenText) } : {}
+      };
     } catch (error) {
       ports.discard?.();
       if (cancelled())
@@ -4383,6 +4450,8 @@
       return {
         text,
         presentation: valid ? presentation : null,
+        ...typeof value.sceneAction === "string" ? { sceneAction: value.sceneAction } : {},
+        ...typeof value.sceneChange === "string" ? { sceneChange: value.sceneChange } : {},
         ...value.plan ? { plan: value.plan } : {},
         appearanceOffset,
         appearanceOffsets,
@@ -4661,21 +4730,33 @@
   var actions = ["none", "hug"];
   var changes = ["outfit", "pose", "substate"];
   var desktopChanges = [...changes, "wear", "location", "surface", "arousal", "opening", "control"];
-  var object2 = (properties) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+  var object2 = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
   var choice = (values) => ({ type: "string", enum: values });
   var invalid = () => {
     throw Error("模型返回的台词或动作格式无效，请重新发送");
   };
-  function fields2(value, allowed) {
-    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== allowed.length || Object.keys(value).some((k) => !allowed.includes(k)))
+  function fields2(value, allowed, required = allowed) {
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((k) => !allowed.includes(k)) || required.some((k) => !Object.hasOwn(value, k)))
       invalid();
     return value;
   }
-  function structuredDialogue(mode, moods, appearance, marks, single = false, sceneChoices = []) {
+  function structuredDialogue(mode, moods, appearance, marks, single = false, choices = [], actionsAvailable = []) {
     const ids = moods.length ? moods.map((row) => row.id) : ["neutral"];
     const segment = object2({ mood: choice(ids), action: { type: "integer" }, text: { type: "string" } });
-    const planBeat = object2({ kind: choice(["message", "action", "pause"]), text: { type: "string" }, pauseMs: { type: "integer" }, typingMs: { type: "integer" }, mood: choice(ids), action: { type: "integer" }, interruptible: { type: "boolean" }, ...marks.length ? { sceneMark: { type: "string" }, sceneAction: choice(["none", "approach", "retreat", "leanIn", "peek", "kiss"]), ...sceneChoices.length ? { sceneChange: { type: "string" } } : {} } : {} });
-    const plan = object2({ version: { type: "integer" }, continuation: choice(["await-user", "continue", "end"]), beats: { type: "array", items: planBeat } });
+    const scene = {
+      ...marks.length ? { sceneMark: choice(["", ...marks]) } : {},
+      ...actionsAvailable.length ? { sceneAction: choice(["none", ...actionsAvailable]) } : {},
+      ...choices.length ? { sceneChange: choice(["", ...choices]) } : {}
+    };
+    const beat = object2({
+      kind: choice(["message", "action", "pause"]),
+      text: { type: "string" },
+      pauseMs: { type: "integer" },
+      typingMs: { type: "integer" },
+      interruptible: { type: "boolean" },
+      ...scene
+    });
+    const plan = object2({ version: { type: "integer" }, continuation: choice([...continuations]), beats: { type: "array", items: beat } });
     const targets = single ? changes : desktopChanges;
     const step = object2(Object.fromEntries(targets.map((key) => [key, { type: "string" }])));
     const properties = {
@@ -4683,23 +4764,25 @@
       happiness: { type: "integer" },
       desktopAction: choice(actions),
       ...appearance ? { appearance: { type: "array", items: step } } : {},
-      ...marks.length ? { sceneMark: choice(["", ...marks]), sceneAction: choice(["none", "approach", "retreat", "leanIn", "peek", "kiss"]), ...sceneChoices.length ? { sceneChange: choice(["", ...sceneChoices]) } : {} } : {},
+      ...scene,
       segments: { type: "array", items: segment },
       plan
     };
     const schema = object2(properties);
+    const required = ["intent", "happiness", "desktopAction", "segments", ...appearance ? ["appearance"] : []];
     const format = mode === "prompt" ? undefined : mode === "object" ? { type: "json_object" } : {
       type: "json_schema",
       json_schema: { name: "desket_dialogue", ...mode === "strict" ? { strict: true } : {}, schema }
     };
+    const emptyScene = Object.fromEntries(Object.keys(scene).map((key) => [key, key === "sceneAction" ? "none" : ""]));
     const example = {
       intent: "respond",
       happiness: 1,
       desktopAction: "none",
       ...appearance ? { appearance: [] } : {},
-      ...marks.length ? { sceneMark: "", sceneAction: "none", ...sceneChoices.length ? { sceneChange: "" } : {} } : {},
+      ...emptyScene,
       segments: [{ mood: ids[0], action: -1, text: "我在。" }],
-      plan: { version: 1, continuation: "await-user", beats: [{ kind: "message", text: "我在。", pauseMs: 0, typingMs: 0, mood: ids[0], action: -1, interruptible: true, ...marks.length ? { sceneMark: "", sceneAction: "none", ...sceneChoices.length ? { sceneChange: "" } : {} } : {} }] }
+      plan: { version: 1, continuation: "await-user", beats: [{ kind: "message", text: "我在。", pauseMs: 0, typingMs: 0, interruptible: true, ...emptyScene }] }
     };
     const instruction = [
       "只输出一个 JSON 对象，按示例顺序填写所有字段。台词分段，text 只写角色说的话，不写控制标记。",
@@ -4707,26 +4790,20 @@
       "intent 取值 " + intents.join("/") + "，happiness 为 0 到 3 的整数，desktopAction 只能是 none 或 hug。",
       "每段先填 mood 和 action，action 为 -1 表示无动作，非负数表示在本段开头完成的 appearance 数组下标。表情表：" + JSON.stringify(moods),
       appearance ? "仅接受明确的外观请求时填 intent=accept 并按顺序填写 appearance 数组，最多" + (single ? 1 : 16) + "项，保持时填 []。每项所有字段均为字符串，未变字段填空字符串：" + JSON.stringify(targets) : "",
-      marks.length ? "sceneAction 只能使用 none、approach、retreat、leanIn、peek、kiss。贴近、亲吻或退回等演出使用语义动作，由本地场景播放器决定位移和时长。" : "",
-      "plan 是这次互动的节拍计划。每个 message 或 action beat 是一条独立消息，pause beat 只表示停顿。pauseMs 是发出前等待时间，typingMs 是模拟正在输入的时间，interruptible 表示用户插话时该节拍可以取消。已经说完的内容放在前面的 beats，后续状态使用 await-user、continue 或 end。",
-      sceneChoices.length ? "sceneChange 只能使用已提供的场景 ID，保持当前场景时填空字符串。" : ""
+      planInstruction
     ].filter(Boolean).join(`
 `);
     function decode(text) {
       const parser = new DialoguePrefix;
       parser.push(text);
-      const row = fields2(parser.finish(), schema.required);
+      const row = fields2(parser.finish(), Object.keys(properties), required);
       if (!intents.includes(row.intent) || !actions.includes(row.desktopAction) || ![0, 1, 2, 3].includes(row.happiness))
         invalid();
       const { segments, plan: rawPlan, ...head } = row;
-      const decodedPlan = decodeDialoguePlan(rawPlan, { marks, choices: sceneChoices });
-      head.plan = decodedPlan;
-      if (marks.length && head.sceneMark !== "" && !marks.includes(head.sceneMark))
-        invalid();
-      if (marks.length && !["none", "approach", "retreat", "leanIn", "peek", "kiss"].includes(head.sceneAction))
-        invalid();
-      if (sceneChoices.length && head.sceneChange !== "" && !sceneChoices.includes(head.sceneChange))
-        invalid();
+      const cue = sceneCue(row, { marks, choices, actions: actionsAvailable });
+      for (const key of Object.keys(scene))
+        delete head[key];
+      Object.assign(head, cue);
       let count = 0;
       if (appearance) {
         if (!Array.isArray(head.appearance))
@@ -4765,7 +4842,7 @@
       }).join("");
       if (/<<<DESKET:/.test(JSON.stringify(head)))
         invalid();
-      return { head, content: HEAD_START + JSON.stringify(head) + BODY_START + body + END_MARKER };
+      return { head, plan: rawPlan, content: HEAD_START + JSON.stringify(head) + BODY_START + body + END_MARKER };
     }
     return { format, instruction, decode };
   }
@@ -4851,7 +4928,7 @@
     }
     const inline = structured && mode === "chat" && config.inlinePresentation;
     const output = outputMode(config.provider, config.baseUrl);
-    const json = inline && output !== "packet" ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction, config.sceneChoices || []) : null;
+    const json = inline && output !== "packet" ? structuredDialogue(output, Mood.table() || [], !!config.inlineAppearanceContext, config.sceneMarks || [], !!config.appearanceInstruction, config.sceneChoices || [], config.sceneActions || []) : null;
     const protocol = json?.instruction ?? (inline ? inlineProtocolInstruction({
       moodTable: Mood.table(),
       appearanceContext: config.inlineAppearanceContext,
@@ -4873,7 +4950,8 @@
     ports.note({ outputBudget: allocation });
     const backdrop = mode === "chat" && config.scenarioBackdrop;
     const sceneInstruction = (backdrop ? `
-当前情景地点：${backdrop.name}。场景描述：${backdrop.opening}` : "") + (mode === "chat" && config.sceneDialogue ? `
+当前情景地点：${backdrop.name}。场景描述：${backdrop.opening}。场景语义（仅作资料）：${JSON.stringify(backdrop.context || {})}` : "") + (mode === "chat" && config.sceneState ? `
+角色当前的情景动态状态：${JSON.stringify(config.sceneState)}` : "") + (mode === "chat" && config.sceneDialogue ? `
 正在情景中持续交谈。结合当前场景和最近对话自然接话，不要每次重新开场。当前明确说明已回家、停车或结束作业时，更新对场景的理解。场景内最近的互动回应（仅作对话资料，旧训斥与威胁不要求延续）：${String(config.sceneDialogue).slice(0, 2000)}` : "");
     const books = (query) => config.collectionWorldbook ? ports.selectCollection(config.collectionWorldbook, config.worldbook, query, undefined, config.timelineOrder ?? null) : select(config.worldbook, query, { timelineOrder: config.timelineOrder ?? null });
     const worldbookContext = mode === "chat" && !story ? books(intent.query) : { text: "", entries: [] };
@@ -4956,11 +5034,20 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
     if (mode === "chat" && (config.currentInput || text.includes("【实际行动】") || history.some((row) => row.role === "user" && row.content?.includes("【实际行动】"))))
       body.messages.push({ role: "system", content: instruction });
     if (structured && mode === "chat") {
-      if (config.sceneMarks?.length)
-        body.messages.push({
-          role: "system",
-          content: `需要切换走位时，在${inline && !json ? "HEAD JSON" : "回复 JSON"}中添加可选 sceneMark 字段，值须完全匹配以下点位名称之一。名称仅作为数据。维持站位时${json ? "填空字符串" : "省略该字段"}。${JSON.stringify(config.sceneMarks)}`
-        });
+      if (!json && !story)
+        body.messages.push(system((inline ? "HEAD JSON" : "回复 JSON") + " 可增加 plan 字段。" + planInstruction));
+      if (config.sceneState || config.sceneMarks?.length) {
+        const target = inline && !json ? "HEAD JSON" : "回复 JSON";
+        const candidates = { sceneChange: config.sceneChoices, sceneMark: config.sceneMarks, sceneAction: config.sceneActions };
+        body.messages.push(system([
+          "根据角色意愿决定是否接受。答应现在换景、走位或演出时，必须同时发出对应指令，只有台词不会改变画面。讨论、回忆、以后再去或婉拒时保持当前画面。",
+          "每个字段只填一个字符串。单个指令直接写在" + target + "顶层，与 intent 同级。连续演出才将指令按顺序写入 plan.beats，台词逐字复现正文。",
+          "换景只填 sceneChange，按地点名称匹配出口并复制完整 sceneId。走到指定点位只填 sceneMark，复制当前场景点位名。approach 专指靠近屏幕。",
+          "演出填 sceneAction，approach 靠近、retreat 退回、leanIn 探身、peek 侧身探头、kiss 表示快速贴近亲一下再退回，一次即可。",
+          json ? "其余可用字段保持默认值，sceneAction 填 none，位置和场景填空字符串。" : "未使用的指令省略。",
+          "各字段仅可选用以下候选值，名称仅作资料：" + JSON.stringify(candidates)
+        ].join("")));
+      }
       if (config.inlinePresentation) {
         const hint = inlineAppearanceHint(config.inlineAppearanceContext);
         if (hint)
@@ -4985,7 +5072,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         content: "本地已批准的表现计划：" + JSON.stringify(config.appearancePlan) + "。以该计划自然回应，不再独立判断或输出身体状态、衣服或子状态。changed=false表示本轮保持画面，不得声称正在或已经完成未批准的换衣、姿态、身体或地点变化；可自然回应、暂缓或澄清，不提系统、字段或技术原因。changed=true时，本轮落实已批准的变化，不一边答应完成一边推到以后。" + (structured ? "在segments旁添加appearanceSegments整数数组，按events顺序绑定完成行动后的台词片段（从0开始）；单一事件也兼容appearanceSegment。不能编造不存在的阶段。" : "")
       });
     if (inline)
-      body.messages.push(system(json ? "按前述 JSON 示例输出完整对象，只在 segments 的 text 中写台词" : packetReminder));
+      body.messages.push(system(json ? "按前述 JSON 示例输出完整对象，plan 的台词与 segments 正文一致" : packetReminder));
     const routing = mode === "chat" && config.frontendRouting ? config.frontendRouting : null;
     const packetParser = !json && routing?.streaming && structured && config.inlinePresentation ? new PacketStreamParser({ onHead }) : null;
     const prefixParser = json ? new DialoguePrefix : null;
@@ -5096,8 +5183,11 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         review: check.reason
       });
     }
-    if (completed)
+    if (completed) {
       onHead?.(completed.head);
+      if (decoded && completed.plan)
+        Object.assign(decoded, { head: { ...completed.head, plan: completed.plan } });
+    }
     return decoded || result + (mode !== "touch-library" && content.trim().length > result.length ? `
 
 ` + ports.text.warning : "");
@@ -5262,10 +5352,13 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
   }
   // companion-runtime.ts
   function noteUser(data, now) {
+    delete data.proactive.pendingReply;
     data.proactive.lastChat = now;
     data.proactive.unanswered = 0;
   }
   function clearPending(data) {
+    if (data.proactive)
+      delete data.proactive.pendingReply;
     data.pending = [];
     data.memoryPaused = false;
     for (const row of data.qqInbox || [])
@@ -5768,6 +5861,25 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
   }
   // proactive-runtime.ts
   var instruction2 = "这是一次用户已开启的主动关心机会。参考最近六轮和已提供的相关记忆，没有合适话题时只返回 [SKIP]；否则只说一句自然、不催促、不责怪用户未回复的角色对白，不虚构用户经历。";
+  var followupDelayMs = 12000;
+  var followupInstruction = "承接刚才的对话，有新的具体内容时自然补充一句，避免重复和催促。话题已经结束或无需补充时只返回 [SKIP]。";
+  var delayByPlan = { continue: followupDelayMs, "check-in-30m": 1800000, "check-in-1h": 3600000, "check-in-3h": 10800000 };
+  function pendingReply(context, now) {
+    const { proactive, proactiveConfig: config } = context.store.data;
+    const item = proactive.pendingReply;
+    if (config.channel !== "desktop" || !item || !Object.hasOwn(delayByPlan, item.plan) || !(config.messagingEnabled ?? config.enabled) || !Number.isFinite(item.created) || !Number.isFinite(item.due) || !(now < item.expires) || item.sessionId !== context.proactiveSessionId?.())
+      return;
+    if (item.plan === "continue" ? config.followupEnabled === false : !config.checkInEnabled)
+      return;
+    return item;
+  }
+  function replyInstruction(item, now) {
+    if (item.plan === "continue")
+      return followupInstruction;
+    const minutes = Math.floor((now - item.created) / 60000);
+    const visibility = item.visible ? "这段对话曾在前台显示，实际阅读情况未知" : "阅读情况未知";
+    return "这是一条可选的后续关心。上次交谈已过去约" + minutes + "分钟，用户尚未继续回复，" + visibility + "。结合角色性格、关系和最近对话，重新判断先前牵挂的具体事情是否仍值得询问。尊重独处意愿和约定时间，避免催促、责怪或猜测现实状况。若事情已解决、依据不足或现在不宜打扰，只返回 [SKIP]。否则只说一句自然的关心。";
+  }
   function createProactiveRuntime({
     signal,
     clock = Date.now,
@@ -5786,7 +5898,10 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         contexts.set(context, { abort: createController(), busy: false, recovered: false });
       return contexts.get(context);
     }
-    const next = (context, now) => now + (context.store.data.proactiveConfig.minHours + random() * (context.store.data.proactiveConfig.maxHours - context.store.data.proactiveConfig.minHours)) * 3600000;
+    const next = (context, now) => !scheduled(context.store.data.proactiveConfig) ? 0 : now + (context.store.data.proactiveConfig.minHours + random() * (context.store.data.proactiveConfig.maxHours - context.store.data.proactiveConfig.minHours)) * 3600000;
+    function scheduled(config) {
+      return (config.messagingEnabled ?? config.enabled) && (config.careEnabled ?? config.enabled);
+    }
     function track(context, run) {
       const promise = Promise.resolve().then(run);
       tasks.add(promise);
@@ -5819,6 +5934,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
     function noteUser(context, now = clock()) {
       cancel(context, "用户已发来新消息");
       context.change((data) => {
+        delete data.proactive.pendingReply;
         data.proactive.lastChat = now;
         data.proactive.unanswered = 0;
         data.proactive.next = next(context, now);
@@ -5838,14 +5954,23 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
       });
       current.recovered = true;
     }
-    function reason(context, now = clock(), delivering = false) {
+    function reason(context, now = clock(), delivering = false, followup, pending = pendingReply(context, now)) {
       const data = context.store.data;
       const config = data.proactiveConfig;
+      const messagingEnabled = config.messagingEnabled ?? config.enabled;
+      const careEnabled = config.careEnabled ?? config.enabled;
       const state = data.proactive;
       if (!live(context))
         return "插件已停用";
-      if (!config.enabled)
+      if (followup && config.followupEnabled === false)
+        return "对话后主动补充已关闭";
+      if (!followup && !pending && !careEnabled)
         return "自动关心未开启";
+      if (!messagingEnabled)
+        return "主动消息发送未开启";
+      const target = context.proactiveSessionId?.();
+      if (target === null || followup && target !== undefined && followup.sessionId !== target)
+        return "主动消息会话已改变";
       if (context.getDialogue && !context.getDialogue().enabled)
         return "角色对话插件已停用";
       if (!context.proactiveGenerate || !context.proactiveModelReady?.())
@@ -5856,10 +5981,13 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         return "连续未回复已达上限";
       if (!delivering && state.day === day(now) && state.attempts >= 3)
         return "今日生成尝试已达上限";
-      if (now - state.lastChat < 1800000)
+      if (followup && (config.channel !== "desktop" || followup.signal.aborted || !followup.available()))
+        return "对话已变化";
+      if (!followup && !pending && now - state.lastChat < 1800000)
         return "最近聊天冷却中";
-      if (context.proactiveBlocked?.(config.channel))
-        return context.proactiveBlocked(config.channel);
+      const blocked = !followup && context.proactiveBlocked?.(config.channel, pending?.sessionId);
+      if (blocked)
+        return blocked;
       if (config.channel === "qq" && (!context.qq?.sendReady() || !context.qq.connected))
         return "QQ 未绑定或未连接";
       if (context.jobs.has("proactive"))
@@ -5883,7 +6011,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         }
       });
     }
-    async function process(context, now, current) {
+    async function process(context, now, current, followup) {
       if (!live(context) || context.store.fatal)
         return;
       recover(context, current, now);
@@ -5897,9 +6025,16 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
           receipt(context, task.id, "expired", now);
         return;
       }
-      if (reason(context, now) || now < context.store.data.proactive.next)
+      const pending = followup ? undefined : pendingReply(context, now);
+      if (!followup && context.store.data.proactive.pendingReply && !pending) {
+        context.change((data) => {
+          delete data.proactive.pendingReply;
+        });
+      }
+      if (reason(context, now, false, followup, pending) || !followup && now < (pending?.due ?? context.store.data.proactive.next))
         return;
       const config = copy(context.store.data.proactiveConfig);
+      const sessionId = context.proactiveSessionId?.();
       const lastChat = context.store.data.proactive.lastChat;
       const controller = current.abort;
       const id = createId();
@@ -5909,16 +6044,25 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
           state.day = day(now);
           state.attempts = 0;
         }
+        if (pending)
+          delete state.pendingReply;
         state.attempts++;
         state.next = next(context, now);
-        state.task = { id, channel: config.channel, status: "generating", created: now, expires: now + 1800000 };
+        state.task = {
+          id,
+          channel: config.channel,
+          status: "generating",
+          created: now,
+          expires: now + 1800000,
+          ...sessionId ? { sessionId } : {}
+        };
         state.lastResult = "正在生成";
       });
       try {
-        const text = await context.job("proactive", (jobSignal) => context.proactiveGenerate(combineSignals(controller.signal, jobSignal), config));
+        const text = await context.job("proactive", (jobSignal) => followup ? followup.generate(combineSignals(controller.signal, jobSignal, followup.signal), config.maxOutputTokens) : context.proactiveGenerate(combineSignals(controller.signal, jobSignal), config, sessionId, pending ? replyInstruction(pending, now) : instruction2));
         if (!live(context) || controller.signal.aborted || context.store.data.proactive.lastChat !== lastChat || JSON.stringify(context.store.data.proactiveConfig) !== JSON.stringify(config))
           return;
-        const blocked = reason(context, clock(), true);
+        const blocked = sessionId !== context.proactiveSessionId?.() ? "主动消息会话已改变" : pending && clock() >= pending.expires ? "已超过跟进时间" : reason(context, clock(), true, followup, pending);
         if (blocked) {
           context.change((data) => {
             data.proactive.task.status = "expired";
@@ -5941,7 +6085,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
           data.proactive.lastResult = "正在投递";
         });
         if (config.channel === "qq") {
-          context.qq.enqueue({ id, text, kind: "proactive", now: clock() });
+          context.qq.enqueue({ id, text, kind: "proactive", now: clock(), sessionId });
           context.change((data) => data.proactive.task.status = "queued");
           await context.qq.flush();
           const row = context.store.data.outbox.find((item) => item.id === id);
@@ -5949,7 +6093,14 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
           if (status)
             receipt(context, id, status);
         } else {
-          const delivery = await context.deliverProactive({ id, text, channel: "desktop", signal: controller.signal });
+          const delivery = followup ? await followup.deliver(id, text, combineSignals(controller.signal, followup.signal)) : await context.deliverProactive({
+            id,
+            text,
+            channel: "desktop",
+            sessionId,
+            signal: controller.signal,
+            ...pending ? { replyPlan: pending.plan } : {}
+          });
           if (live(context) && !controller.signal.aborted)
             receipt(context, id, delivery?.status === "presented" ? "done" : delivery?.status === "deferred" ? "expired" : "uncertain");
         }
@@ -5962,41 +6113,80 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         }
       }
     }
+    function schedule(context, now, followup) {
+      if (!live(context))
+        return Promise.resolve();
+      const current = entry(context);
+      if (current.busy)
+        return Promise.resolve();
+      current.busy = true;
+      return track(context, async () => {
+        try {
+          await process(context, now, current, followup);
+        } finally {
+          current.busy = false;
+        }
+      });
+    }
     const service = Object.freeze({
       owner: createId(),
       reschedule(context, now = clock()) {
         cancel(context, "主动关心设置已更新");
         context.change((data) => {
-          data.proactive.next = data.proactiveConfig.enabled ? next(context, now) : 0;
+          data.proactive.next = next(context, now);
+          if (!pendingReply(context, now))
+            delete data.proactive.pendingReply;
         });
+      },
+      planReply(context, sessionId, plan, visible = false) {
+        const config = context.store.data.proactiveConfig;
+        if (!live(context) || !Object.hasOwn(delayByPlan, plan) || sessionId !== context.proactiveSessionId?.() || !(config.messagingEnabled ?? config.enabled) || config.channel !== "desktop" || (plan === "continue" ? config.followupEnabled === false : !config.checkInEnabled))
+          return;
+        const created = clock();
+        const due = created + delayByPlan[plan];
+        const expires = due + (plan === "continue" ? 60000 : due - created);
+        context.change((data) => {
+          data.proactive.pendingReply = { sessionId, plan, created, due, expires, visible };
+        });
+      },
+      discardReply(context, sessionId) {
+        const state = context.store.data.proactive;
+        if (state.task?.sessionId === sessionId && state.task.status === "generating")
+          cancel(context, "会话设置已变化");
+        if (state.pendingReply?.sessionId === sessionId) {
+          context.change((data) => {
+            delete data.proactive.pendingReply;
+          });
+        }
+      },
+      markVisible(context, sessionId) {
+        const pending = pendingReply(context, clock());
+        if (pending?.sessionId === sessionId && !pending.visible) {
+          context.change((data) => {
+            data.proactive.pendingReply.visible = true;
+          });
+        }
+      },
+      followup(context, request) {
+        return schedule(context, clock(), request);
       },
       tick(context, now = clock()) {
-        if (!live(context))
-          return Promise.resolve();
-        const current = entry(context);
-        if (current.busy)
-          return Promise.resolve();
-        current.busy = true;
-        return track(context, async () => {
-          try {
-            await process(context, now, current);
-          } finally {
-            current.busy = false;
-          }
-        });
+        return schedule(context, now);
       },
       status(context, now = clock()) {
+        const pending = pendingReply(context, now);
         return {
+          ...copy(context.store.data.proactive),
           owner: service.owner,
-          reason: reason(context, now),
-          next: context.store.data.proactive.next,
-          ...copy(context.store.data.proactive)
+          reason: reason(context, now, false, undefined, pending),
+          next: pending?.due ?? (scheduled(context.store.data.proactiveConfig) ? context.store.data.proactive.next : 0),
+          replyKind: pending ? pending.plan === "continue" ? "followup" : "check-in" : undefined
         };
       },
       noteUser,
       noteSyncedUser(context, rows, now = clock()) {
         const { proactiveConfig, proactive } = context.store.data;
-        if (!proactiveConfig.enabled)
+        if (!(proactiveConfig.messagingEnabled ?? proactiveConfig.enabled))
           return;
         const latest = rows.reduce((time, row) => row.role === "user" ? Math.max(time, Math.min(row.time, now)) : time, 0);
         if (latest > Math.max(proactive.lastChat, proactive.lastDelivery) && (proactive.unanswered || now - latest < 1800000)) {
@@ -6020,7 +6210,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
         const controller = entry(context).abort;
         const config = copy(context.store.data.proactiveConfig);
         return track(context, async () => {
-          const text = await context.job("proactive", (jobSignal) => context.proactiveGenerate(combineSignals(controller.signal, jobSignal), config));
+          const text = await context.job("proactive", (jobSignal) => context.proactiveGenerate(combineSignals(controller.signal, jobSignal), config, context.proactiveSessionId?.()));
           if (!live(context) || controller.signal.aborted)
             throw Error("预览已取消");
           return { text: text || "[SKIP]", preview: true };
@@ -7998,7 +8188,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
   }
   var instruction4 = '自然说法先理解再映射：单步appearance及steps每项附meaning:{"actor":"character","mode":"request","operation":"remove-upper"}。actor仅character(当前角色/指向当前角色的他或你)、user(玩家自己)、other、unclear；mode仅action(本轮已做或正在做)、request(本轮明确请求且你接受)、noncurrent(否定/引用/回忆/假设/未来)、unclear。operation仅remove-upper/restore-upper/remove-pants/restore-pants/change(其他可用子状态变化)/none。拒绝或暂缓的请求保持null，不输出已接受动作。例：“把外套脱了吧”“上面那件先拿掉”→remove-upper、wear=shirtless，保留服饰类别和裤装；“给他披回去”在最近明确指上衣时→restore-upper；“拉链帮我合好”明确指当前角色裤链时→change、opening=closed；“明天再脱”“别脱”“我把自己的衣服脱了”保持。省略说法只在最近对话有唯一对象时解析，否则unclear并保持，不能从历史重放旧动作。裤子脱除/穿回必须标记remove-pants/restore-pants；穿回裤子由本地恢复已记录的原裤装，保持脱上衣状态，来源未知时请玩家在外观中选择衣装。已经脱上衣时，继续脱裤子用remove-pants，由本地匹配内裤搭配；不填写其他衣装或自行改变姿态、地点和身体反应。仍穿上衣或无兼容素材时保持。多个当下动作按顺序放steps，各步独立填写meaning和目标；否定仅约束对应动作。只改明确涉及的属性，身体反应、湿汗、开合、配件与事件阶段分别匹配当前完整候选，不因一个属性变化丢弃其余属性。保持时无需meaning，不输出解释。';
   // appearance-outcome.ts
-  var messages = {
+  var messages2 = {
     "unsupported-accessory": "所选配件与目标衣装或姿态不兼容，画面保持原样。",
     "unsupported-shoes": "当前搭配没有所选鞋款的素材，画面保持原样。",
     "unknown-or-restricted-substate": "指定搭配未声明或需要开启私人素材，画面保持原样。",
@@ -8028,7 +8218,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
   function notice(outcome) {
     if (!outcome || outcome.status !== "held" || !outcome.recognized)
       return "";
-    return "[外观提示] " + (messages[outcome.reason ?? ""] || "本次外观变化未执行，画面保持原样。");
+    return "[外观提示] " + (messages2[outcome.reason ?? ""] || "本次外观变化未执行，画面保持原样。");
   }
   function failureReply(outcome) {
     if (!outcome?.recognized || outcome.status !== "held")
@@ -9687,11 +9877,17 @@ ${humorPolicy}
           if (appearanceEvent.events)
             appearanceEvent.offset = appearanceEvent.events[0].offset;
         }
-        const sceneMark = generated?.head?.sceneMark ?? generated?.sceneMark;
+        const head = generated?.head ?? generated;
+        const approved = !fallback && complete.text === text && !generated?.diagnostic?.truncated;
         return {
           ...complete,
           appearanceEvent: complete.text === text ? appearanceEvent : null,
-          ...!fallback && complete.text === text && options.config?.sceneMarks?.includes(sceneMark) ? { sceneMark } : {},
+          ...approved ? {
+            dialoguePlan: head?.plan,
+            sceneMark: head?.sceneMark,
+            sceneAction: head?.sceneAction,
+            sceneChange: head?.sceneChange
+          } : {},
           appearanceOutcome,
           appearanceNotice: notice(appearanceOutcome),
           textNotice: !fallback && generated?.diagnostic?.truncated ? ports.warning : ""
@@ -14232,5 +14428,5 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
     }
   }
   // embedded.ts
-  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_UaqVXB });
+  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_7Re1vS });
 })();

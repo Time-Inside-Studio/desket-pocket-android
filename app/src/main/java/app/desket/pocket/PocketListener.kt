@@ -566,7 +566,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                 relay(null)
             }
             return json("mesh" to group.packet(), "group" to true, "otherMembers" to devices.size - 1 + outboundCount(), "platform" to "Android", "activeCharacter" to current()?.let { json("id" to it.id, "version" to it.version) }, "scopes" to JSONArray(syncGrants(scopes).toList()), "automatic" to automatic(),
-            "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "careSnapshot", "careAction", "objects", "modelKeysV1")))
+            "needsReview" to false, "addresses" to addresses, "cursor" to revision.value, "capabilities" to JSONArray(listOf("ws", "turns", "multiReply", "careSnapshot", "careAction", "objects", "modelKeysV1")))
         }
         if (route == "changes") {
             withTimeoutOrNull(85000L) { revision.first { it != body.getString("cursor") } }

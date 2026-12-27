@@ -21,6 +21,7 @@
   let care;
   let careContext;
   let careRequest;
+  let playback;
   let careTick;
   let careReady;
   let careDelivery;
@@ -162,12 +163,13 @@
   });
 
   function view() {
-    const { reason, next, lastResult } = care.status(careContext);
+    const { reason, next, lastResult, replyKind } = care.status(careContext);
     const nextHour = new Date(clock.wall);
     nextHour.setMinutes(60, 0, 0);
     return {
       name: manifest.name,
-      proactive: { config: companion.proactiveConfig, reason, next, lastResult },
+      ...(playback ? { nextMessage: { id: playback.rows[0].id, due: playback.due } } : {}),
+      proactive: { config: companion.proactiveConfig, reason, next, lastResult, replyKind, activeSession: companion.proactive?.activeSession || { id: session.id, mode: 'last-used' } },
       hunger: state.hunger,
       energy: state.energy,
       cleanliness: state.cleanliness,
@@ -625,7 +627,43 @@
     return archive.snapshot();
   }
 
-  function chat(text, signal, textOnly) {
+  function nextMessageDelay(row) {
+    const beat = row.delivery;
+    const delay = step => (step?.pauseMs || 0) + (step?.typingMs || 0);
+    const before = beat?.before || [];
+    return delay(beat) + before.reduce((total, step) => total + delay(step), 0) || 650;
+  }
+
+  function finishMessage(row, remaining, continuation, textOnly, visible) {
+    status = row.spokenText;
+    playback = undefined;
+    if (remaining.length) {
+      playback = { rows: remaining, sessionId: session.id, previous: row.id, continuation, textOnly,
+        due: clock.wall + nextMessageDelay(remaining[0]) };
+    } else if (continuation && !session.storyKey && session.memoryPolicy !== 'isolated') {
+      care.planReply(careContext, session.id, continuation, visible);
+    }
+    storeSession();
+  }
+
+  function advanceMessage(params) {
+    if (!playback || params.id !== playback.rows[0].id || clock.wall < playback.due) return view();
+    if (session.id !== playback.sessionId || messages.at(-1)?.id !== playback.previous) {
+      playback = undefined;
+      return view();
+    }
+    const { rows, continuation, textOnly } = playback;
+    const [row, ...remaining] = rows;
+    row.time = clock.wall;
+    historyOffset = 0;
+    messages = trimTranscript([...messages, row]);
+    session = sessionRules.append(session, [row]);
+    state.history = [...state.history, { role: 'assistant', content: row.text }].slice(-12);
+    finishMessage(row, remaining, continuation, textOnly, params.visible === true);
+    return update({ animation: 'talk', text: row.spokenText, presentation: row.presentation }, textOnly);
+  }
+
+  function chat(text, signal, textOnly, visible) {
     if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
     const request = core.admitDialogue(text, { name: manifest.name, busy: !!pendingTransport });
     if (request.error) return { ...view(), notice: request.error };
@@ -639,7 +677,8 @@
         history: contextHistory(messages, choice.key),
       };
     }
-    if (companion.proactiveConfig.enabled) care.noteUser(careContext);
+    playback = undefined;
+    if (companion.proactiveConfig.messagingEnabled && careContext.proactiveSessionId() === session.id) care.noteUser(careContext);
     let presentation;
     let notice;
     return core.runDialogue(request.input, { channel: 'pocket', ...(activeStory ? { story: activeStory.position } : {}) }, {
@@ -732,7 +771,7 @@
           if (typeof reply === 'string') return { text: reply };
           const appearanceEvent = prepareAppearance(reply.head, choice, request.input);
           if (!textOnly && reply.head?.intent === 'accept' && reply.head.appearance && !appearanceEvent) notice = '当前搭配无法应用，已保留原来的外观。';
-          return { text: reply.text, presentation: reply.presentation, appearanceEvent };
+          return { text: reply.text, presentation: reply.presentation, dialoguePlan: reply.head?.plan, appearanceEvent };
         }
         const line = roles.interact(state, 'hello');
         return { text: line.text, presentation: core.expression.segments(line.text) };
@@ -749,18 +788,9 @@
         }
         presentation = assistants[0]?.presentation;
         if (!activeStory) state.history = history ?? state.history;
-        status = assistants.at(-1)?.spokenText || '';
-        assistants.slice(1).forEach(assistant => this.commitAssistant(assistant));
+        finishMessage(assistants[0], assistants.slice(1), event.continuation, textOnly, visible);
         const committed = session;
         if (!activeStory) schedule(0, () => { if (runtime.accepting() && session === committed) updateArchive(); });
-        storeSession();
-      },
-      commitAssistant(assistant) {
-        historyOffset = 0;
-        messages = trimTranscript([...messages, assistant]);
-        session = sessionRules.append(session, [assistant]);
-        dirty = true;
-        storeSession();
       },
       remember(user, assistant, _plan, extract) {
         if (!activeStory && onlineMemory() && extract) {
@@ -769,7 +799,7 @@
         }
       },
     }).then(result => result.error ? { ...view(), notice: result.error } :
-      { ...update({ animation: 'talk', text: result.spokenText, presentation }, textOnly), notice });
+      { ...update({ animation: 'talk', text: status, presentation }, textOnly), notice });
   }
 
   function recall(query) {
@@ -783,12 +813,27 @@
     return rows.slice().reverse().filter(row => row.kind === 'event' ? ++events <= 30 : ++turns <= transcriptLimit).reverse();
   }
 
+  function followCurrentSession() {
+    const binding = companion.proactive.activeSession;
+    if (binding?.mode === 'manual' && sessions.has(binding.id)) return;
+    if (binding?.mode === 'last-used' && binding.id === session.id) return;
+    delete companion.proactive.pendingReply;
+    companion.proactive.activeSession = { id: session.id, mode: 'last-used', updatedAt: scope.platform.now() };
+    dirty = true;
+  }
+
   function setupCare() {
     companion.proactiveConfig = core.proactiveConfig.config({ ...companion.proactiveConfig, channel: 'desktop' });
     companion.proactive = core.proactiveConfig.state(companion.proactive);
+    followCurrentSession();
     care = core.proactive.createProactiveRuntime({ clock: scope.platform.now, createId: scope.platform.newId,
       resumeOverdue: true, createController: () => ({ signal: { aborted: false }, abort() { this.signal.aborted = true; } }),
       combineSignals: (...signals) => ({ get aborted() { return signals.some(signal => signal.aborted); } }) });
+    const proactiveSessionId = () => {
+      const binding = companion.proactive?.activeSession;
+      return binding?.mode === 'manual' && binding.id && sessions.has(binding.id) ? binding.id : session.id;
+    };
+    const proactiveSession = () => sessions.get(proactiveSessionId())?.info || session;
     careContext = {
       store: { data: companion }, jobs: new Set(), pendingJobs: new Set(), proactiveService: () => care,
       change(apply) { apply(companion); dirty = true; },
@@ -798,16 +843,19 @@
         try { return await run(scope.signal); } finally { careContext.jobs.delete(name); }
       },
       proactiveModelReady: () => !!(model.enabled && model.model),
+      proactiveSessionId,
+      proactiveSessionAvailable: () => !!proactiveSessionId(),
       proactiveBlocked: () => roles.sleeping(state) || tryingOn ? '角色正在休息或试穿' : '',
-      async proactiveGenerate(signal, config) {
-        const text = core.proactive.instruction;
-        const { query, history, extra } = core.backgroundContext(text, state.history, true, config.maxOutputTokens);
+      async proactiveGenerate(signal, config, sessionId, text = core.proactive.instruction) {
+        const target = sessions.get(sessionId)?.info || proactiveSession();
+        const targetRecord = sessions.get(target.id);
+        const { query, history, extra } = core.backgroundContext(text, targetRecord?.history || state.history, true, config.maxOutputTokens);
         let fallback = false;
         const reply = await core.generateDialogue({ text, history, stats: state, maxTokens: config.maxOutputTokens,
           onResult(result) { fallback = result.status === 'fallback'; },
           config: { ...state.character, ...extra, collectionWorldbook: collection, model: model.model, prompt: model.prompt || '', worldbook: book,
-            timelineOrder: session.timelineOrder, sessionSummary: session.summary,
-            memories: session.memoryPolicy === 'isolated' ? [] : recall(query) } }, {
+            timelineOrder: target.timelineOrder, sessionSummary: target.summary,
+            memories: companion.useMemories === false || target.memoryPolicy === 'isolated' ? [] : core.memoryRecall.legacyRetrieve({ memories: core.memoryRecall.visible(companion.memories, target, clock.wall) }, query, core.memoryRecall.tokens) } }, {
           now: scope.platform.now, adapter: manifest.runtime.adapter, persona, canon: role.canon, mood: role.mood,
           touchDialogue: role.touchDialogue, selectCollection: books.select, note() {},
           text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '' },
@@ -815,21 +863,27 @@
             if (signal.aborted) throw Error('请求已取消');
             return new Promise((resolve, reject) => {
               const { id, expires } = companion.proactive.task;
-              careRequest = { id, expires, resolve, reject, sessionId: session.id, revision: messageRevision(sessions.get(session.id)) };
+              careRequest = { id, expires, resolve, reject, sessionId: target.id, revision: messageRevision(sessions.get(target.id)) };
               careReady({ id, body });
             });
           },
         });
         return fallback ? '' : reply;
       },
-      deliverProactive({ id, text }) {
-        const row = { id, text, role: 'assistant', kind: 'event', channel: 'pocket', time: clock.wall, context: { source: 'proactive' } };
-        messages = trimTranscript([...messages, row]);
-        session = sessionRules.append(session, [row]);
-        state.history = [...state.history, { role: 'assistant', content: text }].slice(-12);
-        historyOffset = 0;
-        storeSession();
-        careDelivery = row;
+      deliverProactive({ id, text, sessionId, replyPlan }) {
+        const target = sessions.get(sessionId || proactiveSessionId());
+        if (!target) return { status: 'deferred' };
+        const row = { id, text, role: 'assistant', channel: 'pocket', time: clock.wall, context: { source: 'proactive' },
+          ...(replyPlan ? { turnId: scope.platform.newId(), sequence: 1, origin: 'follow-up' } : { kind: 'event' }) };
+        target.messages = trimTranscript([...target.messages, row]);
+        target.info = sessionRules.append(target.info, [row]);
+        target.history = [...target.history, { role: 'assistant', content: text }].slice(-12);
+        sessions.set(target.info.id, target);
+        dirty = true;
+        careDelivery = { ...row, sessionId: target.info.id };
+        if (target.info.id === session.id) {
+          messages = target.messages; session = target.info; state.history = target.history; historyOffset = 0; storeSession();
+        }
         return { status: 'presented' };
       },
     };
@@ -844,9 +898,11 @@
 
   async function prepareCare(params) {
     if (careRequest && careRequest.expires <= clock.wall) await cancelCare();
-    if (careRequest || !companion.proactiveConfig.enabled) return {};
+    if (careRequest || playback || !companion.proactiveConfig.messagingEnabled) return {};
     roles.advance(state);
-    if (params.desktop && clock.wall >= companion.proactive.next) {
+    if (params.visible) care.markVisible(careContext, session.id);
+    const { next, replyKind } = care.status(careContext);
+    if (params.desktop && !replyKind && next > 0 && clock.wall >= next) {
       companion.proactive.next = clock.wall + 900000;
       companion.proactive.lastResult = '电脑正在负责主动关心，手机稍后再检查';
       dirty = true;
@@ -862,8 +918,8 @@
 
   async function finishCare(params) {
     if (!careRequest || params.id !== careRequest.id) return view();
-    if (params.cancel || careRequest.expires <= clock.wall || careRequest.sessionId !== session.id ||
-        careRequest.revision !== messageRevision(sessions.get(session.id))) {
+    if (params.cancel || careRequest.expires <= clock.wall || careRequest.sessionId !== careContext.proactiveSessionId() ||
+        careRequest.revision !== messageRevision(sessions.get(careRequest.sessionId))) {
       await cancelCare();
       return view();
     }
@@ -874,7 +930,10 @@
     if (!careDelivery) return view();
     const delivered = careDelivery;
     careDelivery = null;
-    return { ...(params.background ? view() : update({ text: delivered.text, animation: 'talk' })), careMessage: delivered.text };
+    const visible = delivered.sessionId === session.id && !params.background;
+    return { ...(visible ? update({ text: delivered.text, animation: 'talk' }) : view()),
+      ...(visible || params.background ? { careMessage: delivered.text } : {}),
+      ...(delivered.origin === 'follow-up' ? { followupSent: true } : {}) };
   }
 
   function transport(body, signal, onDelta, diagnostics) {
@@ -904,7 +963,10 @@
       if (kind === 'title') {
         const turns = record.messages.filter(row => row.kind !== 'event' && row.channel !== 'qq');
         const last = turns.at(-1);
-        if (last?.role !== 'assistant' || last.incomplete || turns.at(-2)?.role !== 'user' || turns.at(-2).incomplete) {
+        const recent = turns.reverse();
+        const reply = recent.find(row => row.origin !== 'follow-up');
+        const user = recent.find(row => row.role === 'user');
+        if (reply?.role !== 'assistant' || last.incomplete || !user || user.incomplete || reply.turnId !== user.turnId) {
           throw Error('请等待一轮对话结束后再生成标题');
         }
       }
@@ -919,6 +981,52 @@
     return manage('session.update', { id: sessionId, patch: result });
   }
 
+  function portableMessage(row) {
+    const { id, role, time, text, turnId, sequence } = row;
+    const base = { id, role, time, text };
+    if (turnId === undefined && sequence === undefined) return base;
+    if (typeof turnId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(turnId) || !Number.isInteger(sequence) ||
+        (role === 'user' ? sequence !== 0 : sequence < 1 || sequence > 4)) throw Error('对话轮次无效');
+    const followup = role === 'assistant' && sequence === 1 && row.origin === 'follow-up';
+    return { ...base, turnId, sequence, ...(followup ? { origin: 'follow-up' } : {}) };
+  }
+
+  function pairedMessages(rows) {
+    const pairs = [];
+    let user;
+    let turn;
+    for (const { id, role, text, time, turnId, origin } of rows) {
+      if (origin === 'follow-up') continue;
+      if (role === 'user') {
+        user = { id, role, text, time };
+        turn = turnId;
+      } else if (user && turn === turnId) {
+        pairs.push(user, { id, role, text, time });
+        user = undefined;
+      } else if (turn && turn === turnId) {
+        pairs.at(-1).text += text;
+      }
+    }
+    return pairs;
+  }
+
+  function validateMessageOrder(rows) {
+    const turns = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) throw Error('对话缺少消息');
+      if (!row.turnId) {
+        const reply = rows[++i];
+        if (row.role !== 'user' || reply?.role !== 'assistant' || reply.turnId) throw Error('电脑对话缺少完整的问答');
+        continue;
+      }
+      const previous = turns.get(row.turnId);
+      const expected = previous === undefined ? (row.origin === 'follow-up' ? 1 : 0) : previous + 1;
+      if (row.sequence !== expected || (row.origin === 'follow-up' && previous !== undefined)) throw Error('对话消息顺序无效');
+      turns.set(row.turnId, row.sequence);
+    }
+  }
+
   function messageSync(method, target, incoming) {
     const id = target.sessionId;
     if (method === 'sync.read' && id === undefined) {
@@ -929,7 +1037,8 @@
     if (method === 'sync.read') {
       if (!record) return { value: { revision, rows: [] } };
       const { title, createdAt, memoryPolicy, timelineId, timelineOrder } = record.info;
-      const rows = record.messages.filter(row => row.kind !== 'event' && !row.localMemory).map(({ id, role, text, time }) => ({ id, role, text, time }));
+      const rows = record.messages.filter(row => row.kind !== 'event' && !row.localMemory).map(portableMessage);
+      while (rows[0]?.role === 'assistant' && rows[0].origin !== 'follow-up') rows.shift();
       return { value: { revision, info: { id, title, createdAt, memoryPolicy,
         ...(timelineId && timelineId !== 'default' ? { timelineId } : {}),
         ...(timelineOrder != null ? { timelineOrder } : {}) }, rows } };
@@ -952,20 +1061,18 @@
       if (old) {
         if (old.text !== row.text || old.role !== row.role || old.time !== row.time) throw Error('同一条消息内容不同，已保留手机记录');
       } else {
-        known.set(row.id, { id: row.id, role: row.role, text: row.text, time: row.time, channel: 'desktop' });
+        known.set(row.id, { ...portableMessage(row), channel: 'desktop' });
         added.push(row);
       }
     }
     const ordered = ids.map(key => known.get(key));
-    if (ordered.some((row, index) => row?.role !== (index % 2 ? 'assistant' : 'user')) || ordered.length % 2) {
-      throw Error('电脑对话缺少完整的问答');
-    }
+    validateMessageOrder(ordered);
     const retained = [...previous.filter(row => row.kind !== 'event' && !ids.includes(row.id)), ...ordered].slice(-transcriptLimit);
     for (const event of previous.filter(row => row.kind === 'event')) {
       const index = retained.findIndex(row => row.time > event.time && row.role === 'user');
       retained.splice(index < 0 ? retained.length : index, 0, event);
     }
-    if (id === session.id && added.length) care.noteSyncedUser(careContext, added);
+    if (id === careContext.proactiveSessionId() && added.length) care.noteSyncedUser(careContext, added);
     const base = record?.info ?? { ...sessionRules.create(sessions.size, options),
       id, createdAt: info.createdAt };
     const next = sessionRules.append(base, retained);
@@ -1035,7 +1142,8 @@
       }
       const sessionTarget = { sessionId: id };
       const current = messageSync('sync.read', sessionTarget).value;
-      const { rows, revision, info } = current;
+      const { revision, info } = current;
+      const rows = op === 'read' && !body.multiReply ? pairedMessages(current.rows) : current.rows;
       if (revision !== body.revision) throw Error('对话刚刚更新，请先同步');
       if (op === 'read') {
         const { offset = 0, known } = body;
@@ -1061,7 +1169,7 @@
         return { peerResponse: { turnId, until } };
       }
       if (op !== 'append' || (turnId != null && !owns) || !Array.isArray(body.rows) || !body.rows.length ||
-          body.rows.length > 20 || body.rows.length % 2 || body.rows.some((row, i) => row.role !== (i % 2 ? 'assistant' : 'user'))) throw Error('请重新同步完整问答');
+          body.rows.length > 20) throw Error('请重新同步完整问答');
       const ids = body.rows.map(row => row.id);
       if (new Set(ids).size !== ids.length) throw Error('消息标识重复');
       const known = new Map(rows.map(row => [row.id, row]));
@@ -1069,11 +1177,18 @@
         const existing = known.get(row.id);
         if (existing && (row.role !== existing.role || row.text !== existing.text || row.time !== existing.time)) throw Error('同一消息内容不同');
       }
-      for (let i = 0; i < ids.length; i += 2) if (known.has(ids[i]) !== known.has(ids[i + 1])) throw Error('问答部分重叠');
+      for (let i = 0; i < ids.length; i++) {
+        if (body.rows[i].turnId) continue;
+        if (body.rows[i].role !== 'user' || body.rows[i + 1]?.role !== 'assistant' || body.rows[i + 1].turnId) throw Error('请重新同步完整问答');
+        if (known.has(ids[i]) !== known.has(ids[i + 1])) throw Error('问答部分重叠');
+        i++;
+      }
       const added = body.rows.filter(row => !known.has(row.id));
       let result = {};
       if (added.length) {
-        const ordered = [...known.keys(), ...added.map(row => row.id)].slice(-transcriptLimit);
+        const window = [...rows, ...added].slice(-transcriptLimit);
+        while (window[0]?.role === 'assistant' && window[0].origin !== 'follow-up') window.shift();
+        const ordered = window.map(row => row.id);
         result = messageSync('sync.apply', sessionTarget, { info: info ?? body.info, rows: added, ids: ordered, expected: revision });
       }
       if (owns) reservations.delete(id);
@@ -1130,14 +1245,15 @@
     }
     switch (method) {
       case 'proactive.save': {
-        companion.proactiveConfig = core.proactiveConfig.config({ ...params, channel: 'desktop' });
+        companion.proactiveConfig = core.proactiveConfig.config({ ...params, channel: 'desktop' }, companion.proactiveConfig);
         care.reschedule(careContext);
         dirty = true;
-        return { ...view(), notice: '已保存主动关心设置' };
+        return { ...view(), notice: '已保存主动消息设置' };
       }
       case 'session.create': {
         const info = sessionRules.create(sessions.size, params);
         setSession({ info, messages: [], history: [] });
+        followCurrentSession();
         storeSession();
         break;
       }
@@ -1145,11 +1261,23 @@
         const value = sessions.get(params.id);
         if (!value) throw Error('会话不存在');
         setSession(value);
+        followCurrentSession();
+        care.markVisible(careContext, session.id);
+        break;
+      }
+      case 'session.active': {
+        if (!['last-used', 'manual'].includes(params.mode)) throw Error('会话设置无效');
+        const id = params.mode === 'last-used' ? session.id : params.id;
+        if (!sessions.has(id)) throw Error('会话不存在');
+        if (companion.proactive.activeSession?.id !== id) delete companion.proactive.pendingReply;
+        companion.proactive.activeSession = { id, mode: params.mode, updatedAt: scope.platform.now() };
+        dirty = true;
         break;
       }
       case 'session.update': {
         const record = sessions.get(params.id);
         if (!record || !core.isSessionUpdateInput({ id: params.id, patch: params.patch })) throw Error('会话设置无效');
+        if (params.patch.memoryPolicy) care.discardReply(careContext, params.id);
         if (params.patch.memoryPolicy === 'isolated') discardSession(params.id, false);
         record.info = sessionRules.update(record.info, params.patch);
         if (session.id === params.id) setSession(record);
@@ -1160,6 +1288,7 @@
         if (!record) throw Error('会话不存在');
         const key = params.key == null || params.key === '' ? null : String(params.key);
         if (key !== null && !story?.choices.some(item => item.key === key)) throw Error('剧情节点无效');
+        care.discardReply(careContext, params.id);
         record.info = sessionRules.update(record.info, { storyKey: key });
         if (session.id === params.id) setSession(record);
         break;
@@ -1174,6 +1303,7 @@
         discardSession(params.id, params.forget === true);
         sessions.delete(params.id);
         if (session.id === params.id) setSession(sessions.values().next().value);
+        followCurrentSession();
         break;
       }
       case 'character.preferences': {
@@ -1339,8 +1469,9 @@
     if (!publish && (method.startsWith('wardrobe.') || ['presentation.resync', 'role.touch', 'overlay.edge'].includes(method))) {
       throw Error('请先启动陪伴');
     }
+    if (['session.select', 'session.create', 'session.delete', 'session.story', 'session.update', 'runtime.close'].includes(method)) playback = undefined;
     if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
-        'session.select', 'session.create', 'session.delete', 'session.story', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
+        'session.select', 'session.create', 'session.delete', 'session.active', 'session.update', 'session.story', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
     if (method === 'runtime.activity') {
       await runtime.activity('background', !params.active);
       return params.active ? update() : view();
@@ -1364,7 +1495,7 @@
         case 'proactive.due': {
           roles.advance(state);
           const { next, reason } = care.status(careContext);
-          return { due: !reason && clock.wall >= next };
+          return { due: !playback && !reason && next > 0 && clock.wall >= next };
         }
         case 'proactive.prepare': return prepareCare(params);
         case 'proactive.finish': return finishCare(params);
@@ -1399,8 +1530,9 @@
             appearance.composition.poses[pose].contentTop || 0, false, pose);
           return part ? update(roles.partInteract(state, part, clock.wall, pose)) : view();
         }
+        case 'chat.advance': return advanceMessage(params);
         case 'chat.send':
-          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true);
+          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true, params.visible === true);
         case 'presentation.resync':
           publish({ kind: 'resync', payload: { active: !runtime.view().suspended, frame: scene() } });
           return view();
@@ -1451,8 +1583,9 @@
       const visible = draftReply.trimStart();
       return /^[{\[`]/.test(visible) || visible.includes('<') ? '' : visible.slice(0, 2000);
     },
-    async transportResult(reply) {
+    async transportResult(reply, wall) {
       if (!pendingTransport || !inFlight) throw Error('模型请求已结束');
+      if (Number.isFinite(wall)) clock.wall = wall;
       const request = pendingTransport;
       pendingTransport = null;
       if (reply.error) request.reject(Object.assign(Error(reply.error), {httpStatus:reply.httpStatus}));

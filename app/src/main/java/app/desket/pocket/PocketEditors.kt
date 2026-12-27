@@ -2104,7 +2104,10 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
     val characterKey = model.currentCharacter?.key
     val proactive = model.state?.details?.optJSONObject("proactive")
     val config = proactive?.optJSONObject("config") ?: JSONObject()
-    var active by rememberSaveable(characterKey) { mutableStateOf(config.optBoolean("enabled")) }
+    var messagingEnabled by rememberSaveable(characterKey) { mutableStateOf(config.optBoolean("messagingEnabled", config.optBoolean("enabled"))) }
+    var followupEnabled by rememberSaveable(characterKey) { mutableStateOf(config.optBoolean("followupEnabled", true)) }
+    var checkInEnabled by rememberSaveable(characterKey) { mutableStateOf(config.optBoolean("checkInEnabled")) }
+    var careEnabled by rememberSaveable(characterKey) { mutableStateOf(config.optBoolean("careEnabled", config.optBoolean("enabled"))) }
     var minHours by rememberSaveable(characterKey) { mutableStateOf(config.optDouble("minHours", 2.0).toString()) }
     var maxHours by rememberSaveable(characterKey) { mutableStateOf(config.optDouble("maxHours", 6.0).toString()) }
     var quietStart by rememberSaveable(characterKey) { mutableStateOf(config.optInt("quietStart", 23).toString()) }
@@ -2119,7 +2122,7 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
         start != null && start in 0..23 && end != null && end in 0..23 && unanswered != null && unanswered in 1..100
 
     Section(
-        title = "4. 主动关心",
+        title = "4. 主动消息发送",
         detail = "消耗聊天模型用量",
         tip = "由角色主动发起问候，消息会显示在陪伴页与悬浮窗，也可通过后台通知送达",
         tipRich = true,
@@ -2139,9 +2142,25 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
         if (characterKey == null || model.state == null) {
             Text("启动角色后可设置该角色的主动关心", style = MaterialTheme.typography.bodySmall)
         } else {
-            Toggle("启用 ${model.state?.name.orEmpty()} 的主动关心", active, enabled) { active = it }
-            EditorField("最短间隔（小时）", minHours, { minHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时")
-            EditorField("最长间隔（小时）", maxHours, { maxHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时，且不小于最短间隔")
+            Toggle("主动消息发送", messagingEnabled, enabled) { messagingEnabled = it }
+            Toggle("对话后主动补充", followupEnabled, enabled && messagingEnabled) { followupEnabled = it }
+            Toggle("长时间未回复时主动跟进", checkInEnabled, enabled && messagingEnabled) { checkInEnabled = it }
+            Text("角色会根据话题在约半小时、一小时或三小时后考虑跟进，你回复后自动取消", style = MaterialTheme.typography.bodySmall)
+            Toggle("日常主动关心", careEnabled, enabled && messagingEnabled) { careEnabled = it }
+            val binding = proactive?.optJSONObject("activeSession")
+            val sessions = model.state?.details?.rows("sessions").orEmpty()
+            val labels = listOf("跟随最近使用的会话") + sessions.map { it.optString("title").ifBlank { "新会话" } }
+            val selected = if (binding?.optString("mode") == "manual") {
+                sessions.indexOfFirst { it.optString("id") == binding.optString("id") } + 1
+            } else 0
+            ModelMenu("主动消息会话", labels[selected], labels, enabled) { index ->
+                val target = sessions.getOrNull(index - 1)
+                val params = if (target == null) json("mode" to "last-used")
+                    else json("mode" to "manual", "id" to target.getString("id"))
+                model.command("session.active", params)
+            }
+            EditorField("日常关心最短间隔（小时）", minHours, { minHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时")
+            EditorField("日常关心最长间隔（小时）", maxHours, { maxHours = it }, 5, keyboardType = KeyboardType.Decimal, supporting = "0.5–24 小时，且不小于最短间隔")
             EditorField("免打扰开始（北京时间）", quietStart, { quietStart = it }, 2, keyboardType = KeyboardType.Number, supporting = "整点 0–23")
             EditorField("免打扰结束（北京时间）", quietEnd, { quietEnd = it }, 2, keyboardType = KeyboardType.Number, supporting = "整点 0–23，起止相同表示全天免打扰")
             EditorField("连续未回复上限", maxUnanswered, { maxUnanswered = it }, 3, keyboardType = KeyboardType.Number, supporting = "1–100 次")
@@ -2155,10 +2174,10 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
             if (reason.isNotBlank()) Text("当前状态：$reason", style = MaterialTheme.typography.bodySmall)
             if (lastResult.isNotBlank()) Text("上次结果：$lastResult", style = MaterialTheme.typography.bodySmall)
             Button(
-                onClick = { model.command("proactive.save", json("enabled" to active, "minHours" to minimum, "maxHours" to maximum, "quietStart" to start, "quietEnd" to end, "maxUnanswered" to unanswered)) },
+                onClick = { model.command("proactive.save", json("messagingEnabled" to messagingEnabled, "followupEnabled" to followupEnabled, "checkInEnabled" to checkInEnabled, "careEnabled" to careEnabled, "minHours" to minimum, "maxHours" to maximum, "quietStart" to start, "quietEnd" to end, "maxUnanswered" to unanswered)) },
                 enabled = enabled && valid,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("保存主动关心设置") }
+            ) { Text("保存主动消息设置") }
         }
     }
 }

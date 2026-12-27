@@ -254,7 +254,7 @@ internal class CoreBridge private constructor(
                     onFailure = { json("error" to (it.localizedMessage ?: "模型连接失败"), "httpStatus" to (it as? ChatHttpError)?.status) },
                 )
             }
-            output = readOutput("PocketHost.transportResult(${provideArgument(result)})")
+            output = readOutput("PocketHost.transportResult(${provideArgument(result)}, ${System.currentTimeMillis()})")
         }
         val packets = output.getJSONArray("packets")
         var response: JSONObject? = null

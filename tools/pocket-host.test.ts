@@ -140,6 +140,84 @@ test('collection lore joins dialogue and respects spoilers and unloading', async
 });
 const completion = (content: string) => ({ choices: [{ message: { content }, finish_reason: 'stop' }] });
 
+function plannedCompletion(continuation: string, lines: string[]) {
+  const plan = { version: 1, continuation, beats: lines.map(text => ({ kind: 'message', text, pauseMs: 500 })) };
+  const head = JSON.stringify({ mood: 'neutral', intent: 'respond', desktopAction: 'none', plan });
+  return completion('<<<DESKET:HEAD>>>' + head + '<<<DESKET:BODY>>>' + lines.join('') + '<<<DESKET:END>>>');
+}
+
+test('message pacing is interruptible, and only the final line schedules a short follow-up', async () => {
+  let now = Date.parse('2026-12-18T15:00:00+08:00');
+  const call = boot(() => now);
+  await call('runtime.start', { pack, instanceId: 'pace', assetRevision: '1', modelSettings: onlineModel });
+  await call('proactive.save', { messagingEnabled: true, followupEnabled: true, careEnabled: false });
+  const send = () => call('chat.send', { text: '今天去哪' }, () => plannedCompletion('continue', ['等等。','一起去吧。']));
+  const first = await send();
+  expect(first.view.messages.map(row => row.text)).toEqual(['今天去哪', '等等。']);
+  expect(first.view.proactive.next).toBe(0);
+  const second = await send();
+  now += 500;
+  const stale = await call('chat.advance', first.view.nextMessage);
+  expect(stale.view.messages).toHaveLength(4);
+  const final = await call('chat.advance', second.view.nextMessage);
+  expect(final.view.messages.at(-1).text).toBe('一起去吧。');
+  expect(final.view.proactive.next).toBe(now + 12000);
+  now += 12000;
+  const req = await call('proactive.prepare', { desktop: true });
+  expect(req.view.state.proactive.lastResult).toBe('正在生成');
+  expect(req.view.body.messages.at(-1).content).toContain('补充');
+  const sent = await call('proactive.finish', { id: req.view.id, response: completion('带上伞吧。') });
+  expect(sent.view.messages.at(-1).text).toBe('带上伞吧。');
+  expect(sent.view.proactive.next).toBe(0);
+});
+
+test('a planned check-in survives restart, re-evaluates once and respects a new user turn', async () => {
+  let now = Date.parse('2026-12-18T15:00:00+08:00');
+  const options = { pack, instanceId: 'check-in', assetRevision: '1', modelSettings: onlineModel };
+  const first = boot(() => now);
+  await first('runtime.start', options);
+  await first('proactive.save', { messagingEnabled: true, checkInEnabled: true, careEnabled: false });
+  const pending = await first('chat.send', { text: '我有点累，休息下' }, () => plannedCompletion('check-in-1h', ['好好休息。']));
+  expect(pending.view.proactive.next).toBe(now + 3600000);
+  const call = boot(() => now);
+  await call('runtime.start', { ...options, saved: pending.save });
+  now += 3600000;
+  const request = await call('proactive.prepare');
+  expect(request.view.state.proactive.lastResult).toBe('正在生成');
+  expect(request.view.body.messages.at(-1).content).toContain('60分钟');
+  const skipped = await call('proactive.finish', { id: request.view.id, response: completion('[SKIP]') });
+  expect(skipped.view.messages).toHaveLength(2);
+  expect(skipped.view.proactive.next).toBe(0);
+  await call('chat.send', { text: '再休息下' }, () => plannedCompletion('check-in-30m', ['好的。']));
+  const back = await call('chat.send', { text: '休息好了' }, () => completion('那就好。'));
+  expect(back.view.proactive.next).toBe(0);
+});
+
+test('proactive messages respect a pinned conversation while another conversation is open', async () => {
+  let now = Date.parse('2026-12-18T16:00:00+08:00');
+  const call = boot(() => now);
+  await call('runtime.start', { pack, instanceId: 'pinned', assetRevision: '1', modelSettings: onlineModel });
+  await call('proactive.save', { messagingEnabled: true, careEnabled: true, minHours: 0.5, maxHours: 0.5 });
+  await call('session.active', { id: 'default', mode: 'manual' });
+  const other = (await call('session.create', { title: '另一个会话' })).view.session.id;
+  now += 1801000;
+  const request = await call('proactive.prepare');
+  expect(request.view.id).toBeTruthy();
+  const sent = await call('proactive.finish', { id: request.view.id, response: completion('今天怎么样？') });
+  expect(sent.view.session.id).toBe(other);
+  expect(sent.view.messages).toHaveLength(0);
+  expect(sent.events).toHaveLength(0);
+  expect(sent.save.sessions.find(row => row.info.id === 'default').messages.at(-1).text).toBe('今天怎么样？');
+  const local = await call('chat.send', { text: '聊点别的' }, () => completion('好呀'));
+  expect(local.save.companion.proactive.unanswered).toBe(1);
+  const deleted = await call('session.delete', { id: 'default' });
+  expect(deleted.view.proactive.activeSession).toMatchObject({ id: other, mode: 'last-used' });
+  const off = await call('proactive.save', { messagingEnabled: false, careEnabled: true });
+  expect(off.view.proactive.config.enabled).toBe(false);
+  now += 3600000;
+  expect((await call('proactive.prepare')).view.body).toBeUndefined();
+});
+
 test('proactive care survives a worker restart, commits one local message and respects reply cooldown', async () => {
   let now = Date.parse('2026-12-18T16:00:00+08:00');
   const options = { pack, instanceId: 'care', assetRevision: '1', modelSettings: onlineModel };
@@ -559,7 +637,7 @@ test('message sync merges offline turns without re-playing them or switching ses
   const local = await call('chat.send', { text: '手机消息' });
   const scope = { kind: 'messages', characterId: pack.manifest.characterId, version: pack.manifest.packageVersion, sessionId: 'default' };
   const snapshot = (await call('sync.read', { scope })).view.value;
-  expect(Object.keys(snapshot.rows[0]).sort()).toEqual(['id', 'role', 'text', 'time']);
+  expect(Object.keys(snapshot.rows[0]).sort()).toEqual(['id', 'role', 'sequence', 'text', 'time', 'turnId']);
   const rows = [{ id: 'first', role: 'user', text: '电脑消息', time: 1 }, { id: 'second', role: 'assistant', text: '收到', time: 2 }];
   const value = { expected: snapshot.revision, info: snapshot.info, ids: ['first', 'second', ...snapshot.rows.map(row => row.id)], rows };
   const merged = await call('sync.apply', { scope, value });
@@ -577,6 +655,26 @@ test('message sync merges offline turns without re-playing them or switching ses
   expect(selected.view.session).toMatchObject({title:'独立会话', timelineId:'later', timelineOrder:4});
   expect(selected.view.messages.map(row => row.text)).toEqual(['电脑消息', '收到']);
   await expect(reopened('sync.read', { scope: { ...scope, characterId: 'wrong.role' } })).rejects.toThrow();
+});
+
+test('a peer appends a later message and a standalone follow-up exactly once', async () => {
+  const call = boot();
+  await call('runtime.start', { pack, instanceId: 'multi', assetRevision: 'peer' });
+  const scope = { kind: 'messages', characterId: pack.manifest.characterId, version: pack.manifest.packageVersion };
+  const post = async body => (await call('sync.peer', { route: 'messages', owner: 'one', body: { scope, ...body } })).view.peerResponse;
+  const { id, revision } = (await post({ op: 'index' })).sessions[0];
+  const rows = ['user', 'assistant', 'assistant'].map((role, sequence) => ({
+    id: 'row' + sequence, turnId: 'turn', sequence, role, text: '对话' + sequence, time: 1000 + sequence,
+  }));
+  const start = await post({ op: 'append', id, revision, rows: rows.slice(0, 2) });
+  await expect(post({ op: 'append', id, revision: start.revision, rows: [{ ...rows[2], sequence: 3 }] })).rejects.toThrow();
+  const tail = [rows[2], { ...rows[1], id: 'late', turnId: 'new', origin: 'follow-up', time: 2000 }];
+  const end = await post({ op: 'append', id, revision: start.revision, rows: tail });
+  expect(end.added).toBe(2);
+  expect((await post({ op: 'append', id, revision: end.revision, rows: tail })).added).toBe(0);
+  expect((await post({ op: 'read', multiReply: true, known: [], id, revision: end.revision })).rows).toEqual([...rows, tail[1]]);
+  const legacy = await post({ op: 'read', known: [], id, revision: end.revision });
+  expect(legacy.rows.map(row => row.text)).toEqual(['对话0', '对话1对话2']);
 });
 
 test('foreground peers serialize chat turns, merge complete pairs and reject stale snapshots', async () => {

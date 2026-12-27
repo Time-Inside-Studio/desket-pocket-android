@@ -50,8 +50,14 @@ internal suspend fun syncMessages(
         val additions = rows.filter { it.getString("id") !in shared }
         fun request(op: String, body: JSONObject) = peer.request("messages", body.put("scope", scope)
             .put("op", op).put("id", id).put("revision", remote))
-        for (batch in additions.chunked(20)) {
+        var start = 0
+        while (start < additions.size) {
             currentCoroutineContext().ensureActive()
+            var end = minOf(start + 20, additions.size)
+            val last = additions[end - 1]
+            if (end < additions.size && last.optString("role") == "user" && !last.has("turnId")) end--
+            val batch = additions.subList(start, end)
+            start = end
             val response = request("append", json("info" to local.getJSONObject("info"), "rows" to JSONArray(batch)))
             remote = response.getString("revision")
         }
@@ -61,7 +67,7 @@ internal suspend fun syncMessages(
         var page: JSONObject
         do {
             currentCoroutineContext().ensureActive()
-            page = request("read", json("known" to JSONArray(localIds), "offset" to offset))
+            page = request("read", json("known" to JSONArray(localIds), "offset" to offset, "multiReply" to true))
             check(page.getString("revision") == remote)
             for (row in page.rows("rows")) received.put(row)
             if (page.isNull("next")) break

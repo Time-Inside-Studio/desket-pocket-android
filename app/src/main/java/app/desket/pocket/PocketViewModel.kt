@@ -228,6 +228,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private var lastInteraction = 0L
     private var runtimeActive = false
     private var careTimer: Job? = null
+    private var messageTimer: Job? = null
+    private var textMessageTimer: Job? = null
     private val quietMinutes get() = if (deepIdle) motionMode.syncMinutes else 0
 
     fun saveMotion(settings: MotionSettings) {
@@ -722,10 +724,30 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         scheduleCare()
     }
 
+    private fun syncNewMessage() {
+        if (receiver.active) receiver.changed("messages")
+        sync.localChange("messages")
+        syncSchedule.schedule(150L)
+    }
+
+    private fun scheduleMessage(view: JSONObject, text: Boolean) {
+        if (text) textMessageTimer?.cancel() else messageTimer?.cancel()
+        val next = view.optJSONObject("nextMessage") ?: return
+        val bridge = (if (text) textEngine else engine) ?: return
+        val target = if (text) conversation?.key ?: return else null
+        val timer = viewModelScope.launch {
+            delay((next.getLong("due") - System.currentTimeMillis()).coerceAtLeast(1L))
+            if (bridge === (if (text) textEngine else engine)) {
+                queue.send(Command("chat.advance", json("id" to next.getString("id")), chatTarget = target))
+            }
+        }
+        if (text) textMessageTimer = timer else messageTimer = timer
+    }
+
     private fun scheduleCare() {
         scheduleCareTimer()
         val care = state?.details?.optJSONObject("proactive")
-        val enabled = careNotifications && modelSettings.optBoolean("enabled") && care?.optJSONObject("config")?.optBoolean("enabled") == true
+        val enabled = careNotifications && modelSettings.optBoolean("enabled") && (care?.optLong("next") ?: 0L) > 0L
         val next = if (enabled) care?.optLong("next") ?: 0L else 0L
         if (appearance.getLong("careNext", 0L) != next) appearance.edit { putLong("careNext", next) }
         if (careScheduled != enabled) {
@@ -737,7 +759,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private fun scheduleCareTimer() {
         careTimer?.cancel()
         val care = state?.details?.optJSONObject("proactive") ?: return
-        if (!active || !modelSettings.optBoolean("enabled") || care.optJSONObject("config")?.optBoolean("enabled") != true) return
+        if (!active || !modelSettings.optBoolean("enabled")) return
         val due = care.optLong("next")
         if (due <= 0) return
         careTimer = viewModelScope.launch {
@@ -762,9 +784,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    private fun canDeliverCare(): Boolean {
+    private fun canDeliverCare(reply: Boolean = state?.details?.optJSONObject("proactive")?.has("replyKind") == true): Boolean {
         if (busy || pendingChat != null || !draft.empty || !modelSettings.optBoolean("enabled")) return false
-        if (unlocked && foreground) return careStage && !chatVisible
+        if (unlocked && foreground) return if (chatVisible) reply && textEngine == null else careStage
         if (overlayVisible) return !careOverlayBusy
         return careNotifications && PocketNotices.careAllowed(getApplication())
     }
@@ -777,15 +799,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             val bridge = engine ?: return
             val entry = currentCharacter ?: return
             val config = state?.details?.optJSONObject("proactive") ?: return
-            if (!config.getJSONObject("config").optBoolean("enabled") || config.optLong("next") > System.currentTimeMillis() || !canDeliverCare()) return
+            val reply = config.has("replyKind")
+            if (config.optLong("next") !in 1L..System.currentTimeMillis() || !canDeliverCare(reply)) return
             val model = modelSettings
             if (!queued("proactive.due").optBoolean("due")) return
-            val desktop = sync.desktopHandlesCare(entry)
+            val desktop = !reply && sync.desktopHandlesCare(entry)
             if (bridge !== engine || model !== modelSettings) return
-            val prepared = queued("proactive.prepare", json("desktop" to desktop, "key" to entry.key))
+            val prepared = queued("proactive.prepare", json("desktop" to desktop, "key" to entry.key, "visible" to (foreground && chatVisible)))
             val body = prepared.optJSONObject("body") ?: return
-            val finish = json("id" to prepared.getString("id"))
-            if (bridge === engine && model === modelSettings && canDeliverCare()) {
+            val finish = json("id" to prepared.getString("id"), "reply" to reply)
+            if (bridge === engine && model === modelSettings && canDeliverCare(reply)) {
                 try {
                     val response = withContext(Dispatchers.IO) { connection.requestAssist(body, model.getString("baseUrl"), entry.id, "care") }
                     finish.put("response", response)
@@ -1173,6 +1196,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun releaseChat() {
+        textMessageTimer?.cancel()
         textEngine?.close()
         textEngine = null
         textState = null
@@ -1183,7 +1207,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val view = checkNotNull(result.view)
         val next = decodeState(view)
         if (view.optString("notice").isNotBlank()) notice = view.optString("notice")
-        if (textEngine != null) textState = next
+        if (textEngine != null) {
+            textState = next
+            scheduleMessage(view, true)
+        }
         else {
             state = next
             publishSystemState(next)
@@ -1225,7 +1252,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true, fromOverlay: Boolean = false): Boolean {
         val chatTarget = conversation?.key?.takeIf { !fromOverlay &&
-            (method == "chat.send" || method.startsWith("session.") || method.startsWith("memory.")) }
+            method != "session.active" && (method == "chat.send" || method.startsWith("session.") || method.startsWith("memory.")) }
         if (requireForeground && !active) refreshPower()
         if (busy || requireForeground && !active) {
             if (method == "character.stop" || method == "character.select") {
@@ -1264,6 +1291,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun releaseCharacter() {
+        messageTimer?.cancel()
         releaseChat()
         voice.release()
         engine?.close()
@@ -1333,10 +1361,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             }
             "proactive.finish" -> {
                 val background = !active
-                if (!canDeliverCare()) command.params.put("cancel", true)
+                if (!canDeliverCare(command.params.optBoolean("reply"))) command.params.put("cancel", true)
                 val current = checkNotNull(engine)
                 val result = current.call(command.method, command.params.put("background", background))
                 applyResult(current, result)
+                if (result.view?.optBoolean("followupSent") == true) syncNewMessage()
                 val text = result.view?.optString("careMessage").orEmpty()
                 if (background && text.isNotEmpty() && careNotifications && !active) {
                     PocketNotices.care(getApplication(), checkNotNull(currentCharacter).id, checkNotNull(state).name, text)
@@ -1721,6 +1750,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     currentCharacter?.let { sync.settleCare(it, command.params, ::readSync) }
                 }
                 val isChatSend = command.method == "chat.send"
+                if (isChatSend || command.method == "chat.advance") command.params.put("visible", foreground && unlocked && chatVisible)
                 val liveTarget = if (isChatSend) (if (direct) conversation else currentCharacter) else null
                 val turn = liveTarget?.let { sync.reserve(it, before?.details?.optJSONObject("session")?.optString("id").orEmpty()) }
                 if (liveTarget != null) {
@@ -1790,6 +1820,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 } else applyResult(activeBridge, result, ::published)
                 val after = if (direct) chatState else state
                 if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
+                if (command.method == "chat.advance" && after?.messages?.lastOrNull()?.id != previousMessage) {
+                    syncNewMessage()
+                }
                 val replied = isChatSend && hasCommittedReply(previousMessage, after?.messages)
                 if (turn != null) {
                     val data = if (replied) runCatching {
@@ -2064,6 +2097,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun publishSystemState(value: PocketState) {
+        scheduleMessage(value.details, false)
         scheduleRefresh()
         scheduleCare()
         val context = getApplication<Application>()
