@@ -2,8 +2,6 @@ package app.desket.pocket
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
@@ -47,16 +45,4 @@ class ExternalCompanionTest {
         assertTrue(snapshot.needsUpdate(snapshot.copy(appearanceRevision = 1), 1000, 1001))
     }
 
-    @Test fun timerOnlyRestoresForSamePackageBeforeExpiry() {
-        for (minutes in listOf(30, 60)) {
-            val timer = TimerSession.start(entry.key, minutes, 500)
-            val end = 500L + minutes * 60_000L
-            assertEquals(minutes * 60_000L, timer.remaining(entry.key, 500))
-            assertNull(timer.remaining("other-version", 501))
-            assertEquals(1L, timer.remaining(entry.key, end - 1))
-            assertNull(timer.remaining(entry.key, end))
-            assertNull(timer.remaining(entry.key, end + 1))
-        }
-        assertThrows(IllegalArgumentException::class.java) { TimerSession.start(entry.key, 31, 0) }
-    }
 }

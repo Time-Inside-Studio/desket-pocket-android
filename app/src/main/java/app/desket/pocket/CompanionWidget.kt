@@ -298,7 +298,7 @@ class CompanionWidget : AppWidgetProvider() {
                 readWidgetAvatar(context, it.key)
                     ?: CharacterLibrary(context).packages.avatarBitmap(it.key, avatarDecodePx)
             }?.let { frameAvatar(it, snapshot?.avatarMode ?: WidgetAvatarMode.BUST) }
-            // Sharing may have been revoked or the character switched during decoding.
+            // The character may have changed or stopped during decoding.
             if (read(prefs) != snapshot) return
             val small = smallViews(context, snapshot, avatar)
             val medium = mediumViews(context, snapshot, updated, avatar)

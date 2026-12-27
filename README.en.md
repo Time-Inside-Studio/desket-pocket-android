@@ -21,7 +21,7 @@ Native Android client bringing desktop pets and deep roleplay (RP) to your phone
 
 Designed for everyday mobile companionship, with no technical setup required to get started:
 
-- **Desktop pets & roleplay (RP) on the go**: More than a chat box, and more than a static sticker. Interact on the dedicated companion screen or enable the floating overlay to keep characters on top of other apps with one-finger drag, pinch-to-resize, edge-peeking, sitting interactions, and a visual wardrobe with hold-to-compare. Built-in lines work offline; connect an AI chat service for long-term memory, memory journals, worldbooks, proactive care, 2–4 character group chats, Home Screen widgets, and timed companion countdowns.
+- **Desktop pets & roleplay (RP) on the go**: More than a chat box, and more than a static sticker. Interact on the dedicated companion screen or enable the floating overlay to keep characters on top of other apps with one-finger drag, pinch-to-resize, edge-peeking, sitting interactions, and a visual wardrobe with hold-to-compare. Built-in lines work offline; connect an AI chat service for long-term memory, memory journals, worldbooks, proactive care, 2–4 character group chats, Home Screen widgets.
 - **Carry fan-made character packages effortlessly**: Import `.petpkg` character and collection packages authored on [Desket desktop](https://github.com/Time-Inside-Studio/desket) (via the visual Character Editor or AI-assisted authoring workflow) to enjoy full artwork, outfits, and lore right on your phone.
 - **Seamless cross-device sync**: Pair with Desket desktop or Apple clients via a pairing code to sync packages, solo and group chats, long-term memories, preferences, and outfits peer-to-peer over LAN or private networks. Switch devices and pick up right where you left off with no public cloud server.
 
@@ -43,7 +43,7 @@ Get APK builds from [GitHub Releases](https://github.com/Time-Inside-Studio/desk
 **System permissions**
 
 - **Floating overlay**: Grant "Display over other apps" when enabling floating overlay companionship in settings.
-- **Notifications & timed companion**: Allow notifications for timed companion countdowns and background proactive care.
+- **Notifications**: Allow notifications for background proactive care.
 - **Camera**: Required when scanning a pairing code from another device.
 
 **Migrating from older builds**

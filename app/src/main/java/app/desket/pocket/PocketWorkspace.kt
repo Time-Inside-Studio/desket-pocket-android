@@ -139,7 +139,7 @@ private enum class Page(val title: String) {
     Floating("悬浮窗陪伴"),
     Display("画面与流畅度"),
     Sound("声音与提醒"),
-    Widgets("小组件与限时陪伴"),
+    Widgets("桌面小组件"),
     Power("省电与流畅度"),
     Usage("使用统计"),
     Feedback("日志与诊断"),
@@ -746,7 +746,7 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                             GroupedDivider()
                             DestinationRow(
                                 title = Page.Widgets.title,
-                                detail = "桌面小组件状态共享与限时陪伴倒计时",
+                                detail = "桌面小组件的显示与操作",
                                 icon = Icons.Default.Home,
                                 onClick = { open(Page.Widgets) },
                             )
@@ -896,15 +896,6 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                         SectionLabel("桌面小组件")
                         GroupedSurface {
                             SwitchRow(
-                                title = "共享陪伴状态",
-                                subtitle = "同步角色状态至桌面小组件",
-                                checked = model.widgetSharing,
-                                icon = Icons.Default.Home,
-                                tip = "开启后应用会把角色名、头像与饱腹/精力/洁净状态同步给系统桌面小组件，刷新频率由系统决定",
-                                onCheckedChange = model::shareWidget,
-                            )
-                            GroupedDivider()
-                            SwitchRow(
                                 title = "显示养成状态",
                                 subtitle = "只控制小组件上的饱腹、精力与洁净，不影响互动",
                                 checked = model.widgetShowMeters,
@@ -932,7 +923,6 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                 )
                             }
                         }
-                        CompanionTimerControls(model)
                     }
                     Page.Power -> PowerSettingsPage(model)
                     Page.About -> AboutPageContent()
@@ -1008,7 +998,6 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                     Page.CompanionMenu -> if (pocket != null) {
                         PageBody(scroll = menuScroll) {
                             CompanionControls(model, pocket, ::leave)
-                            CompanionTimerControls(model)
                             CollectionScenePicker(model)
                             SectionLabel("互动与装扮")
                             GroupedSurface {

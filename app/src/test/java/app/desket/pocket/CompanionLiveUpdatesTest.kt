@@ -12,7 +12,6 @@ class CompanionLiveUpdatesTest {
         assertEquals("$id.OPEN_GROUPS", OPEN_GROUPS)
         assertEquals("$id.OPEN_SYNC", OPEN_SYNC)
         assertEquals("$id.OPEN_COMPANION", OPEN_COMPANION)
-        assertEquals("$id.STOP_COMPANION_TIMER", CompanionTimer.ACTION_STOP)
     }
 
     @Test fun snippetNormalizesWhitespaceAndTruncates() {

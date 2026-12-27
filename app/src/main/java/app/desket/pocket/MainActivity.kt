@@ -18,7 +18,6 @@ private const val SHOW_BETA_NOTICE = true
 
 class PocketApplication : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
-    internal val companionTimer by lazy { CompanionTimer(this) }
     internal val liveUpdates by lazy { CompanionLiveUpdates(this) }
     private val clients = mutableSetOf<Any>()
     internal var showBetaNotice by mutableStateOf(SHOW_BETA_NOTICE)
@@ -30,6 +29,10 @@ class PocketApplication : Application(), ViewModelStoreOwner {
 
     override fun onCreate() {
         super.onCreate()
+        getSystemService(android.app.NotificationManager::class.java).apply {
+            cancel("companion-timer-live", 1)
+            cancel("companion-timer", 1)
+        }
         DiagnosticLogger.init(this)
     }
 
@@ -74,7 +77,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         pocket.refreshPower()
-        pocket.currentCharacter?.let { pocket.companionTimer.restore(it.key) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

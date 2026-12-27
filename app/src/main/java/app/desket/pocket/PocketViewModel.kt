@@ -705,13 +705,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     var openSettings by mutableStateOf(false)
     var openGroups by mutableStateOf(false)
     var openSync by mutableStateOf(false)
-    val companionTimer = (application as PocketApplication).companionTimer
     val liveUpdates = (application as PocketApplication).liveUpdates
     private var chatLiveTarget: CharacterEntry? = null
     private var chatLivePosted = false
     private var chatLiveTimer: Job? = null
-    var widgetSharing by mutableStateOf(appearance.getBoolean("widgetSharing", false))
-        private set
     var widgetShowMeters by mutableStateOf(appearance.getBoolean("widgetShowMeters", true))
         private set
     var widgetTapAction by mutableStateOf(WidgetTapAction.fromKey(appearance.getString("widgetTapAction", null)))
@@ -950,7 +947,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     init {
-        if (!widgetSharing) CompanionWidget.clear(application)
         power.start { next, clockChanged ->
             updatePower(next)
             if (clockChanged && active) {
@@ -1043,7 +1039,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         pendingReply = ""
                     }
                     if (command.method == "runtime.start" && isActive && currentCharacter == null) {
-                        companionTimer.end()
                         updateWidget()
                     }
                     opening = null
@@ -1058,12 +1053,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     fun displayMeters(show: Boolean) {
         showMeters = show
         appearance.edit().putBoolean("showMeters", show).apply()
-    }
-
-    fun shareWidget(enabled: Boolean) {
-        widgetSharing = enabled
-        appearance.edit { putBoolean("widgetSharing", enabled) }
-        updateWidget()
     }
 
     fun showWidgetMeters(show: Boolean) {
@@ -1087,7 +1076,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private fun updateWidget() {
         val entry = currentCharacter
         val snapshot = state
-        if (widgetSharing && entry != null && snapshot != null) {
+        if (entry != null && snapshot != null) {
             val avatar = player.sample(SystemClock.elapsedRealtime())?.let { frame ->
                 WidgetAvatarRenderer.render(frame, textures)
             }
@@ -1329,7 +1318,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         textureBudgets = emptyMap()
         overlayVisibleBounds = OverlayVisibleBounds()
         player.activity(false, SystemClock.elapsedRealtime())
-        companionTimer.end()
         updateWidget()
     }
 
@@ -1959,7 +1947,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             throw failure
         }
         previous?.close()
-        companionTimer.restore(key)
         publishSystemState(checkNotNull(state))
     }
 
@@ -2124,7 +2111,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         scheduleCare()
         val context = getApplication<Application>()
         val id = value.details.optJSONObject("character")?.optString("id").orEmpty()
-        if (widgetSharing) updateWidget()
+        updateWidget()
         PocketNotices.update(context, id, value.details.rows("reminders"))
     }
 
