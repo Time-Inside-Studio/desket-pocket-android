@@ -15,8 +15,8 @@
   };
 
   // index.ts
-  var exports_desket_pocket_core_RL3hc2 = {};
-  __export(exports_desket_pocket_core_RL3hc2, {
+  var exports_desket_pocket_core_LASzc9 = {};
+  __export(exports_desket_pocket_core_LASzc9, {
     AppearanceRequests: () => AppearanceRequests,
     BODY_START: () => BODY_START,
     Behavior: () => Behavior,
@@ -14472,5 +14472,5 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
     }
   }
   // embedded.ts
-  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_RL3hc2 });
+  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_LASzc9 });
 })();

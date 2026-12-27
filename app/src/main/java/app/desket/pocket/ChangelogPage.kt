@@ -23,6 +23,7 @@ private enum class ChangelogKind(val label: Int) {
 private data class ChangelogItem(val kind: ChangelogKind, val text: Int)
 
 private val CHANGELOG_ITEMS = listOf(
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_history),
     ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_model),
     ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_care),
     ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_widget),
