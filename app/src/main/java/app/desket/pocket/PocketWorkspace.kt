@@ -917,6 +917,16 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
                                 )
                             }
+                            GroupedDivider()
+                            Text("角色取景", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                            WidgetAvatarMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = model.widgetAvatarMode == mode,
+                                    onClick = { model.updateWidgetAvatarMode(mode) },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                         CompanionTimerControls(model)
                     }

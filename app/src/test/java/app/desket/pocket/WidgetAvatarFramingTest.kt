@@ -94,6 +94,17 @@ class WidgetAvatarFramingTest {
         assertEquals(88, crop.height) // 70 * 1.25 rounded
     }
 
+    @Test fun explicitAvatarModesChooseLargeBustOrFullHeight() {
+        val alpha = canvas(100, 300) { x, y -> if (x in 15..84 && y in 10..289) 255 else 0 }
+        val large = WidgetAvatarFraming.analyze(100, 300, WidgetAvatarMode.LARGE, alpha)
+        val bust = WidgetAvatarFraming.analyze(100, 300, WidgetAvatarMode.BUST, alpha)
+        val full = WidgetAvatarFraming.analyze(100, 300, WidgetAvatarMode.FULL, alpha)
+        assertTrue(large.height < bust.height)
+        assertEquals(88, bust.height)
+        assertEquals(280, full.height)
+        assertEquals(289, full.bottom)
+    }
+
     @Test fun coverSourceRectPreservesTopOnTallImages() {
         val rect = WidgetAvatarFraming.coverSourceRect(100, 200, 1.0f)
         assertEquals(0, rect[0])

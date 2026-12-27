@@ -24,6 +24,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".WidgetConfigureActivity" android:exported="true" android:theme="@style/PocketTheme" />
         <service android:name=".CompanionOverlay" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled floating character with live animation, drag and touch interaction across apps" />

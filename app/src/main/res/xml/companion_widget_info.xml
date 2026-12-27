@@ -3,4 +3,5 @@
     xmlns:tools="http://schemas.android.com/tools" tools:targetApi="31"
     android:minWidth="110dp" android:minHeight="100dp" android:targetCellWidth="2" android:targetCellHeight="2"
     android:initialLayout="@layout/companion_widget" android:description="@string/widget_description"
-    android:resizeMode="horizontal" android:updatePeriodMillis="0" android:widgetCategory="home_screen" />
+    android:resizeMode="horizontal" android:updatePeriodMillis="0" android:widgetCategory="home_screen"
+    android:configure="app.desket.pocket.WidgetConfigureActivity" />

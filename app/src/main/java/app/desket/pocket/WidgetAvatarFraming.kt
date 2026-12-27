@@ -4,6 +4,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal enum class WidgetAvatarMode(val key: String, val label: String) {
+    LARGE("large", "大头像"),
+    BUST("bust", "上半身"),
+    FULL("full", "全身");
+
+    companion object {
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: BUST
+    }
+}
+
 internal enum class WidgetAvatarPlacement {
     /** Full-bleed cover panel on the leading edge (opaque / edge-to-edge image). */
     COVER_LEADING,
@@ -38,7 +48,15 @@ internal object WidgetAvatarFraming {
     private const val TALL_ASPECT_THRESHOLD = 1.45f
     private const val UPPER_BODY_ASPECT = 1.25f
 
-    fun analyze(width: Int, height: Int, alphaAt: (x: Int, y: Int) -> Int): WidgetAvatarCrop {
+    fun analyze(width: Int, height: Int, alphaAt: (x: Int, y: Int) -> Int): WidgetAvatarCrop =
+        analyze(width, height, WidgetAvatarMode.BUST, alphaAt)
+
+    fun analyze(
+        width: Int,
+        height: Int,
+        mode: WidgetAvatarMode,
+        alphaAt: (x: Int, y: Int) -> Int,
+    ): WidgetAvatarCrop {
         require(width > 0 && height > 0) { "Avatar dimensions must be positive" }
 
         var minX = width
@@ -83,8 +101,13 @@ internal object WidgetAvatarFraming {
         val rawH = maxY - minY + 1
         var cropBottom = maxY
         var forcedBottomCut = false
-        if (rawH.toFloat() / rawW > TALL_ASPECT_THRESHOLD) {
-            val targetH = max(1, (rawW * UPPER_BODY_ASPECT).roundToInt())
+        val shouldCrop = when (mode) {
+            WidgetAvatarMode.LARGE -> rawH.toFloat() / rawW > 1f
+            WidgetAvatarMode.BUST -> rawH.toFloat() / rawW > TALL_ASPECT_THRESHOLD
+            WidgetAvatarMode.FULL -> false
+        }
+        if (shouldCrop) {
+            val targetH = max(1, (rawW * if (mode == WidgetAvatarMode.LARGE) 0.85f else UPPER_BODY_ASPECT).roundToInt())
             if (minY + targetH - 1 < maxY) {
                 cropBottom = min(maxY, minY + targetH - 1)
                 forcedBottomCut = true

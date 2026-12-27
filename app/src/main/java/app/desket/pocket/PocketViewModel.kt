@@ -42,6 +42,8 @@ internal data class ChatLine(
     val durationMs: Long? = null,
     val inputTokens: Int? = null,
     val outputTokens: Int? = null,
+    val incomplete: Boolean = false,
+    val channel: String = "",
 )
 
 internal fun hasCommittedReply(previousId: String?, messages: List<ChatLine>?): Boolean =
@@ -83,6 +85,8 @@ internal fun chatLineFromJson(row: JSONObject): ChatLine {
         durationMs = durationMs,
         inputTokens = inputTokens,
         outputTokens = outputTokens,
+        incomplete = row.optBoolean("incomplete"),
+        channel = row.optString("channel"),
     )
 }
 
@@ -712,6 +716,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     var widgetTapAction by mutableStateOf(WidgetTapAction.fromKey(appearance.getString("widgetTapAction", null)))
         private set
+    var widgetAvatarMode by mutableStateOf(WidgetAvatarMode.fromKey(appearance.getString("widgetAvatarMode", null)))
+        private set
     var openCare by mutableStateOf<String?>(null)
     var careNotifications by mutableStateOf(appearance.getBoolean("careNotifications", false))
         private set
@@ -795,7 +801,6 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         if (checkingCare) return
         checkingCare = true
         try {
-            queued("care.ready")
             val bridge = engine ?: return
             val entry = currentCharacter ?: return
             val config = state?.details?.optJSONObject("proactive") ?: return
@@ -868,9 +873,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             assistSettings.optJSONObject(kind)?.optBoolean("enabled") != true) return null
         val current = chatState ?: return null
         val info = current.details.getJSONObject("session")
+        if (info.optString("storyKey").isNotEmpty()) return null
         val session = info.getString("id")
         val last = current.messages.lastOrNull()
-        if (kind == "suggest" && ((visibleOnly && !draft.empty) || last?.fromUser == true)) return null
+        if (kind == "suggest" && ((visibleOnly && !draft.empty) || last?.fromUser == true ||
+                    last?.incomplete == true || last?.channel == "qq")) return null
         if (kind == "complete" && (!completionReady || draft.dialogue.isBlank() || draft.preview.length >= 2000)) return null
         val key = "${chatCharacter?.key}:${info.optLong("createdAt")}:${info.optLong("messageCount")}"
         return AssistInput(key, session, last?.id, if (kind == "complete") draft.dialogue else "", assistSettings, modelSettings)
@@ -1071,10 +1078,24 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         CompanionWidget.setTapAction(getApplication(), action)
     }
 
+    fun updateWidgetAvatarMode(mode: WidgetAvatarMode) {
+        widgetAvatarMode = mode
+        appearance.edit { putString("widgetAvatarMode", mode.key) }
+        updateWidget()
+    }
+
     private fun updateWidget() {
         val entry = currentCharacter
         val snapshot = state
-        if (widgetSharing && entry != null && snapshot != null) CompanionWidget.update(getApplication(), entry, snapshot, widgetShowMeters)
+        if (widgetSharing && entry != null && snapshot != null) {
+            val avatar = player.sample(SystemClock.elapsedRealtime())?.let { frame ->
+                WidgetAvatarRenderer.render(frame, textures)
+            }
+            CompanionWidget.update(
+                getApplication(), entry, snapshot, widgetShowMeters,
+                avatar = avatar, appearanceRevision = player.revision, avatarMode = widgetAvatarMode,
+            )
+        }
         else CompanionWidget.clear(getApplication())
     }
 

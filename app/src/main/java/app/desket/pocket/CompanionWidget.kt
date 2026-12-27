@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -59,17 +60,19 @@ internal fun openCompanion(context: Context, action: WidgetTapAction = WidgetTap
         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-// The package key locates the installed thumbnail. No chat, profile or artwork is copied into preferences.
+// The package key locates the installed thumbnail and the rendered appearance file. No chat or profile is copied into preferences.
 internal data class CompanionSnapshot(
     val key: String, val name: String, val hunger: Int, val energy: Int, val cleanliness: Int,
     val showMeters: Boolean = true, val outfit: String = "", val pose: String = "", val expression: String = "",
+    val appearanceRevision: Long = 0L, val avatarMode: WidgetAvatarMode = WidgetAvatarMode.BUST,
 ) {
-    constructor(entry: CharacterEntry, state: PocketState, showMeters: Boolean = true) : this(entry.key, entry.name.take(40),
+    constructor(entry: CharacterEntry, state: PocketState, showMeters: Boolean = true, appearanceRevision: Long = 0L, avatarMode: WidgetAvatarMode = WidgetAvatarMode.BUST) : this(entry.key, entry.name.take(40),
         state.hunger.coerceIn(0, 100), state.energy.coerceIn(0, 100), state.cleanliness.coerceIn(0, 100),
         showMeters = showMeters,
         outfit = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("outfit").orEmpty(),
         pose = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("pose").orEmpty(),
-        expression = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("expression").orEmpty())
+        expression = (state.details.optJSONObject("settings") ?: state.details.optJSONObject("appearance"))?.optString("expression").orEmpty(),
+        appearanceRevision = appearanceRevision, avatarMode = avatarMode)
 
     fun needsUpdate(previous: CompanionSnapshot?, updated: Long, now: Long) =
         previous != this || now - updated !in 0L until 900_000L
@@ -123,12 +126,12 @@ class CompanionWidget : AppWidgetProvider() {
             return current
         }
 
-        private fun frameAvatar(source: Bitmap): FramedAvatar {
+        private fun frameAvatar(source: Bitmap, mode: WidgetAvatarMode): FramedAvatar {
             val w = source.width
             val h = source.height
             val pixels = IntArray(w * h)
             source.getPixels(pixels, 0, w, 0, 0, w, h)
-            val crop = WidgetAvatarFraming.analyze(w, h) { x, y -> pixels[y * w + x] ushr 24 }
+            val crop = WidgetAvatarFraming.analyze(w, h, mode) { x, y -> pixels[y * w + x] ushr 24 }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
             if (crop.placement == WidgetAvatarPlacement.COVER_LEADING) {
@@ -204,13 +207,17 @@ class CompanionWidget : AppWidgetProvider() {
             return CompanionSnapshot(key, prefs.getString("name", null).orEmpty(), prefs.getInt("hunger", 0),
                 prefs.getInt("energy", 0), prefs.getInt("cleanliness", 0),
                 prefs.getBoolean("showMeters", true), prefs.getString("outfit", null).orEmpty(),
-                prefs.getString("pose", null).orEmpty(), prefs.getString("expression", null).orEmpty())
+                prefs.getString("pose", null).orEmpty(), prefs.getString("expression", null).orEmpty(),
+                prefs.getLong("appearanceRevision", 0L),
+                WidgetAvatarMode.fromKey(prefs.getString("avatarMode", null)))
         }
 
         internal fun clear(context: Context) {
             val prefs = storage(context)
-            if (prefs.all.isEmpty()) return
+            val avatarDirectory = java.io.File(context.filesDir, "widget-avatar")
+            if (prefs.all.isEmpty() && !avatarDirectory.exists()) return
             prefs.edit { clear() }
+            avatarDirectory.deleteRecursively()
             refresh(context)
         }
 
@@ -219,12 +226,45 @@ class CompanionWidget : AppWidgetProvider() {
             refresh(context)
         }
 
-        internal fun update(context: Context, entry: CharacterEntry, state: PocketState, showMeters: Boolean = true) {
-            val next = CompanionSnapshot(entry, state, showMeters)
+        internal fun applyConfiguration(
+            context: Context,
+            showMeters: Boolean,
+            avatarMode: WidgetAvatarMode,
+            tapAction: WidgetTapAction,
+        ) {
+            storage(context).edit {
+                putBoolean("showMeters", showMeters)
+                putString("avatarMode", avatarMode.key)
+                putString("tapAction", tapAction.key)
+            }
+            refresh(context)
+        }
+
+        internal fun update(
+            context: Context,
+            entry: CharacterEntry,
+            state: PocketState,
+            showMeters: Boolean = true,
+            avatar: Bitmap? = null,
+            appearanceRevision: Long = 0L,
+            avatarMode: WidgetAvatarMode = WidgetAvatarMode.BUST,
+        ) {
+            val display = context.getSharedPreferences("pocket-display", Context.MODE_PRIVATE)
+            val effectiveShowMeters = display.getBoolean("widgetShowMeters", showMeters)
+            val effectiveAvatarMode = WidgetAvatarMode.fromKey(display.getString("widgetAvatarMode", avatarMode.key))
+            val next = CompanionSnapshot(entry, state, effectiveShowMeters, appearanceRevision, effectiveAvatarMode)
             val prefs = storage(context)
             val tapAction = prefs.getString("tapAction", null)
             val now = System.currentTimeMillis()
-            if (!next.needsUpdate(read(prefs), prefs.getLong("updated", 0), now)) return
+            val previous = read(prefs)
+            if (!next.needsUpdate(previous, prefs.getLong("updated", 0), now)) return
+            if (previous != null && previous.key != entry.key && previous.key.matches(Regex("[a-f0-9]{64}"))) {
+                widgetAvatarFile(context, previous.key).delete()
+            }
+            if (avatar != null) writeWidgetAvatar(context, entry.key, avatar)
+            else if (previous?.key == entry.key && previous.appearanceRevision != appearanceRevision) {
+                widgetAvatarFile(context, entry.key).delete()
+            }
             prefs.edit {
                 clear() // Also remove the pre-sharing widget's free-form status.
                 putString("key", next.key)
@@ -236,6 +276,8 @@ class CompanionWidget : AppWidgetProvider() {
                 putString("outfit", next.outfit)
                 putString("pose", next.pose)
                 putString("expression", next.expression)
+                putLong("appearanceRevision", next.appearanceRevision)
+                putString("avatarMode", next.avatarMode.key)
                 if (tapAction != null) putString("tapAction", tapAction)
                 putLong("updated", now)
             }
@@ -252,7 +294,10 @@ class CompanionWidget : AppWidgetProvider() {
             val prefs = storage(context)
             val snapshot = read(prefs)
             val updated = prefs.getLong("updated", 0)
-            val avatar = snapshot?.let { CharacterLibrary(context).packages.avatarBitmap(it.key, avatarDecodePx) }?.let(::frameAvatar)
+            val avatar = snapshot?.let {
+                readWidgetAvatar(context, it.key)
+                    ?: CharacterLibrary(context).packages.avatarBitmap(it.key, avatarDecodePx)
+            }?.let { frameAvatar(it, snapshot?.avatarMode ?: WidgetAvatarMode.BUST) }
             // Sharing may have been revoked or the character switched during decoding.
             if (read(prefs) != snapshot) return
             val small = smallViews(context, snapshot, avatar)
@@ -262,6 +307,28 @@ class CompanionWidget : AppWidgetProvider() {
             } else for (id in ids) {
                 val width = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
                 manager.updateAppWidget(id, if (width >= wide) medium else small)
+            }
+        }
+
+        private fun widgetAvatarFile(context: Context, key: String): java.io.File {
+            require(key.matches(Regex("[a-f0-9]{64}")))
+            return java.io.File(java.io.File(context.filesDir, "widget-avatar"), "$key.png")
+        }
+
+        private fun readWidgetAvatar(context: Context, key: String): Bitmap? =
+            widgetAvatarFile(context, key).takeIf { it.isFile && it.length() in 1L..8L * 1024 * 1024 }
+                ?.let { BitmapFactory.decodeFile(it.path) }
+
+        private fun writeWidgetAvatar(context: Context, key: String, avatar: Bitmap) {
+            runCatching {
+                val target = widgetAvatarFile(context, key)
+                target.parentFile?.mkdirs()
+                val temp = java.io.File(target.parentFile, ".${target.name}.${System.nanoTime()}.tmp")
+                temp.outputStream().use { output ->
+                    check(avatar.compress(Bitmap.CompressFormat.PNG, 100, output))
+                }
+                if (target.exists()) target.delete()
+                check(temp.renameTo(target)) { "保存小组件角色图失败" }
             }
         }
 

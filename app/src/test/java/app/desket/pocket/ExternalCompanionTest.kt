@@ -27,6 +27,8 @@ class ExternalCompanionTest {
         assertEquals("sitting", snapshot.pose)
         assertEquals("happy", snapshot.expression)
         assertFalse(snapshot.showMeters)
+        assertEquals(WidgetAvatarMode.BUST, snapshot.avatarMode)
+        assertEquals(WidgetAvatarMode.FULL, CompanionSnapshot(entry, state, avatarMode = WidgetAvatarMode.FULL).avatarMode)
     }
 
     @Test fun widgetTapActionDefaultsToQuickChat() {
@@ -42,6 +44,7 @@ class ExternalCompanionTest {
         assertTrue(snapshot.needsUpdate(snapshot, 1000, 999))
         assertTrue(snapshot.needsUpdate(snapshot.copy(energy = 1), 1000, 1001))
         assertTrue(snapshot.needsUpdate(snapshot.copy(key = "pack-b"), 1000, 1001))
+        assertTrue(snapshot.needsUpdate(snapshot.copy(appearanceRevision = 1), 1000, 1001))
     }
 
     @Test fun timerOnlyRestoresForSamePackageBeforeExpiry() {
