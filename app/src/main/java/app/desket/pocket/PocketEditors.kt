@@ -1560,6 +1560,11 @@ internal fun ModelPage(model: PocketViewModel) {
     var guideSecondary by rememberSaveable { mutableStateOf("") }
     var providerId by rememberSaveable { mutableStateOf(saved.optString("activeProviderId")) }
     var providerName by rememberSaveable { mutableStateOf(saved.optString("providerName", "当前服务")) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    var samplingDraft by rememberSaveable { mutableStateOf(ArrayList(samplingParameters.map { saved.optJSONObject("sampling")?.optString(it.name).orEmpty() })) }
+    fun samplingInput() = JSONObject().apply {
+        samplingParameters.forEachIndexed { index, parameter -> put(parameter.name, samplingDraft[index]) }
+    }
     val service = saved.optString("baseUrl")
     val providers = saved.rows("providers")
     val serviceSaved = service.isNotBlank() && service == address.trim().trimEnd('/') && key.isEmpty() && !clear &&
@@ -1576,6 +1581,7 @@ internal fun ModelPage(model: PocketViewModel) {
         streaming = saved.optBoolean("streaming", true)
         providerId = saved.optString("activeProviderId")
         providerName = saved.optString("providerName", "当前服务")
+        samplingDraft = ArrayList(samplingParameters.map { saved.optJSONObject("sampling")?.optString(it.name).orEmpty() })
         key = ""
         clear = false
     }
@@ -1672,6 +1678,7 @@ internal fun ModelPage(model: PocketViewModel) {
                             "memoryModel" to memoryModel,
                             "enabled" to active,
                             "streaming" to streaming,
+                            "sampling" to samplingInput(),
                             "providerId" to providerId,
                             "providerName" to providerName,
                             "clear" to clear,
@@ -1735,6 +1742,39 @@ internal fun ModelPage(model: PocketViewModel) {
                 }
             }
 
+            OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(if (advanced) R.string.sampling_collapse else R.string.sampling_expand))
+            }
+            if (advanced) {
+                Text(stringResource(R.string.sampling_help), style = MaterialTheme.typography.bodySmall)
+                samplingParameters.forEachIndexed { index, parameter ->
+                    val range = when (parameter.name) {
+                        "temperature" -> "0–2"
+                        "top_p" -> "0–1"
+                        "top_k" -> "1+"
+                        else -> "−2–2"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = samplingDraft[index],
+                            onValueChange = { value ->
+                                if (value.length <= 32) samplingDraft = ArrayList(samplingDraft).apply { set(index, value) }
+                            },
+                            label = { Text(parameter.name + " (" + range + ")") },
+                            placeholder = { Text(stringResource(R.string.sampling_default)) },
+                            modifier = Modifier.weight(1f),
+                            enabled = enabled,
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            keyboardOptions = KeyboardOptions(keyboardType = if (parameter.min >= 0) KeyboardType.Decimal else KeyboardType.Text),
+                        )
+                        InfoTip(parameter.name, stringResource(parameter.tip))
+                    }
+                }
+                OutlinedButton(onClick = { samplingDraft = ArrayList(samplingParameters.map { "" }) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.sampling_reset))
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
                     onClick = { model.command("model.list") },
@@ -1761,6 +1801,7 @@ internal fun ModelPage(model: PocketViewModel) {
                             "memoryModel" to memoryModel,
                             "enabled" to active,
                             "streaming" to streaming,
+                            "sampling" to samplingInput(),
                             "clear" to false,
                         ),
                     )

@@ -8,6 +8,17 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ModelGuidanceTest {
+    @Test fun samplingPreservesZeroAndOmittedValuesAndValidatesRanges() {
+        val clean = validateSamplingDraft(JSONObject("""{"temperature":"0","top_k":"42","top_p":"","presence_penalty":"-1"}"""))
+        assertEquals(0.0, clean.getDouble("temperature"), 0.0)
+        assertEquals(42, clean.getInt("top_k"))
+        assertEquals(-1.0, clean.getDouble("presence_penalty"), 0.0)
+        assertFalse(clean.has("top_p"))
+        assertEquals(0, validateSamplingDraft(JSONObject()).length())
+        for (invalid in listOf("""{"top_k":"1.5"}""", """{"temperature":"NaN"}""", """{"top_p":"2"}""")) {
+            assertThrows(IllegalArgumentException::class.java) { validateSamplingDraft(JSONObject(invalid)) }
+        }
+    }
     @Test fun oneModelCanEnableOrDisableTheTwoFeaturesWithoutChangingCompletion() {
         val previous = JSONObject("""{"complete":{"enabled":true,"model":"existing"}}""")
         for (enabled in listOf(true, false)) {

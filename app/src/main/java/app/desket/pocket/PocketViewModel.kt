@@ -1681,7 +1681,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     params.getString("memoryModel"), params.getBoolean("enabled"), params.getString("apiKey"), params.getBoolean("clear"),
                     params.opt("streaming") as? Boolean,
                     params.optString("providerId").takeIf { params.has("providerId") },
-                    params.optString("providerName").takeIf { params.has("providerName") }, params.opt("protocol") as? String) }
+                    params.optString("providerName").takeIf { params.has("providerName") }, params.opt("protocol") as? String,
+                    params.optJSONObject("sampling")) }
                 modelSettings = saved
                 availableModels = emptyList()
                 bridge?.call("model.settings", saved)?.let(::accept)

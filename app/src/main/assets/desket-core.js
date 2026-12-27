@@ -15,8 +15,8 @@
   };
 
   // index.ts
-  var exports_desket_pocket_core_7Re1vS = {};
-  __export(exports_desket_pocket_core_7Re1vS, {
+  var exports_desket_pocket_core_RL3hc2 = {};
+  __export(exports_desket_pocket_core_RL3hc2, {
     AppearanceRequests: () => AppearanceRequests,
     BODY_START: () => BODY_START,
     Behavior: () => Behavior,
@@ -155,11 +155,13 @@
     request: () => request,
     resolvePersona: () => resolve2,
     runDialogue: () => runDialogue,
+    samplingLimits: () => samplingLimits,
     sceneActions: () => sceneActions,
     sceneCue: () => sceneCue,
     selectContext: () => selectContext,
     storyTimeline: () => exports_story_timeline,
     substateCatalog: () => exports_substate_catalog,
+    validateModelSampling: () => validateModelSampling,
     wardrobe: () => exports_chat_wardrobe,
     wardrobeAction: () => wardrobeAction,
     wardrobeRequest: () => wardrobeRequest,
@@ -2057,6 +2059,30 @@
     return host === "api.deepseek.com" ? "schema" : "strict";
   }
   // model-wire.ts
+  var samplingLimits = {
+    temperature: [0, 2],
+    top_p: [0, 1],
+    top_k: [1, Number.MAX_SAFE_INTEGER],
+    frequency_penalty: [-2, 2],
+    presence_penalty: [-2, 2]
+  };
+  function validateModelSampling(value) {
+    if (value === undefined)
+      return {};
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw Error("模型采样参数无效");
+    const result = {};
+    for (const [name, number] of Object.entries(value)) {
+      if (!Object.hasOwn(samplingLimits, name))
+        throw Error("模型采样参数无效");
+      const key = name;
+      const [min, max] = samplingLimits[key];
+      if (typeof number !== "number" || !Number.isFinite(number) || number < min || number > max || key === "top_k" && !Number.isSafeInteger(number))
+        throw Error(name + " 参数无效");
+      result[key] = number;
+    }
+    return result;
+  }
   function failure() {
     throw Object.assign(Error("模型回复中断或格式无效，请重新发送"), { code: "stream-error" });
   }
@@ -2080,8 +2106,13 @@
     });
   }
   function encodeModelRequest(protocol, body, stream, base = "") {
-    if (protocol === "chat")
-      return body;
+    const { sampling: rawSampling, ...requestBody } = body;
+    const sampling = validateModelSampling(rawSampling);
+    const host = /^https:\/\/([^/:?#]+)/i.exec(base)?.[1].toLowerCase();
+    if (protocol === "chat") {
+      const { top_k, ...standard } = sampling;
+      return { ...requestBody, ...standard, ...top_k !== undefined && host !== "api.openai.com" ? { top_k } : {} };
+    }
     if (!["responses", "messages", "interactions"].includes(protocol) || body.tools)
       return failure();
     const instructions = [];
@@ -2109,6 +2140,10 @@
       if (system)
         request.system = system;
       request.max_tokens = body.max_tokens ?? 2048;
+      for (const key of ["temperature", "top_p", "top_k"]) {
+        if (sampling[key] !== undefined && host !== "api.anthropic.com")
+          request[key] = sampling[key];
+      }
       if (schema)
         request.output_config = { format: { type: "json_schema", schema } };
       return request;
@@ -2120,6 +2155,10 @@
         request.system_instruction = system;
       if (body.max_tokens)
         request.generation_config = { max_output_tokens: body.max_tokens };
+      for (const key of ["temperature", "top_p"]) {
+        if (sampling[key] !== undefined && host !== "generativelanguage.googleapis.com")
+          (request.generation_config ??= {})[key] = sampling[key];
+      }
       if (schema)
         request.response_format = { type: "text", mime_type: "application/json", schema };
       return request;
@@ -2131,6 +2170,10 @@
     const mode = outputMode(protocol, base);
     if (Number.isFinite(body.temperature) && !/^https:\/\/(?:api\.openai\.com|api\.moonshot\.(cn|ai))\//i.test(base))
       request.temperature = body.temperature;
+    for (const key of ["temperature", "top_p"]) {
+      if (sampling[key] !== undefined)
+        request[key] = sampling[key];
+    }
     if (schema && mode !== "prompt" && mode !== "object") {
       const { name, strict } = format.json_schema;
       request.text = { format: { type: "json_schema", name, schema, ...mode === "strict" && strict ? { strict: true } : {} } };
@@ -5000,6 +5043,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
     const body = {
       model: config.model.trim(),
       temperature: 0.8,
+      ...config.sampling ? { sampling: validateModelSampling(config.sampling) } : {},
       ...json?.format ? { response_format: json.format } : {},
       max_tokens: budget,
       messages: [
@@ -14428,5 +14472,5 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
     }
   }
   // embedded.ts
-  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_7Re1vS });
+  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_RL3hc2 });
 })();

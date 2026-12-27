@@ -27,6 +27,27 @@ internal class ChatHttpError(val status: Int) : IllegalStateException(
 )
 
 internal val modelRoutes = mapOf("chat" to "chat/completions", "responses" to "responses", "messages" to "messages", "interactions" to "interactions")
+internal data class SamplingParameter(val name: String, val min: Double, val max: Double, val tip: Int)
+internal val samplingParameters = listOf(
+    SamplingParameter("temperature", 0.0, 2.0, R.string.sampling_temperature),
+    SamplingParameter("top_p", 0.0, 1.0, R.string.sampling_top_p),
+    SamplingParameter("top_k", 1.0, 9007199254740991.0, R.string.sampling_top_k),
+    SamplingParameter("frequency_penalty", -2.0, 2.0, R.string.sampling_frequency),
+    SamplingParameter("presence_penalty", -2.0, 2.0, R.string.sampling_presence),
+)
+
+internal fun validateSamplingDraft(draft: JSONObject): JSONObject = JSONObject().apply {
+    require(draft.keys().asSequence().all { key -> samplingParameters.any { it.name == key } }) { "模型采样参数无效" }
+    for (parameter in samplingParameters) {
+        val text = draft.optString(parameter.name).trim()
+        if (text.isEmpty()) continue
+        val value = text.toDoubleOrNull()
+        require(value != null && value.isFinite() && value in parameter.min..parameter.max &&
+            (parameter.name != "top_k" || value % 1.0 == 0.0)) { "${parameter.name} 参数无效" }
+        put(parameter.name, value)
+    }
+}
+
 internal class ModelConnection(context: Context, private val sandbox: CoreSandbox) {
     private val settings = context.getSharedPreferences("pocket-model", Context.MODE_PRIVATE)
     val usage = UsageJournal(context.noBackupFilesDir)
@@ -96,11 +117,14 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
             "providerId" to active?.optString("id").orEmpty(),
             "providerName" to active?.optString("name", "当前服务").orEmpty(),
             "streaming" to settings.getBoolean("streaming", true),
+            "sampling" to sampling(),
             "enabled" to (active?.optBoolean("enabled") == true),
             "hasKey" to (active?.let { hasKey(it.optString("id")) } == true),
         ).put("activeProviderId", active?.optString("id").orEmpty())
             .put("providers", JSONArray(rows.map(::providerView)))
     }
+
+    private fun sampling() = JSONObject(settings.getString("sampling", "{}") ?: "{}")
 
     private fun version(row: JSONObject): String = row.optString("modelKeyVersion").ifEmpty {
         if (hasKey(row.getString("id"))) "0" else ""
@@ -143,7 +167,7 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
     }
 
     fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?,
-             providerId: String? = null, providerName: String? = null, protocol: String? = null): JSONObject {
+             providerId: String? = null, providerName: String? = null, protocol: String? = null, sampling: JSONObject? = null): JSONObject {
         val base = baseUrl.trim().trimEnd('/')
         val name = model.trim()
         val typed = apiKey.trim()
@@ -173,6 +197,7 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
         else if (old != base) target.remove("modelKeyVersion")
         val next = rows.filterNot { it.optString("id") == id }.toMutableList().apply { add(target) }
         val changes = settings.edit()
+        if (sampling != null) changes.putString("sampling", validateSamplingDraft(sampling).toString())
         if (streaming != null) changes.putBoolean("streaming", streaming)
         if (clear) { changes.remove(providerKey(id)); if (id == "legacy") changes.remove("secret") }
         else if (typed.isNotEmpty()) changes.putString(providerKey(id), secretFor(id).encrypt(typed))
@@ -288,7 +313,15 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                val outgoing = codec?.wire("encode", json("body" to body, "baseUrl" to base, "protocol" to protocol)) ?: body
+                val requestBody = JSONObject(body.toString())
+                if (feature == "chat.send" || feature == "group" || feature == "care") {
+                    val parameters = sampling()
+                    if (codec == null) parameters.keys().forEach {
+                        if (it != "top_k" || host != "api.openai.com") requestBody.put(it, parameters.get(it))
+                    }
+                    else requestBody.put("sampling", parameters)
+                }
+                val outgoing = codec?.wire("encode", json("body" to requestBody, "baseUrl" to base, "protocol" to protocol)) ?: requestBody
                 if (stream && codec == null) outgoing.put("stream_options", json("include_usage" to true))
                 time = System.currentTimeMillis()
                 start = SystemClock.elapsedRealtime()

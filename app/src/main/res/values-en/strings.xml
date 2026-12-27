@@ -6,4 +6,15 @@
     <string name="about_license">License</string>
     <string name="about_license_name">MIT + NO CLAUDE License (MITNC-1.0)</string>
     <string name="about_license_notice">MITNC-1.0 permits use, modification, distribution, and commercial use under its terms. Copies and substantial portions must retain the copyright notice, permission notice, and Section 2, which sets out the exclusion of Anthropic and related parties and the reservation of rights.</string>
+    <string name="sampling_advanced">Advanced parameters</string>
+    <string name="sampling_expand">Expand advanced parameters</string>
+    <string name="sampling_collapse">Collapse advanced parameters</string>
+    <string name="sampling_help">Leave blank to use defaults. Chat parameters are stored on this device. Chat Completions uses model-supported parameters, Responses supports temperature and top_p, and the official native Claude and Gemini APIs use server-side sampling</string>
+    <string name="sampling_default">Default</string>
+    <string name="sampling_reset">Restore defaults</string>
+    <string name="sampling_temperature">Randomness of replies; higher values generally give more variety. Some models support a smaller range</string>
+    <string name="sampling_top_p">Cumulative probability of candidate tokens; lower values narrow the selection</string>
+    <string name="sampling_top_k">Maximum number of candidate tokens; enter a positive integer. Available with compatible services that support this parameter</string>
+    <string name="sampling_frequency">Discourage frequently repeated tokens; negative values encourage repetition</string>
+    <string name="sampling_presence">Discourage tokens already present; negative values encourage repetition</string>
 </resources>

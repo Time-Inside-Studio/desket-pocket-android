@@ -77,4 +77,15 @@
     <string name="about_license">项目许可</string>
     <string name="about_license_name">MIT + NO CLAUDE License (MITNC-1.0)</string>
     <string name="about_license_notice">符合协议条件的个人及组织可以使用、修改、分发和商业使用本项目，须保留版权声明、许可声明及第 2 条约定。第 2 条规定了针对 Anthropic 及相关主体的授权排除和权利保留</string>
+    <string name="sampling_advanced">高级参数</string>
+    <string name="sampling_expand">展开高级参数</string>
+    <string name="sampling_collapse">收起高级参数</string>
+    <string name="sampling_help">留空沿用默认值，参数作用于聊天生成并保存在本机。通用对话接口按模型能力应用，Responses 支持 temperature 和 top_p，官方 Claude 与 Gemini 原生接口沿用服务端采样策略</string>
+    <string name="sampling_default">默认</string>
+    <string name="sampling_reset">恢复默认参数</string>
+    <string name="sampling_temperature">随机程度，数值越高，回复通常越多样。部分模型支持更小的范围</string>
+    <string name="sampling_top_p">累计候选概率范围，数值越小，选词越集中</string>
+    <string name="sampling_top_k">候选词数量上限，须为正整数。适用于支持此参数的兼容服务</string>
+    <string name="sampling_frequency">降低高频词反复出现的概率，负值提高重复概率</string>
+    <string name="sampling_presence">降低已经出现过的词再次出现的概率，负值提高重复概率</string>
 </resources>
