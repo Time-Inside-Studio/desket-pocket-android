@@ -99,7 +99,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "close" || !Settings.canDrawOverlays(this)) model.enableOverlay(false)
-        if (!model.overlayEnabled || model.state == null) {
+        val state = model.state
+        if (!model.overlayEnabled || state == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -111,8 +112,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             val channel = "floating-companion"
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(channel, "悬浮陪伴", NotificationManager.IMPORTANCE_LOW))
-            startForeground(1001, notification(false))
-            attach()
+            startForeground(1001, notification(state.name, hidden = false))
+            attach(state.name)
         } catch (failure: RuntimeException) {
             model.enableOverlay(false)
             model.overlayError("悬浮窗启动失败：${failure.localizedMessage}")
@@ -121,17 +122,19 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         return START_NOT_STICKY
     }
 
-    private fun notification(hidden: Boolean): Notification {
+    private fun notification(name: String, hidden: Boolean): Notification {
         val options = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         fun command(action: String) = PendingIntent.getService(this, 0,
             Intent(this, CompanionOverlay::class.java).setAction(action), options)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), options)
-        val builder = Notification.Builder(this, "floating-companion").setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("Desket Pocket 悬浮陪伴").setOngoing(true).setOnlyAlertOnce(true)
-            .setContentText(if (hidden) "角色已隐藏，轻触恢复" else "轻触互动，长按菜单，双指缩放")
+        return Notification.Builder(this, "floating-companion").setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle(name)
+            .setContentText(getString(R.string.overlay_notification_text))
+            .setOngoing(true).setOnlyAlertOnce(true)
             .setContentIntent(if (hidden) command("restore") else open)
-        if (hidden) builder.addAction(Notification.Action.Builder(null, "恢复显示", command("restore")).build())
-        return builder.addAction(Notification.Action.Builder(null, "关闭悬浮窗", command("close")).build()).build()
+            .addAction(Notification.Action.Builder(null, getString(R.string.overlay_quick_chat), openCompanion(this)).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.overlay_close), command("close")).build())
+            .build()
     }
 
     private fun availableArea(): OverlayArea {
@@ -173,7 +176,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         }
     }
 
-    private fun attach() {
+    private fun attach(initialName: String) {
         area = availableArea()
         edgeGesture = EdgeGesture(density)
         val defaults = OverlayPlacement()
@@ -225,6 +228,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
             var streamingPanel: OverlayPanel? = null
             var finalText = mutableStateOf<String?>(null)
             var lastHidden = false
+            var lastName = initialName
             var lastBounds = model.overlayVisibleBounds
             snapshotFlow { listOf(model.overlayVisible, model.overlayHidden, model.state, model.overlayVisibleBounds,
                 model.overlayReply.isNotBlank()) }.collect { values ->
@@ -242,12 +246,13 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
                     lastBounds = bounds
                     position(placement)
                 }
-                if (lastHidden != hidden) {
+                if (lastHidden != hidden || lastName != state.name) {
                     if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        getSystemService(NotificationManager::class.java).notify(1001, notification(hidden))
+                        getSystemService(NotificationManager::class.java).notify(1001, notification(state.name, hidden))
                     }
                     lastHidden = hidden
+                    lastName = state.name
                 }
                 window.visibility = if (visible) View.VISIBLE else View.GONE
                 val reply = state.details.optString("replyId")

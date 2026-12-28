@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Desket Pocket</string>
+    <string name="overlay_notification_text">悬浮陪伴中</string>
+    <string name="overlay_quick_chat">快速聊天</string>
+    <string name="overlay_close">关闭悬浮窗</string>
     <string name="beta_notice_title">测试版说明</string>
     <string name="beta_notice_description">该版本为测试版本，不作为正式发布版本质量呈现，可能会有较多 Bug，欢迎反馈使用问题。\n项目源码按 MITNC-1.0 协议提供，官方测试版免费提供，建议通过官方渠道获取\n分享测试版时请遵循项目许可，并注明测试版本，感谢理解</string>
     <string name="beta_notice_confirm">我知道了</string>
