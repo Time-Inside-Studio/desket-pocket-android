@@ -852,13 +852,20 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private val assistPreferences = application.getSharedPreferences("pocket-chat-assist", Application.MODE_PRIVATE)
-    var directSpeed by mutableStateOf(assistPreferences.getString("directSpeed", "normal") ?: "normal")
+    private fun normalizedReplySpeed(value: String?): String = if (value == "fast") "fast" else "slow"
+    private fun readReplySpeed(key: String): String {
+        val value = normalizedReplySpeed(assistPreferences.getString(key, null))
+        if (assistPreferences.getString(key, null) != value) assistPreferences.edit { putString(key, value) }
+        return value
+    }
+    var directSpeed by mutableStateOf(readReplySpeed("directSpeed"))
         private set
-    var groupSpeed by mutableStateOf(assistPreferences.getString("groupSpeed", "normal") ?: "normal")
+    var groupSpeed by mutableStateOf(readReplySpeed("groupSpeed"))
         private set
     fun setReplySpeed(group: Boolean, speed: String) {
-        assistPreferences.edit { putString(if (group) "groupSpeed" else "directSpeed", speed) }
-        if (group) groupSpeed = speed else directSpeed = speed
+        val value = normalizedReplySpeed(speed)
+        assistPreferences.edit { putString(if (group) "groupSpeed" else "directSpeed", value) }
+        if (group) groupSpeed = value else directSpeed = value
     }
     var assistSettings by mutableStateOf(JSONObject(assistPreferences.getString("options", "{}") ?: "{}"))
         private set

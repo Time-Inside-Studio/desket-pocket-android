@@ -2214,7 +2214,8 @@ private fun AssistSettings(model: PocketViewModel, enabled: Boolean, serviceSave
         tip = "开启「回复补全」后，你正在输入但尚未发送的草稿会实时发给所选模型，且会产生额外用量",
         tipRich = true,
     ) {
-        val speeds = listOf("fast" to R.string.reply_fast, "normal" to R.string.reply_normal, "slow" to R.string.reply_slow)
+        Text(stringResource(R.string.reply_speed_style), style = MaterialTheme.typography.titleSmall)
+        val speeds = listOf("fast" to R.string.reply_fast, "slow" to R.string.reply_slow)
         for (group in listOf(false, true)) {
             Text(stringResource(if (group) R.string.reply_group else R.string.reply_direct), style = MaterialTheme.typography.titleSmall)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

@@ -176,7 +176,7 @@ internal class GroupChat(
     private val complete: suspend (JSONObject, String, String, String) -> JSONObject,
     private val command: suspend (String, JSONObject) -> JSONObject, private val report: (String) -> Unit,
     private val changed: () -> Unit,
-    private val replySpeed: () -> String = { "normal" },
+    private val replySpeed: () -> String = { "slow" },
     private val onProgress: (GroupChatProgress) -> Unit = {},
 ) {
     val sessions get() = history.records
