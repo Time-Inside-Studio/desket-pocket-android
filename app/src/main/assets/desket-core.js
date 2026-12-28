@@ -15,8 +15,8 @@
   };
 
   // index.ts
-  var exports_desket_pocket_core_ZxYt13 = {};
-  __export(exports_desket_pocket_core_ZxYt13, {
+  var exports_desket_pocket_core_sjHdP2 = {};
+  __export(exports_desket_pocket_core_sjHdP2, {
     AppearanceRequests: () => AppearanceRequests,
     BODY_START: () => BODY_START,
     Behavior: () => Behavior,
@@ -155,6 +155,7 @@
     reminders: () => exports_reminders_runtime,
     request: () => request,
     resolvePersona: () => resolve2,
+    responseUsage: () => responseUsage,
     runDialogue: () => runDialogue,
     samplingLimits: () => samplingLimits,
     sceneActions: () => sceneActions,
@@ -4016,6 +4017,7 @@
 
 ` + notice : ""),
           spokenText: line,
+          ...index === 0 && turn?.usage ? { usage: turn.usage } : {},
           ...plan || Object.keys(cue).length ? { delivery: part } : {},
           ...options.story,
           ...localMemory ? { localMemory: true } : {}
@@ -5008,6 +5010,23 @@
   }
 
   // model-dialogue.ts
+  function responseUsage(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return;
+    const usage = value.usage;
+    if (!usage || typeof usage !== "object" || Array.isArray(usage))
+      return;
+    const read = (key) => {
+      const number = usage[key];
+      return Number.isSafeInteger(number) && number >= 0 ? number : undefined;
+    };
+    const prompt_tokens = read("prompt_tokens") ?? read("input_tokens");
+    const completion_tokens = read("completion_tokens") ?? read("output_tokens");
+    const total_tokens = read("total_tokens") ?? (prompt_tokens !== undefined && completion_tokens !== undefined ? prompt_tokens + completion_tokens : undefined);
+    if (prompt_tokens === undefined && completion_tokens === undefined && total_tokens === undefined)
+      return;
+    return { prompt_tokens, completion_tokens, total_tokens };
+  }
   function storyInstruction(story) {
     return [
       modelPrompts.dialogueRules,
@@ -5289,6 +5308,7 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
       if (ports.active?.() !== false)
         emit(prefixParser ? prefixParser.push(delta) : packetParser ? packetParser.push(delta) : filter ? filter.push(delta) : delta);
     });
+    const usage = responseUsage(data);
     if (!valid())
       throw Error("记忆或共享授权已改变，旧回复已取消。");
     if (packetParser)
@@ -5350,9 +5370,12 @@ ${stats.careEnabled === false ? "养成数值影响已暂停，不根据保存�
       if (decoded && completed.plan)
         Object.assign(decoded, { head: { ...completed.head, plan: completed.plan } });
     }
-    return decoded || result + (mode !== "touch-library" && content.trim().length > result.length ? `
+    if (decoded)
+      return { ...decoded, ...usage ? { usage } : {} };
+    const outputText = result + (mode !== "touch-library" && content.trim().length > result.length ? `
 
 ` + ports.text.warning : "");
+    return structured && usage ? { text: outputText, usage } : outputText;
   }
   // collection-worldbook.ts
   var origins = {
@@ -10043,6 +10066,7 @@ ${humorPolicy}
         const approved = !fallback && complete.text === text && !generated?.diagnostic?.truncated;
         return {
           ...complete,
+          ...generated?.usage ? { usage: generated.usage } : {},
           appearanceEvent: complete.text === text ? appearanceEvent : null,
           ...approved ? {
             dialoguePlan: head?.plan,
@@ -14590,5 +14614,5 @@ intent：` + JSON.stringify(mood.intents) + "；interest：" + JSON.stringify(mo
     }
   }
   // embedded.ts
-  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_ZxYt13 });
+  Object.defineProperty(globalThis, "DesketCore", { value: exports_desket_pocket_core_sjHdP2 });
 })();

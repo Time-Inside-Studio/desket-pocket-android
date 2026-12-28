@@ -40,8 +40,9 @@ internal data class ChatLine(
     val storyLabel: String = "",
     val rawJson: String = "",
     val durationMs: Long? = null,
-    val inputTokens: Int? = null,
-    val outputTokens: Int? = null,
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val totalTokens: Long? = null,
     val incomplete: Boolean = false,
     val channel: String = "",
 )
@@ -60,20 +61,17 @@ internal fun chatLineFromJson(row: JSONObject): ChatLine {
         debug?.optLong("durationMs", -1L) ?: -1L,
         meta?.optLong("durationMs", -1L) ?: -1L,
     ).firstOrNull { it >= 0L }
-    val inputTokens = listOf(
-        row.optInt("inputTokens", -1),
-        row.optInt("promptTokens", -1),
-        usage?.optInt("promptTokens", -1) ?: -1,
-        usage?.optInt("inputTokens", -1) ?: -1,
-        usage?.optInt("prompt_tokens", -1) ?: -1,
-    ).firstOrNull { it >= 0 }
-    val outputTokens = listOf(
-        row.optInt("outputTokens", -1),
-        row.optInt("completionTokens", -1),
-        usage?.optInt("completionTokens", -1) ?: -1,
-        usage?.optInt("outputTokens", -1) ?: -1,
-        usage?.optInt("completion_tokens", -1) ?: -1,
-    ).firstOrNull { it >= 0 }
+    fun JSONObject.tokens(vararg keys: String) = keys.firstNotNullOfOrNull { key ->
+        optLong(key, -1L).takeIf { it >= 0L }
+    }
+    val inputTokens = row.tokens("inputTokens", "promptTokens")
+        ?: usage?.tokens("promptTokens", "inputTokens", "prompt_tokens", "input_tokens")
+    val outputTokens = row.tokens("outputTokens", "completionTokens")
+        ?: usage?.tokens("completionTokens", "outputTokens", "completion_tokens", "output_tokens")
+    val totalTokens = row.tokens("totalTokens") ?: usage?.tokens("totalTokens", "total_tokens")
+        ?: if (inputTokens != null && outputTokens != null && inputTokens <= Long.MAX_VALUE - outputTokens) {
+            inputTokens + outputTokens
+        } else null
     return ChatLine(
         id = row.getString("id"),
         fromUser = row.getString("role") == "user",
@@ -85,6 +83,7 @@ internal fun chatLineFromJson(row: JSONObject): ChatLine {
         durationMs = durationMs,
         inputTokens = inputTokens,
         outputTokens = outputTokens,
+        totalTokens = totalTokens,
         incomplete = row.optBoolean("incomplete"),
         channel = row.optString("channel"),
     )

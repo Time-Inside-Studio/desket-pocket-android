@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -697,13 +698,12 @@ internal fun ChatDrawer(
                                                     }
                                                 }
                                             }
-                                            if (model.showChatDebugInfo && (line.durationMs != null || line.inputTokens != null || line.outputTokens != null)) {
-                                                Row(
+                                            if (model.showChatDebugInfo && (line.durationMs != null || line.inputTokens != null || line.outputTokens != null || line.totalTokens != null)) {
+                                                FlowRow(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .padding(top = 2.dp, start = 6.dp, end = 6.dp),
                                                     horizontalArrangement = if (line.fromUser) Arrangement.spacedBy(8.dp, Alignment.End) else Arrangement.spacedBy(8.dp, Alignment.Start),
-                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     line.durationMs?.let { ms ->
                                                         val label = if (ms >= 1000L) String.format(java.util.Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
@@ -712,18 +712,9 @@ internal fun ChatDrawer(
                                                             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
                                                         }
                                                     }
-                                                    line.inputTokens?.let { tok ->
-                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                                                            Text("$tok", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                                                        }
-                                                    }
-                                                    line.outputTokens?.let { tok ->
-                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                                                            Text("$tok", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                                                        }
-                                                    }
+                                                    line.inputTokens?.let { TokenMetric(it, Icons.Default.KeyboardArrowUp) }
+                                                    line.outputTokens?.let { TokenMetric(it, Icons.Default.KeyboardArrowDown) }
+                                                    line.totalTokens?.let { TokenMetric(it, null) }
                                                 }
                                             }
                                         }
@@ -799,6 +790,32 @@ internal fun ChatDrawer(
                     showAction = { actionVisible = it }, expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) }, sessions = onSessions, send = send)
             }
         }
+    }
+}
+
+internal fun formatChatTokens(count: Long): String {
+    if (count < 10_000) return String.format(java.util.Locale.US, "%,d", count)
+    // Round in tenths and promote 1000k or 1000m to the next unit.
+    val suffixes = "kmb"
+    var step = 100.0
+    var unit = 0
+    while (Math.round(count / step) >= 10_000 && unit < suffixes.lastIndex) {
+        unit++
+        step *= 1_000
+    }
+    val tenths = Math.round(count / step)
+    val fraction = if (tenths % 10 == 0L) "" else ".${tenths % 10}"
+    return "${tenths / 10}$fraction${suffixes[unit]}"
+}
+
+@Composable
+private fun TokenMetric(count: Long, icon: ImageVector?) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    val style = MaterialTheme.typography.labelSmall
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (icon == null) Text("Σ", style = style, color = color)
+        else Icon(icon, contentDescription = null, modifier = Modifier.size(11.dp), tint = color)
+        Text(remember(count) { formatChatTokens(count) }, style = style, color = color)
     }
 }
 

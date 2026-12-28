@@ -74,7 +74,10 @@ test('text-only conversation writes the same profile without opening a presentat
   const initial = await chat('runtime.start', { ...options, instanceId: 'text', textOnly: true });
   expect(initial.events).toEqual([]);
   expect((await chat('session.create', { title: '单聊' })).events).toEqual([]);
-  const sent = await chat('chat.send', { text: '在吗？' }, () => completion('在这里。'));
+  const sent = await chat('chat.send', { text: '在吗？' }, () => ({
+    ...completion('在这里。'), usage: { input_tokens: 12345, output_tokens: 1234 },
+  }));
+  expect(sent.view.messages.at(-1).usage).toEqual({ prompt_tokens: 12345, completion_tokens: 1234, total_tokens: 13579 });
   expect(sent.events).toEqual([]);
   expect(sent.view.messages.at(-1).text).toBe('在这里。');
   const companion = boot();

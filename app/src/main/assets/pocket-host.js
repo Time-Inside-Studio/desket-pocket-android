@@ -782,7 +782,7 @@
           if (typeof reply === 'string') return { text: reply };
           const appearanceEvent = prepareAppearance(reply.head, choice, request.input);
           if (!textOnly && reply.head?.intent === 'accept' && reply.head.appearance && !appearanceEvent) notice = '当前搭配无法应用，已保留原来的外观。';
-          return { text: reply.text, presentation: reply.presentation, dialoguePlan: reply.head?.plan, appearanceEvent };
+          return { text: reply.text, presentation: reply.presentation, dialoguePlan: reply.head?.plan, appearanceEvent, usage: reply.usage };
         }
         const line = roles.interact(state, 'hello');
         return { text: line.text, presentation: core.expression.segments(line.text) };

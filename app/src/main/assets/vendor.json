@@ -60,6 +60,6 @@
     "messages": "Claude Messages",
     "interactions": "Gemini Interactions"
   },
-  "worktreeSnapshot": "7f535cfb9b9359eaf004fbfb140d7e06aefd413040087991593368cc1e85def8",
-  "coreSha256": "052745ce2c94bffacdab154caf180d2b474e56db33210ffeb8cbb57ee8dd3e84"
+  "worktreeSnapshot": "d64bd85a9f5a3b385baecf0e884acbfa36f9f8dc14cd24d260e9c13de55bb428",
+  "coreSha256": "a17a9daaae7a92c1c3da07856975e27e5e5cd3b1620763de770b2752d99c454a"
 }
