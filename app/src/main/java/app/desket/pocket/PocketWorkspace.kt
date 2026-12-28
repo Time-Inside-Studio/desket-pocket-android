@@ -820,6 +820,42 @@ internal fun PocketWorkspace(
                                 open(Page.About)
                             }
                         }
+                        if (BuildConfig.DEBUG) {
+                            SectionLabel("DevTools")
+                            GroupedSurface {
+                                DestinationRow(
+                                    title = "播放 Brand Intro",
+                                    detail = "返回首页并完整重播启动品牌动画",
+                                    icon = PocketIcons.Play,
+                                    onClick = {
+                                        root(Page.Home)
+                                        model.replayBrandIntro()
+                                    },
+                                )
+                                GroupedDivider()
+                                SwitchRow(
+                                    title = "下次启动播放 Brand Intro",
+                                    subtitle = "清除已观看标记，冷启动时重新展示",
+                                    checked = !model.brandIntroSeen,
+                                    onCheckedChange = { playOnLaunch ->
+                                        model.updateBrandIntroSeen(!playOnLaunch)
+                                    },
+                                )
+                                if (guide != null) {
+                                    GuideTask.entries.forEach { task ->
+                                        GroupedDivider()
+                                        SwitchRow(
+                                            title = task.label,
+                                            subtitle = if (guide.isEligible(task)) "进入对应页面时显示" else "已隐藏",
+                                            checked = guide.isEligible(task),
+                                            onCheckedChange = { visible ->
+                                                guide.setTaskVisible(task, visible)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Page.Theme -> PageBody {
                         GroupedSurface {

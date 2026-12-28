@@ -130,11 +130,23 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private val appearance = application.getSharedPreferences("pocket-display", Application.MODE_PRIVATE)
     var showBrandIntro by mutableStateOf(!appearance.getBoolean("brandIntroSeen", false))
         private set
+    var brandIntroSeen by mutableStateOf(appearance.getBoolean("brandIntroSeen", false))
+        private set
 
     fun markBrandIntroSeen() {
+        brandIntroSeen = true
+        appearance.edit { putBoolean("brandIntroSeen", true) }
         if (!showBrandIntro) return
         showBrandIntro = false
-        appearance.edit { putBoolean("brandIntroSeen", true) }
+    }
+
+    fun updateBrandIntroSeen(seen: Boolean) {
+        brandIntroSeen = seen
+        appearance.edit { putBoolean("brandIntroSeen", seen) }
+    }
+
+    fun replayBrandIntro() {
+        showBrandIntro = true
     }
 
     var themeAccent by mutableStateOf(readThemeAccentSettings(appearance))

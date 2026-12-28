@@ -69,11 +69,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import kotlin.math.roundToInt
 
-internal enum class GuideTask(val id: String) {
-    Home("home"),
-    Companion("companion"),
-    Story("story"),
-    Settings("settings"),
+internal enum class GuideTask(val id: String, val label: String) {
+    Home("home", "首页引导"),
+    Companion("companion", "陪伴页引导"),
+    Story("story", "互动与剧情引导"),
+    Settings("settings", "设置页引导"),
 }
 
 internal data class GuideStep(
@@ -172,6 +172,24 @@ internal class GuideController(context: Context) {
         activeTask = null
         activeSteps = emptyList()
         stepIndex = 0
+    }
+
+    fun setTaskVisible(task: GuideTask, visible: Boolean) {
+        if (visible) {
+            val base = if (skipped) GuideTask.entries.map { it.id }.toSet() else dismissed
+            val next = base - task.id
+            skipped = false
+            dismissed = next
+            prefs.edit {
+                putBoolean("skipped", false)
+                putStringSet("dismissed", next)
+            }
+        } else {
+            val next = dismissed + task.id
+            dismissed = next
+            prefs.edit { putStringSet("dismissed", next) }
+            cancelIfTask(task)
+        }
     }
 }
 
