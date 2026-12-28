@@ -635,6 +635,8 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val needsWorkerSync get() = !active && sync.automaticReady && !syncRunning
     val needsWorkerCare get() = !active && !checkingCare
 
+    suspend fun roleBackup(owner: String): String = queued("backup.export", json("owner" to owner)).getString("file")
+
     private suspend fun queued(method: String, params: JSONObject = JSONObject()): JSONObject {
         val completion = CompletableDeferred<JSONObject>()
         queue.send(Command(method, params, completion = completion))
@@ -871,9 +873,17 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private data class AssistInput(val key: String, val session: String, val last: String?, val prefix: String,
                                    val settings: JSONObject, val model: JSONObject)
     private var recommended by mutableStateOf<Pair<AssistInput, List<String>>?>(null)
+    private var manualSuggested by mutableStateOf<Pair<String, List<String>>?>(null)
     private val suggestionsByTurn = SuggestionCache<AssistInput>(viewModelScope)
     private var predicted by mutableStateOf<Pair<AssistInput, String>?>(null)
-    val suggestions get() = recommended?.takeIf { it.first == assistInput("suggest") }?.second.orEmpty()
+    private fun manualSuggestKey(): String? {
+        val current = chatState ?: return null
+        val session = current.details.optJSONObject("session")?.optString("id").orEmpty()
+        if (session.isEmpty()) return null
+        return "${chatCharacter?.key}:$session:${current.messages.lastOrNull()?.id.orEmpty()}"
+    }
+    val suggestions get() = recommended?.takeIf { it.first == assistInput("suggest") }?.second
+        ?: manualSuggested?.takeIf { draft.empty && pendingChat == null && it.first == manualSuggestKey() }?.second.orEmpty()
     val completion get() = predicted?.takeIf { it.first == assistInput("complete") }?.second.orEmpty()
 
     fun assistVisible(visible: Boolean) { chatVisible = visible }
@@ -920,9 +930,21 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         List(choices.length()) { choices.getString(it) }
     }
 
-    private suspend fun assist(kind: String, sessionId: String, prefix: String = "", valid: () -> Boolean): JSONObject {
+    private suspend fun assist(
+        kind: String,
+        sessionId: String,
+        prefix: String = "",
+        forceEnable: Boolean = false,
+        valid: () -> Boolean,
+    ): JSONObject {
         val bridge = checkNotNull(chatEngine)
-        val params = json("characterId" to chatCharacter?.id, "kind" to kind, "sessionId" to sessionId, "prefix" to prefix, "settings" to assistSettings, "prompts" to assistPrompts)
+        val settings = if (forceEnable) {
+            JSONObject(assistSettings.toString()).apply {
+                val item = optJSONObject(kind)?.let { JSONObject(it.toString()) } ?: JSONObject()
+                put(kind, item.put("enabled", true))
+            }
+        } else assistSettings
+        val params = json("characterId" to chatCharacter?.id, "kind" to kind, "sessionId" to sessionId, "prefix" to prefix, "settings" to settings, "prompts" to assistPrompts)
         val prepared = queued("assist.prepare", params)
         check(bridge === chatEngine && valid()) { "会话已更新" }
         val baseUrl = modelSettings.getString("baseUrl")
@@ -965,14 +987,54 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun regenerateTitle(sessionId: String, automatic: Boolean = false) {
+    fun requestManualAssist(kind: String) {
+        if (busy || pendingChat != null) return
+        val state = chatState ?: return
+        val sessionId = state.details.optJSONObject("session")?.optString("id").orEmpty()
+        if (sessionId.isEmpty()) return
+        if (kind == "title") {
+            regenerateTitle(sessionId)
+            return
+        }
+        val settings = assistSettings
+        val model = modelSettings
+        val prefix = if (kind == "complete") draft.dialogue else ""
+        val key = chatCharacter?.key ?: return
+        viewModelScope.launch {
+            try {
+                val result = assist(kind, sessionId, prefix, forceEnable = true) {
+                    chatCharacter?.key == key && settings === assistSettings && model === modelSettings
+                }
+                if (kind == "suggest") {
+                    val choices = result.getJSONArray("suggestions")
+                    val list = List(choices.length()) { choices.getString(it) }
+                    manualSuggestKey()?.let { manualSuggested = it to list }
+                } else if (kind == "complete") {
+                    val suffix = result.getString("suffix").take((2000 - draft.preview.length).coerceAtLeast(0))
+                    if (suffix.isNotEmpty()) {
+                        draft = draft.copy(dialogue = (draft.dialogue + suffix).take(2000))
+                    } else {
+                        notice = "当前草稿没有可补充的内容"
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { notice = failure.message ?: "对话辅助请求失败" }
+        }
+    }
+
+    fun regenerateTitle(sessionId: String, automatic: Boolean = false, onGenerated: ((String) -> Unit)? = null) {
         if (generatingTitle != null || pendingChat != null) return
         val settings = assistSettings
         val model = modelSettings
         generatingTitle = sessionId
         viewModelScope.launch {
             try {
-                assist("title", sessionId) { settings === assistSettings && model === modelSettings }
+                assist("title", sessionId, forceEnable = !automatic) { settings === assistSettings && model === modelSettings }
+                val updated = chatState?.details?.rows("sessions")
+                    ?.firstOrNull { it.optString("id") == sessionId }
+                    ?.optString("title")
+                    .orEmpty()
+                if (updated.isNotEmpty()) onGenerated?.invoke(updated)
                 if (!automatic) notice = "已更新会话标题"
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (!automatic) notice = failure.message ?: "标题生成失败" }
@@ -1030,7 +1092,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         continue
                     }
                     val timeout = when (command.method) {
-                        "runtime.start", "session.import", "character.chat", "character.select", "character.inspect", "package.preview", "package.install", "package.pending", "package.uninstall" -> 120_000L
+                        "runtime.start", "session.import", "backup.restore", "character.chat", "character.select", "character.inspect", "package.preview", "package.install", "package.pending", "package.uninstall" -> 120_000L
                         "chat.send", "model.list", "model.test", "memory.extract", "memory.remember" -> 60_000L
                         else -> 30_000L
                     }
@@ -1334,7 +1396,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private fun interactive(method: String, params: JSONObject, requireForeground: Boolean = true, fromOverlay: Boolean = false): Boolean {
         val chatTarget = conversation?.key?.takeIf { !fromOverlay &&
-            method != "session.active" && (method == "chat.send" || method.startsWith("session.") || method.startsWith("memory.")) }
+            method != "session.active" && (method == "chat.send" || method.startsWith("session.") || method == "backup.restore" || method.startsWith("memory.")) }
         if (requireForeground && !active) refreshPower()
         if (busy || requireForeground && !active) {
             if (method == "character.stop" || method == "character.select") {
@@ -1433,6 +1495,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private suspend fun syncLocal(command: Command): JSONObject {
         when (command.method) {
+            "backup.export" -> {
+                val bridge = if (conversation != null) chatEngine else engine
+                check(chatCharacter?.id == command.params.getString("owner"))
+                return checkNotNull(bridge?.call("backup.export")?.view)
+            }
             "proactive.due" -> return checkNotNull(engine?.call(command.method, command.params)?.view)
             "proactive.prepare" -> {
                 if (!canDeliverCare() || currentCharacter?.key != command.params.optString("key")) return JSONObject()
@@ -1929,6 +1996,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     published()
                 } else applyResult(activeBridge, result, ::published)
                 val after = if (direct) chatState else state
+                if (command.method == "backup.restore") notice = getApplication<Application>().getString(R.string.chat_files_restored)
                 if (command.method == "session.import") notice = getApplication<Application>().getString(R.string.chat_files_loaded)
                 if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
                 if (command.method == "chat.advance" && after?.messages?.lastOrNull()?.id != previousMessage) {

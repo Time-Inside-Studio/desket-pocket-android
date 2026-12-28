@@ -65,9 +65,13 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
@@ -218,6 +222,7 @@ internal fun ChatDrawer(
     var actionVisible by rememberSaveable(sessionId) { mutableStateOf(false) }
     var timelineOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
     var rememberLine by remember(sessionId) { mutableStateOf<ChatLine?>(null) }
+    var shareOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
     val guide = LocalGuideController.current
     val hasTimeline = remember(pocket.details) {
         pocket.storyChoices().isNotEmpty() || pocket.storyError().isNotEmpty() || pocket.activeStoryKey() != null
@@ -796,13 +801,33 @@ internal fun ChatDrawer(
         ) {
             Column {
                 val unanswered = page.lastOrNull()?.takeIf { it.fromUser && !it.incomplete && it.storyKey == pocket.activeStoryKey().orEmpty() }
-                ChatComposer(model, pocket.name, model.foreground && model.canSendMessage(standalone), actionVisible,
+                ChatComposer(
+                    model = model,
+                    name = pocket.name,
+                    enabled = model.foreground && model.canSendMessage(standalone),
+                    actionVisible = actionVisible,
+                    canGenerateTitle = total >= 2,
                     retry = if (enabled && unanswered != null && !hasNewer) {
                         { model.send(ChatDraft(unanswered.text), retryId = unanswered.id) }
                     } else null,
-                    showAction = { actionVisible = it }, expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) }, sessions = onSessions, send = send)
+                    showAction = { actionVisible = it },
+                    expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) },
+                    onShare = { shareOpen = true },
+                    send = send,
+                )
             }
         }
+    }
+
+    if (shareOpen) {
+        ChatShareSheet(
+            model = model,
+            pocket = pocket,
+            sessionId = sessionId,
+            sessionTitle = pocket.details.getJSONObject("session").optString("title"),
+            enabled = enabled,
+            onDismiss = { shareOpen = false },
+        )
     }
 }
 
@@ -838,10 +863,11 @@ private fun ChatComposer(
     name: String,
     enabled: Boolean,
     actionVisible: Boolean,
+    canGenerateTitle: Boolean,
     retry: (() -> Unit)?,
     showAction: (Boolean) -> Unit,
     expand: () -> Unit,
-    sessions: () -> Unit,
+    onShare: () -> Unit,
     send: () -> Unit,
 ) {
     val draft = model.draft
@@ -929,11 +955,13 @@ private fun ChatComposer(
             ) {
                 if (retry != null) {
                     androidx.compose.material3.DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         text = { Text(androidx.compose.ui.res.stringResource(R.string.im_retry)) },
                         onClick = { plusMenuOpen = false; retry() },
                     )
                 }
                 androidx.compose.material3.DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Create, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     text = { Text(if (actionVisible || draft.action.isNotEmpty()) "收起附加动作" else "添加附加动作") },
                     onClick = {
                         plusMenuOpen = false
@@ -943,12 +971,43 @@ private fun ChatComposer(
                     },
                 )
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("管理会话") },
+                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    text = { Text(androidx.compose.ui.res.stringResource(R.string.chat_files_title)) },
                     onClick = {
                         plusMenuOpen = false
-                        sessions()
+                        onShare()
                     },
                 )
+                if (model.modelSettings.optBoolean("enabled")) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    androidx.compose.material3.DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        text = { Text("生成会话标题") },
+                        enabled = canGenerateTitle && model.generatingTitle == null,
+                        onClick = {
+                            plusMenuOpen = false
+                            model.requestManualAssist("title")
+                        },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        text = { Text("推荐回复") },
+                        enabled = draft.empty,
+                        onClick = {
+                            plusMenuOpen = false
+                            model.requestManualAssist("suggest")
+                        },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Create, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        text = { Text("补全草稿") },
+                        enabled = draft.dialogue.isNotBlank() && draft.dialogue.length < 2000,
+                        onClick = {
+                            plusMenuOpen = false
+                            model.requestManualAssist("complete")
+                        },
+                    )
+                }
             }
         }
         OutlinedTextField(

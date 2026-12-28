@@ -56,10 +56,13 @@ class TranscriptStoreTest {
             pages.add(index)
         }.render(reader, "default", "我", "测试")
         assertTrue(pages.size > 1)
-        val large = write(2, entry("other", listOf(row(0)))).put("state", json("fixture" to "汉🙂".repeat(320_000)))
+        val large = write(2, entry("other", listOf(row(0))), entry("second", listOf(row(1)))).put("state", json("fixture" to "汉🙂".repeat(320_000)))
         reader.save(large)
-        val last = open().load()!!.rows("sessions").single()
-        assertEquals("other", last.getJSONObject("info").getString("id"))
+        val subset = JSONObject(chatArchive(reader, owner, setOf("second")).decodeToString()).rows("sessions")
+        assertEquals(1, subset.size)
+        assertEquals("测试🙂1", subset.single().rows("messages").single().getString("text"))
+        val loaded = open().load()!!.rows("sessions")
+        assertEquals("other", loaded.first().getJSONObject("info").getString("id"))
         assertEquals(1, old.load()!!.getInt("version"))
     }
 }

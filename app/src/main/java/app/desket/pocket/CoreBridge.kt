@@ -204,7 +204,11 @@ internal class CoreBridge private constructor(
         val input = withContext(Dispatchers.IO) {
             profile.retry()
             profile.validateSync(method, params)
-            if (method == "session.history" && params.optInt("offset") > 0) profile.history(params.getInt("offset")) else params
+            when {
+                method == "backup.export" -> json("records" to profile.backupRecords())
+                method == "session.history" && params.optInt("offset") > 0 -> profile.history(params.getInt("offset"))
+                else -> params
+            }
         }
         val packet = json("id" to id, "method" to method, "params" to input)
         val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime(), "revision" to profile.revision)
@@ -296,6 +300,7 @@ internal class CoreBridge private constructor(
         output.optJSONObject("save")?.let { snapshot ->
             withContext(Dispatchers.IO) { profile.save(snapshot) }
         }
+        if (method == "backup.restore") return@withContext call("backup.committed", current = current)
         if (method == "runtime.start" || method == "model.settings") {
             val settings = if (method == "runtime.start") params.optJSONObject("modelSettings") else params
             serviceProtocol = settings?.optString("protocol", "chat") ?: "chat"

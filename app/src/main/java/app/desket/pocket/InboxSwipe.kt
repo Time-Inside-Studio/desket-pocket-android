@@ -96,3 +96,106 @@ internal fun InboxSwipe(
         }
     }
 }
+
+internal data class SwipeActionItem(
+    val label: String,
+    val containerColor: androidx.compose.ui.graphics.Color,
+    val contentColor: androidx.compose.ui.graphics.Color,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SessionSwipeRow(
+    expanded: Boolean,
+    enabled: Boolean,
+    highlighted: Boolean,
+    actions: List<SwipeActionItem>,
+    reveal: (Boolean) -> Unit,
+    open: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val actionWidth = 64.dp
+    val totalWidth = actionWidth * actions.size
+    val limit = with(LocalDensity.current) { totalWidth.toPx() }
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val position by animateFloatAsState(
+        targetValue = drag ?: if (expanded) -limit else 0f,
+        animationSpec = if (drag == null) tween(170) else snap(),
+        label = "session-reveal",
+    )
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .draggable(
+                state = rememberDraggableState { delta -> drag = ((drag ?: position) + delta).coerceIn(-limit, 0f) },
+                orientation = Orientation.Horizontal,
+                enabled = enabled && actions.isNotEmpty(),
+                onDragStarted = { drag = position },
+                onDragStopped = { speed ->
+                    val distance = -(drag ?: position)
+                    reveal(
+                        when {
+                            speed < -limit -> true
+                            speed > limit -> false
+                            else -> distance > limit * (if (expanded) 0.7f else 0.3f)
+                        },
+                    )
+                    drag = null
+                },
+            ),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(position.roundToInt(), 0) }
+                .background(if (highlighted) colors.primaryContainer.copy(alpha = 0.28f) else colors.surfaceContainerLow)
+                .combinedClickable(
+                    enabled = enabled,
+                    onLongClickLabel = stringResource(R.string.inbox_actions),
+                    onLongClick = { reveal(!expanded) },
+                    onClick = { if (expanded) reveal(false) else open() },
+                ),
+        ) {
+            content()
+        }
+        if ((position < 0f || expanded) && actions.isNotEmpty()) {
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+                Row(
+                    Modifier
+                        .width(totalWidth)
+                        .fillMaxHeight()
+                        .offset { IntOffset((limit + position).roundToInt(), 0) },
+                ) {
+                    actions.forEach { action ->
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(
+                                    if (action.enabled) action.containerColor
+                                    else colors.surfaceContainerHighest,
+                                )
+                                .clickable(enabled = enabled && expanded && action.enabled) {
+                                    reveal(false)
+                                    action.onClick()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = action.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (action.enabled) action.contentColor else colors.onSurface.copy(alpha = 0.38f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

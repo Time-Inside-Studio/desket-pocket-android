@@ -143,10 +143,12 @@
   const tabs = new Set(['outfit', 'headwear', 'pose', 'expression']);
   const memoryPorts = () => ({ hash: hashText, randomId: scope.platform.newId, byteLength: text => bytes(text) });
   function bytes(text) {
-    return Array.from(text).reduce((size, character) => {
+    let size = 0;
+    for (const character of text) {
       const code = character.codePointAt(0);
-      return size + (code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4);
-    }, 0);
+      size += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    }
+    return size;
   }
 
   function stableKey(text) {
@@ -223,7 +225,9 @@
     };
   }
 
+  let stagedRestore;
   function snapshot() {
+    if (stagedRestore) return stagedRestore;
     return { version: 2, characterId: manifest.characterId, state, activeSessionId: session.id,
       ...(changes ? changes.write(sessions.values()) : { sessions: [...sessions.values()] }), companion, book };
   }
@@ -1295,7 +1299,64 @@
     return { peerResponse: route === 'read' ? { value, revision } : { revision } };
   }
 
+  function backup(method, params) {
+    if (!changes || tryingOn || playback || careRequest) throw Error('请先结束当前操作');
+    const { roleBackup, portable, restore, carePatch, backupLimits } = core.portableProfile;
+    if (method === 'backup.export') {
+      const profile = { preferences: state.character, worldbook: book, memories: {rows: companion.memories, deletedIds: companion.deletedIds},
+        events: {rows: companion.events}, wardrobe: state.settings, care: state };
+      const value = roleBackup({format:'desket.role', version:1, createdAt:clock.wall, characterId:manifest.characterId,
+        packageVersion:manifest.packageVersion, activeSessionId:session.id, sessions:params.records, profile}, manifest);
+      const file = JSON.stringify(value);
+      if (bytes(file) > backupLimits.bytes) throw Error('角色备份超过大小限制');
+      return {file};
+    }
+    if (method === 'backup.committed') {
+      if (publish) publish({ kind: 'state', payload: scene() });
+      return view();
+    }
+    if (typeof params.file !== 'string' || bytes(params.file) > backupLimits.bytes) throw Error('角色备份超过大小限制');
+    let raw;
+    try { raw = JSON.parse(params.file); } catch { throw Error('角色备份格式无效'); }
+    const value = roleBackup(raw, manifest);
+    const { profile } = value;
+    const settings = roles.validateSettings({...state.settings, ...profile.wardrobe}, roles.defaultSettings());
+    if (JSON.stringify(portable('wardrobe', settings)) !== JSON.stringify(profile.wardrobe)) throw Error('搭配与本机素材或授权不匹配');
+    const next = {...state, ...carePatch(profile.care, clock.wall, settings), character: profile.preferences};
+    next.settings = {...settings, ...(profile.care.careMode ? { careMode:profile.care.careMode } : {})};
+    roles.advance(next, clock.wall, true);
+    const journal = JSON.parse(JSON.stringify(companion));
+    restore('memories', profile.memories, journal, hashText);
+    restore('events', profile.events, journal, hashText);
+    journal.pending = [];
+    delete journal.proactive.pendingReply;
+    journal.proactive.activeSession = {id:value.activeSessionId, mode:'last-used', updatedAt:clock.wall};
+    const entries = value.sessions.map(({info, messages}) => ({info, additions:messages, history:contextHistory(messages, info.storyKey)}));
+    next.history = entries.find(entry=>entry.info.id===value.activeSessionId).history;
+    stagedRestore = {storage:'sqlite-v1', revision:clock.revision, replace:true, version:2, characterId:manifest.characterId,
+      activeSessionId:value.activeSessionId, sessions:entries, companion:journal, state:next, book:profile.worldbook};
+    dirty = true;
+    return {staged:true};
+  }
+
+  // Apply the staged replacement only after the native transaction acknowledges its revision.
+  function confirmRestore(revision) {
+    const saved = stagedRestore;
+    stagedRestore = undefined;
+    if (!saved || revision !== saved.revision + 1) return;
+    Object.assign(companion, saved.companion);
+    Object.assign(state, saved.state);
+    book = saved.book;
+    sessions = new Map(saved.sessions.map(({info, additions, history}) => [info.id, {info, messages:trimTranscript(additions), history}]));
+    historyOffset = 0; historyPage = undefined; lastMemoryId = undefined;
+    unsent.clear(); reservations.clear(); revisions.clear();
+    setSession(sessions.get(saved.activeSessionId));
+    appearanceSession.sync(state.settings, presets);
+    care.reschedule(careContext);
+  }
+
   function manage(method, params, signal) {
+    if (['backup.export', 'backup.restore', 'backup.committed'].includes(method)) return backup(method, params);
     if (method === 'sync.peer') return servePeer(params);
     if (method === 'sync.read' || method === 'sync.apply') {
       const target = params.scope;
@@ -1667,6 +1728,7 @@
       dirty = false;
       clock = time;
       changes?.acknowledge(time.revision);
+      confirmRestore(time.revision);
       for (const [key, timer] of timers) if (timer.at <= clock.mono) {
         timers.delete(key);
         timer.invoke();

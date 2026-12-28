@@ -92,11 +92,14 @@ internal class TranscriptStore(context: Context, private val owner: String) {
     }
 
     // Read in bounded batches. Render and write files outside the SQLite transaction.
-    fun export(selected: String?, consume: (String, String, JSONObject) -> Unit) {
+    fun export(selected: String?, consume: (String, String, JSONObject) -> Unit) =
+        export(selected?.let(::setOf), consume)
+
+    fun export(selected: Set<String>?, consume: (String, String, JSONObject) -> Unit) {
         val (revision, data) = transaction { checkNotNull(header(it)) }
         for (entry in data.rows("sessions")) {
             val session = id(entry)
-            if (selected != null && selected != session) continue
+            if (selected != null && session !in selected) continue
             val title = entry.getJSONObject("info").optString("title")
             var cursor = 0L
             while (true) {
@@ -160,16 +163,38 @@ internal class TranscriptStore(context: Context, private val owner: String) {
         transaction { db -> for (row in rows) if (row.has("id")) checkSyncRow(db, session, row) }
     }
 
+    fun backupRecords(): JSONArray = transaction { db ->
+        val (version, data) = checkNotNull(header(db))
+        check(version == revision)
+        // Bound the raw bridge input as well as the final archive (16 MiB in Core).
+        var remaining = 32 * 1024 * 1024
+        for (entry in data.rows("sessions")) {
+            val messages = JSONArray()
+            db.rawQuery("SELECT payload FROM messages WHERE owner=? AND session=? ORDER BY position", arrayOf(owner, id(entry))).use {
+                while (it.moveToNext()) {
+                    val raw = it.getString(0)
+                    remaining -= raw.toByteArray().size
+                    check(remaining >= 0) { "角色备份超过大小限制" }
+                    messages.put(JSONObject(raw))
+                }
+            }
+            entry.put("messages", messages)
+        }
+        data.getJSONArray("sessions")
+    }
+
     fun retry() { pending?.let { save(it) } }
 
     fun save(snapshot: JSONObject) {
         check(snapshot.getString("storage") == "sqlite-v1" && snapshot.getString("characterId") == owner)
         check(snapshot.getLong("revision") == revision)
-        pending = snapshot
+        val replacing = snapshot.optBoolean("replace")
+        if (!replacing) pending = snapshot
         val next = transaction { db ->
             val before = header(db)
             check((before?.first ?: 0L) == revision) { "角色资料已改变，请重新打开" }
-            val previous = before?.second?.let(::counts).orEmpty()
+            if (replacing) db.delete("messages", "owner=?", arrayOf(owner))
+            val previous = if (replacing) emptyMap() else before?.second?.let(::counts).orEmpty()
             val directory = JSONArray()
             val seen = mutableSetOf<String>()
             for (entry in snapshot.rows("sessions")) {
