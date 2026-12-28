@@ -106,15 +106,16 @@
     <string name="changelog_entry_group">群聊与核心脚本同步，减少多角色对话状态不一致</string>
     <string name="changelog_entry_brand">品牌图标与启动图，统一应用内外的视觉表现</string>
     <string name="changelog_entry_stream">流式聊天、悬浮气泡与拖动姿态问题，避免回复中断或姿态跳变</string>
-    <string name="reality_heading">现实状态</string>
-    <string name="reality_summary">仅对本机的当前角色生效，修改后立即保存</string>
-    <string name="reality_tip">日常单聊时，所选资料将发送给聊天模型。城市使用系统定位，Open-Meteo 根据粗略位置提供天气。日历仅提供未来七天内下一项日程的标题和开始时间。角色回复会保存在对话记录中</string>
-    <string name="reality_time">开启现实状态，带入当地时间、星期和时区</string>
+    <string name="reality_heading">当前环境</string>
+    <string name="reality_summary">选择角色可以参考的时间、地点、天气和日程资料</string>
+    <string name="reality_intro">选中的资料只会作为本轮聊天的临时资料发送给当前聊天服务，故事会话不会带入这些资料，也不会自动写入长期记忆或改变故事进度</string>
+    <string name="reality_tip">日常聊天会使用已选资料，开启主动消息后只有勾选“用于主动关心”的资料会用于主动关心，城市使用系统定位，Open-Meteo 根据粗略位置提供天气，日历仅提供未来七天内下一项日程的标题和开始时间，角色回复会保存在对话记录中</string>
+    <string name="reality_time">用于日常聊天并带入当地时间、星期和时区</string>
     <string name="reality_city">所在城市（近似位置）</string>
     <string name="reality_weather">当前天气</string>
     <string name="reality_calendar">系统日历的下一项日程</string>
     <string name="reality_important">未来七天的下一项重要日程</string>
-    <string name="reality_care">用于主动消息</string>
+    <string name="reality_care">用于主动关心</string>
     <string name="reality_denied">请在系统设置中允许访问后重新开启</string>
     <string name="reality_messages">主动消息发送</string>
 </resources>

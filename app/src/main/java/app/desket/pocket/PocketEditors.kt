@@ -2152,6 +2152,7 @@ private fun RealitySettings(model: PocketViewModel, id: String, enabled: Boolean
     }
     Section(stringResource(R.string.reality_heading), stringResource(R.string.reality_summary),
         tip = stringResource(R.string.reality_tip)) {
+        Text(stringResource(R.string.reality_intro), style = MaterialTheme.typography.bodySmall)
         for (option in RealityOption.entries) {
             val available = (option == RealityOption.TIME || RealityOption.TIME in selected) &&
                 (option != RealityOption.WEATHER || RealityOption.CITY in selected)
