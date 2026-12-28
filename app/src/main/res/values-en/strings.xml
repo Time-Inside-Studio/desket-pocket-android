@@ -73,4 +73,14 @@
     <string name="inbox_unpin">Unpin</string>
     <string name="inbox_purge">Delete permanently</string>
     <string name="inbox_delete">Delete</string>
+    <string name="chat_files_title">Export current chat</string>
+    <string name="chat_files_help">PNG pages go in the selected folder. JSON includes all direct chats for this character (up to 8 MiB). Keep these unencrypted files private.</string>
+    <string name="chat_files_me">Me</string>
+    <string name="chat_files_working">Working…</string>
+    <string name="chat_files_done">Exported</string>
+    <string name="chat_files_error">Check for available messages, file size, character and storage permissions, then try again.</string>
+    <string name="chat_files_export">Export JSON</string>
+    <string name="chat_files_import">Import JSON</string>
+    <string name="chat_files_confirm">Create %1$d isolated chats and keep existing chats? Importing again creates copies. Only import trusted files.</string>
+    <string name="chat_files_loaded">Imported as isolated chats</string>
 </resources>

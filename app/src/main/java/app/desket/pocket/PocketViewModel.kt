@@ -1030,7 +1030,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         continue
                     }
                     val timeout = when (command.method) {
-                        "runtime.start", "character.chat", "character.select", "character.inspect", "package.preview", "package.install", "package.pending", "package.uninstall" -> 120_000L
+                        "runtime.start", "session.import", "character.chat", "character.select", "character.inspect", "package.preview", "package.install", "package.pending", "package.uninstall" -> 120_000L
                         "chat.send", "model.list", "model.test", "memory.extract", "memory.remember" -> 60_000L
                         else -> 30_000L
                     }
@@ -1263,7 +1263,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     suspend fun messagePreviews(entries: List<CharacterEntry>) = withContext(Dispatchers.IO) {
         entries.mapNotNull { entry ->
             runCatching {
-                val save = PocketProfile(getApplication(), entry.id).load() ?: return@runCatching null
+                val save = TranscriptStore(getApplication(), entry.id).load(preview = true) ?: return@runCatching null
                 val active = save.rows("sessions").find { it.optJSONObject("info")?.optString("id") == save.optString("activeSessionId") }
                 val last = (active ?: save).rows("messages").lastOrNull() ?: return@runCatching null
                 entry.id to (last.optString("text") to last.optLong("time"))
@@ -1476,7 +1476,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                             val participant = libraryEntries.find {
                                 it.id == target.getString("characterId") && it.version == target.getString("version")
                             } ?: error("请先安装参与角色的对应版本")
-                            val saved = PocketProfile(getApplication(), participant.id).load()
+                            val saved = TranscriptStore(getApplication(), participant.id).load(preview = true)
                             val context = packages.roleText(participant)
                             collections.resolve(participant)?.let { context.put("collection", packages.catalog.read(it)) }
                             context.put("preferences", saved?.optJSONObject("state")?.optJSONObject("character"))
@@ -1485,7 +1485,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         })
                     })
                     if (entry != null) params.put("speaker", withContext(Dispatchers.IO) {
-                        val saved = PocketProfile(getApplication(), entry.id).load()
+                        val saved = TranscriptStore(getApplication(), entry.id).load(preview = true)
                         val speaker = packages.roleText(entry)
                         collections.resolve(entry)?.let { speaker.put("collection", packages.catalog.read(it)) }
                         speaker.put("preferences", saved?.optJSONObject("state")?.optJSONObject("character"))
@@ -1929,6 +1929,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     published()
                 } else applyResult(activeBridge, result, ::published)
                 val after = if (direct) chatState else state
+                if (command.method == "session.import") notice = getApplication<Application>().getString(R.string.chat_files_loaded)
                 if (command.method == "session.delete") drafts.remove("${chatCharacter?.id}:${command.params.optString("id")}")
                 if (command.method == "chat.advance" && after?.messages?.lastOrNull()?.id != previousMessage) {
                     syncNewMessage()

@@ -1,7 +1,7 @@
 {
   "coreVersion": "0.1.3-dev",
   "coreCommit": "ddb6c19ca5f2b210acd0f028c6b977a26c901777",
-  "desktopCommit": "e6c71a4cec085e68e22e0a309f51508c425a6d4e",
+  "desktopCommit": "cf67eab0dbdd545043152a193cee313bb56cfb65",
   "modelProviders": [
     {
       "name": "GLM",
@@ -60,6 +60,6 @@
     "messages": "Claude Messages",
     "interactions": "Gemini Interactions"
   },
-  "worktreeSnapshot": "fb1f10a098e8d73bd3f1cf0852581f8d8c6291d374effd7a6bce54956cb417d9",
-  "coreSha256": "671292f3818e79ca13ce2f0e3ef16a0794975b89d6341229654cf823b286755f"
+  "worktreeSnapshot": "2285e56c98543627b11e26a4951807f305be49df81fc93971cb9100c5fc37498",
+  "coreSha256": "da498d71201e6504698e1115c7e55e18ae41a37eb7080dbd99cf2ee81924a3b2"
 }

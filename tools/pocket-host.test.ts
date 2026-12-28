@@ -24,10 +24,12 @@ function boot(now?: () => number, deliver?: (delay: number) => boolean) {
   const context = createContext({});
   for (const file of ['desket-core.js', 'pocket-host.js']) runInContext(bytes(file).toString('utf8'), context);
   let id = 0;
+  let revision: number | undefined;
   const wall = new Date(2026, 11, 17, 13).getTime();
   return async (method: string, params: object = {}, transport?: (request: any, push: (value: string) => string) => object) => {
+    if (method === 'runtime.start') revision = (params as {revision?: number}).revision;
     const request = { method, params, id: ++id };
-    const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: now?.() ?? wall + 20 * id, mono: 20 * id })})`;
+    const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: now?.() ?? wall + 20 * id, mono: 20 * id, revision })})`;
     let output = JSON.parse(await runInContext(source, context));
     let attempts = 0;
     while (output.transport || output.deliveryMs) {
@@ -50,6 +52,7 @@ function boot(now?: () => number, deliver?: (delay: number) => boolean) {
       expect(packet.method).toBe('presentation.event');
       return packet.params;
     });
+    if (output.save?.storage === 'sqlite-v1') revision = output.save.revision + 1;
     return { view: reply.result, save: output.save, events };
   };
 }
@@ -1214,4 +1217,37 @@ test('speed changes first and later timers, keeping only unsent lines for one ne
   });
   expect(final.view.messages.map(row=>row.text)).toEqual(['晚上呢','还是明天','好的','午后','没问题']);
   expect(JSON.stringify(final.save)).not.toContain('份草稿');
+});
+
+test('SQLite v1 migration, incremental commits, history, filtered sync writes and isolated import', async () => {
+  const params = { pack, instanceId: 'legacy', assetRevision: 'fixture' };
+  const legacy = boot();
+  await legacy('runtime.start', params);
+  const {save} = await legacy('chat.send', {text: '旧记录'});
+  const [{ info: session, messages }] = save.sessions;
+  const saved = { ...save, version: 1, session, messages, sessions: undefined };
+  const call = boot();
+  const opened = await call('runtime.start', {...params, saved, storage:'sqlite-v1', revision: 0, instanceId: 'migration'});
+  expect(opened.save.sessions[0].additions).toEqual(messages);
+  expect(opened.save.sessions[0].messages).toBeUndefined();
+  const next = await call('chat.send', { text: '新记录' });
+  expect(next.save.sessions[0].additions).toHaveLength(2);
+  const flushed = await call('runtime.save');
+  expect(flushed.save.revision).toBe(2);
+  expect(flushed.save.sessions[0].additions).toBeEmpty();
+  const scope = { kind: 'messages', characterId: pack.manifest.characterId, version: pack.manifest.packageVersion, sessionId: 'default' };
+  const snapshot = (await call('sync.read', {scope})).view.value;
+  const rows = [{id:'a',text:'测试',time:0,role:'user',debug:'omit'}, {id:'b',text:'回复',time:1,role:'assistant'}];
+  const ids = ['a','b', ...snapshot.rows.map(row => row.id)];
+  const merged = await call('sync.apply', {scope, value:{info:snapshot.info, expected:snapshot.revision, ids, rows}});
+  expect(merged.save.sessions[0].order).toEqual(ids);
+  expect(merged.save.sessions[0].additions[0].debug).toBeUndefined();
+  const file = {format:'desket.chat',version:1,characterId:scope.characterId,sessions:[{title:'便笺',messages:rows}]};
+  await expect(call('session.import',{file:JSON.stringify({...file,characterId:'wrong'})})).rejects.toThrow();
+  const restored = await call('session.import',{file:JSON.stringify(file)});
+  expect(restored.view.session.id).toBe('default');
+  expect(restored.save.sessions).toHaveLength(2);
+  expect(restored.save.sessions[1].info.memoryPolicy).toBe('isolated');
+  expect(restored.save.sessions[1].additions[0].debug).toBeUndefined();
+  expect(restored.save.sessions[1].additions[0].id).not.toBe('a');
 });

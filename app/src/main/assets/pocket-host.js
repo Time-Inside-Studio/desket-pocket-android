@@ -91,6 +91,11 @@
   let status = '';
   let edgePose = '';
   let historyOffset = 0;
+  let changes, historyPage;
+  function appendRows(id, before, rows) {
+    changes?.append(id, rows);
+    return trimTranscript([...before, ...rows]);
+  }
   let journalQuery = '', journalSection = '', journalPage = 0;
   let lastMemoryId;
 
@@ -191,7 +196,7 @@
       edgePose,
       historyOffset,
       historyTotal: messages.length,
-      ...(historyOffset ? { historyPage: messages.slice(Math.max(0, messages.length - historyOffset - visibleLimit), messages.length - historyOffset) } : {}),
+      ...(historyOffset ? { historyPage: changes ? historyPage : messages.slice(Math.max(0, messages.length - historyOffset - visibleLimit), messages.length - historyOffset) } : {}),
       messages: messages.slice(-visibleLimit),
       session,
       sessions: [...sessions.values()].map(value => value.info).sort((left, right) => Number(right.pinned) - Number(left.pinned) || right.updatedAt - left.updatedAt),
@@ -220,7 +225,7 @@
 
   function snapshot() {
     return { version: 2, characterId: manifest.characterId, state, activeSessionId: session.id,
-      sessions: [...sessions.values()], companion, book };
+      ...(changes ? changes.write(sessions.values()) : { sessions: [...sessions.values()] }), companion, book };
   }
 
   function setSession(record) {
@@ -526,7 +531,18 @@
           sessionRules = core.createSessionRules(scope.platform);
           const initial = saved?.session ?? sessionRules.initial();
           const records = saved?.sessions ?? [{ info: initial, messages: saved?.messages ?? [], history: state.history }];
+          if (params.storage === 'sqlite-v1') {
+            changes = new core.TranscriptChanges(params.revision);
+            for (const entry of records) {
+              if (params.revision === 0) changes.append(entry.info.id, entry.messages);
+              entry.messages = trimTranscript(entry.messages);
+            }
+            if (!params.revision) dirty = true;
+          }
           sessions = new Map(records.map(entry => [entry.info.id, entry]));
+          if (!sessions.size || sessions.size !== records.length || (saved?.activeSessionId && !sessions.has(saved.activeSessionId))) {
+            throw Error('角色会话目录无效');
+          }
           setSession(sessions.get(saved?.activeSessionId ?? initial.id) ?? sessions.values().next().value ?? { info: initial, messages: [], history: [] });
           storeSession();
           companion = saved?.companion ?? core.companionStore.defaults();
@@ -659,7 +675,7 @@
     const [row, ...remaining] = rows;
     row.time = clock.wall;
     historyOffset = 0;
-    messages = trimTranscript([...messages, row]);
+    messages = appendRows(session.id, messages, [row]);
     session = sessionRules.append(session, [row]);
     state.history = [...state.history, { role: 'assistant', content: row.text }].slice(-12);
     finishMessage(row, remaining, continuation, textOnly, params.visible === true, speed);
@@ -684,7 +700,7 @@
     else unsent.accept(draftScope(), messages.at(-1)?.id, row.id);
     playback = undefined;
     historyOffset = 0;
-    messages = trimTranscript([...messages, row]);
+    messages = appendRows(session.id, messages, [row]);
     session = sessionRules.append(session, [row]);
     if (!choice && !row.localMemory) state.history = [...state.history, { role:'user', content:row.text }].slice(-12);
     if (companion.proactiveConfig.messagingEnabled && careContext.proactiveSessionId() === session.id) care.noteUser(careContext);
@@ -723,7 +739,7 @@
         append(id, rows) {
           if (id !== session.id) throw Error('pocket-invalid-session');
           historyOffset = 0;
-          messages = trimTranscript([...messages, ...rows]);
+          messages = appendRows(id, messages, rows);
           session = sessionRules.append(session, rows);
           dirty = true;
         },
@@ -926,7 +942,7 @@
         if (!target) return { status: 'deferred' };
         const row = { id, text, role: 'assistant', channel: 'pocket', time: clock.wall, context: { source: 'proactive' },
           ...(replyPlan ? { turnId: scope.platform.newId(), sequence: 1, origin: 'follow-up' } : { kind: 'event' }) };
-        target.messages = trimTranscript([...target.messages, row]);
+        target.messages = appendRows(target.info.id, target.messages, [row]);
         target.info = sessionRules.append(target.info, [row]);
         target.history = [...target.history, { role: 'assistant', content: text }].slice(-12);
         sessions.set(target.info.id, target);
@@ -1118,7 +1134,7 @@
         if (old.text !== row.text || old.role !== row.role || old.time !== row.time) throw Error('同一条消息内容不同，已保留手机记录');
       } else {
         known.set(row.id, { ...portableMessage(row), channel: 'desktop' });
-        added.push(row);
+        added.push(known.get(row.id));
       }
     }
     const ordered = ids.map(key => known.get(key));
@@ -1136,8 +1152,9 @@
     next.updatedAt = Math.max(record?.info.updatedAt ?? 0, ...retained.map(row => row.time));
     const history = retained.filter(row => !row.localMemory).slice(-12).map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
     const merged = { info: next, messages: retained, history };
+    changes?.merge(id, added);
     sessions.set(id, merged);
-    if (id === session.id) setSession(merged);
+    if (id === session.id) { historyOffset = 0; setSession(merged); }
     dirty = true;
     return view();
   }
@@ -1306,6 +1323,17 @@
         dirty = true;
         return { ...view(), notice: '已保存主动消息设置' };
       }
+      case 'session.import': {
+        if (!changes) throw Error('请更新客户端后导入');
+        let document;
+        try { document = JSON.parse(params.file); } catch { throw Error('聊天记录格式无效'); }
+        const chats = core.restoreChats(document, manifest.characterId, sessions.size, scope.platform);
+        for (const { info, messages: rows } of chats) {
+          changes.append(info.id, rows);
+          sessions.set(info.id, { info, messages: trimTranscript(rows), history: contextHistory(rows, null) });
+        }
+        break;
+      }
       case 'session.create': {
         const info = sessionRules.create(sessions.size, params);
         setSession({ info, messages: [], history: [] });
@@ -1350,8 +1378,10 @@
         break;
       }
       case 'session.history': {
-        if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset >= Math.max(1, messages.length)) throw Error('消息位置已改变');
+        if (!Number.isSafeInteger(params.offset) || params.offset < 0 || (changes ? params.offset > 0 && (params.sessionId !== session.id || !Array.isArray(params.page) || !params.page.length || params.page.length > visibleLimit)
+          : params.offset >= Math.max(1, messages.length))) throw Error('消息位置已改变');
         historyOffset = params.offset;
+        historyPage = params.page;
         return view();
       }
       case 'session.delete': {
@@ -1416,7 +1446,7 @@
       case 'memory.extract': return extractMemories(signal);
       case 'memory.remember': {
         if (session.memoryPolicy === 'isolated') throw Error('独立会话已暂停记忆');
-        const source = messages.find(row => row.id === params.sourceId && row.role === 'user');
+        const source = (historyOffset && historyPage ? historyPage : messages).find(row => row.id === params.sourceId && row.role === 'user');
         if (!source || session.id !== params.sessionId) throw Error('请在当前会话选择自己的消息');
         if (source.storyKey) throw Error('故事进度对话独立运行，不记入日常长期记忆');
         return extractMemories(signal, source);
@@ -1636,6 +1666,7 @@
       packets.length = 0;
       dirty = false;
       clock = time;
+      changes?.acknowledge(time.revision);
       for (const [key, timer] of timers) if (timer.at <= clock.mono) {
         timers.delete(key);
         timer.invoke();

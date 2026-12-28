@@ -144,4 +144,14 @@
     <string name="inbox_unpin">取消置顶</string>
     <string name="inbox_purge">彻底删除</string>
     <string name="inbox_delete">删除</string>
+    <string name="chat_files_title">导出当前会话</string>
+    <string name="chat_files_help">PNG 会分页保存到所选文件夹。JSON 包含当前角色全部单聊文字（最多 8 MiB），文件均为明文，请妥善保管</string>
+    <string name="chat_files_me">我</string>
+    <string name="chat_files_working">正在处理…</string>
+    <string name="chat_files_done">已导出</string>
+    <string name="chat_files_error">操作失败，请检查是否有可导出的文字、文件大小、角色和存储权限后重试</string>
+    <string name="chat_files_export">导出 JSON</string>
+    <string name="chat_files_import">导入 JSON</string>
+    <string name="chat_files_confirm">将新建 %1$d 个独立会话，保留已有记录。重复导入会创建副本，请仅导入可信文件</string>
+    <string name="chat_files_loaded">已导入为独立会话</string>
 </resources>

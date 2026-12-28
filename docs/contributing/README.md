@@ -40,7 +40,7 @@ Android 版采用 Kotlin、Jetpack Compose 与 AndroidX JavaScriptEngine。正�
 | 悬浮陪伴 | `CompanionOverlay.kt` 通过用户启动的前台服务托管悬浮窗，和主界面共用一个运行实例、Player 和存档。应用进入后台且悬浮陪伴关闭时暂停播放 |
 | 设备同步 | `PocketDiscovery.kt` 负责局域网发现、活动 VPN 识别和选路；`PocketPeer.kt` 负责 TLS 证书指纹、连接与独立 Keystore 凭据；`PocketSync.kt` 负责预览、版本复核和发送状态。角色数据通过现有 Host 队列进入 Core，模型设置经本机连接仓库写入 |
 
-新安装从空角色库开始。已安装的角色按 `characterId` 保存各自的角色状态与会话，每个会话保留最近 500 条消息。前台每分钟推进养成状态，交互与前后台切换使用离散事件。
+新安装从空角色库开始。已安装的角色按 `characterId` 保存各自的角色状态与会话，单聊历史存入 SQLite，每个会话加载最近 500 条普通消息与 30 条事件。前台每分钟推进养成状态，交互与前后台切换使用离散事件。
 
 ## 更新内置脚本与桥接测试
 

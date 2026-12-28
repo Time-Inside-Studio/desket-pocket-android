@@ -177,7 +177,7 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
 
 internal class CoreBridge private constructor(
     private val isolate: CoreIsolate,
-    private val profile: PocketProfile,
+    private val profile: TranscriptStore,
     private val connection: ModelConnection,
     private val characterId: String,
 ) : AutoCloseable {
@@ -201,8 +201,13 @@ internal class CoreBridge private constructor(
 
     suspend fun call(method: String, params: JSONObject = JSONObject(), current: () -> Boolean = { true }, onDraft: (String) -> Unit = {}): Result = withContext(Dispatchers.Default) {
         val id = ++nextId
-        val packet = json("id" to id, "method" to method, "params" to params)
-        val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime())
+        val input = withContext(Dispatchers.IO) {
+            profile.retry()
+            profile.validateSync(method, params)
+            if (method == "session.history" && params.optInt("offset") > 0) profile.history(params.getInt("offset")) else params
+        }
+        val packet = json("id" to id, "method" to method, "params" to input)
+        val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime(), "revision" to profile.revision)
         val started = SystemClock.elapsedRealtime()
         val argument = provideArgument(packet)
         var output = readOutput("PocketHost.receive($argument, $clock)")
@@ -300,7 +305,7 @@ internal class CoreBridge private constructor(
             "runtime.start" -> serviceBase = params.optJSONObject("modelSettings")?.optString("baseUrl").orEmpty()
             "model.settings" -> serviceBase = params.optString("baseUrl")
         }
-        Result(reply.optJSONObject("result"), presentation)
+        Result(reply.optJSONObject("result")?.also(profile::decorate), presentation)
     }
 
     private suspend fun provideArgument(value: JSONObject): String {
@@ -329,7 +334,8 @@ internal class CoreBridge private constructor(
                          connection: ModelConnection, textOnly: Boolean): Pair<CoreBridge, Result> = withContext(Dispatchers.IO) {
             val bridge = prepare(context, isolate, connection, character.entry.id)
             val params = json("textOnly" to textOnly, "pack" to character.pack, "instanceId" to UUID.randomUUID().toString(),
-                "assetRevision" to character.revision, "saved" to bridge.profile.load(), "modelSettings" to connection.view())
+                "assetRevision" to character.revision, "saved" to bridge.profile.load(),
+                "storage" to "sqlite-v1", "revision" to bridge.profile.revision, "modelSettings" to connection.view())
             bridge to bridge.call("runtime.start", params)
         }
 
@@ -343,7 +349,7 @@ internal class CoreBridge private constructor(
             pushChunks(isolate, source.toString(Charsets.UTF_8))
             isolate.evaluate("(0, eval)(coreSource.splice(0).join('')); 'ready';")
             isolate.evaluate("$adapter\n;'ready';")
-            CoreBridge(isolate, PocketProfile(context, id), connection, id)
+            CoreBridge(isolate, TranscriptStore(context, id), connection, id)
         }
 
         private suspend fun pushChunks(isolate: CoreIsolate, script: String) {

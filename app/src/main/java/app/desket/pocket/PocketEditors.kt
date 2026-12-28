@@ -206,6 +206,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
     var policy by rememberSaveable { mutableStateOf("timeline") }
 
     PageBody {
+        if (active != null) ChatFiles(model, pocket, active, enabled)
         // Quick create session card
         Section("新建会话", "创建独立对话线程，按需设置记忆范围") {
             Text(stringResource(R.string.memory_temporary_help), style = MaterialTheme.typography.bodySmall)
