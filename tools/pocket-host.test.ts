@@ -493,6 +493,21 @@ test('inline turns stream only dialogue and commit poses, clothing and expressio
   expect((await call('runtime.save')).save.state.settings.outfit).toBe('suit');
 });
 
+test('changing privacy from an inspected profile persists without a presentation stream', async () => {
+  const inspect = boot();
+  const options = { pack: clothingPack(), instanceId: 'inspect', assetRevision: '1', textOnly: true };
+  const characterId = options.pack.manifest.characterId;
+  const opened = await inspect('runtime.start', options);
+  expect(opened.view).toMatchObject({ hasAdultContent: true, adultMode: false });
+  const enabled = await inspect('character.privacy', { characterId, enabled: true });
+  expect(enabled.events).toHaveLength(0);
+  const companion = boot();
+  const restored = await companion('runtime.start', { ...options, instanceId: 'live', textOnly: false, saved: enabled.save });
+  expect(restored.view.adultMode).toBe(true);
+  const disabled = await companion('character.privacy', { characterId, enabled: false });
+  expect(disabled.view.adultMode).toBe(false);
+});
+
 test('restricted artwork needs local consent, survives reload and clears on revocation', async () => {
   const call = boot();
   const params = { pack: clothingPack(), instanceId: 'privacy', assetRevision: '1', modelSettings: { ...onlineModel, streaming: false } };

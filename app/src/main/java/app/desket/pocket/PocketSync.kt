@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.net.URI
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.launch
@@ -58,11 +57,7 @@ internal fun portableModel(settings: JSONObject): JSONObject {
     val enabled = settings.get("enabled")
     require(enabled is Boolean && (!enabled || base.isNotBlank() && chat.isNotBlank()) &&
         (memory.isBlank() || base.isNotBlank()) && listOf(base, chat, memory).all { it.length <= 500 && '\u0000' !in it }) { "模型用途配置无效" }
-    if (base.isNotEmpty()) {
-        val uri = runCatching { URI(base) }.getOrNull()
-        require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
-            uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS 模型接口地址" }
-    }
+    if (base.isNotEmpty()) modelOrigin(base)
     val result = json("baseUrl" to base, "model" to chat, "memoryModel" to memory, "enabled" to enabled)
     val providers = settings.optJSONArray("providers")
     if (providers != null && providers.length() > 0) {
@@ -79,11 +74,7 @@ internal fun portableModel(settings: JSONObject): JSONObject {
             require(id.isNotBlank() && id.length <= 200 && ids.add(portableProviderId(id, rowBase)) &&
                 (!row.optBoolean("enabled") || rowModel.isNotEmpty()) && name.length <= 80 && rowBase.length <= 500 && rowModel.length <= 500 && rowMemory.length <= 500 &&
                 listOf(id, name, rowBase, rowModel, rowMemory).all { '\u0000' !in it }) { "模型服务配置无效" }
-            if (rowBase.isNotEmpty()) {
-                val uri = runCatching { URI(rowBase) }.getOrNull()
-                require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
-                    uri.query == null && uri.fragment == null) { "同步仅支持 HTTPS 模型接口地址" }
-            }
+            if (rowBase.isNotEmpty()) modelOrigin(rowBase)
             clean.put(json("id" to portableProviderId(id, rowBase), "name" to name, "baseUrl" to rowBase, "model" to rowModel,
                 "memoryModel" to rowMemory, "enabled" to row.optBoolean("enabled")).apply {
                 val protocol = row.optString("protocol", "chat")

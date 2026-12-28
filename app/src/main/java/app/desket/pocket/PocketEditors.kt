@@ -1797,7 +1797,7 @@ internal fun ModelPage(model: PocketViewModel) {
             EditorField("服务名称", providerName, { providerName = it }, 80, placeholder = "例如：主力服务")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("服务地址", style = MaterialTheme.typography.labelLarge)
-                InfoTip("服务地址", "通常为 https:// 开头的网址，一般包含 /v1 路径（例如 https://api.example.com/v1）")
+                InfoTip("服务地址", "公网服务使用 HTTPS，例如 https://api.example.com/v1。本机和局域网 IP 地址可使用 HTTP，省略协议时自动补全 http://")
             }
             EditorField("服务地址", address, { address = it }, 500, placeholder = "https://api.example.com/v1")
             Row(verticalAlignment = Alignment.CenterVertically) {

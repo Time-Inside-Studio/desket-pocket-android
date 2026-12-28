@@ -163,7 +163,9 @@ private object AboutAvatarCache {
         return try {
             var currentUrl = urlString
             repeat(5) {
-                val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                val url = URL(currentUrl)
+                if (url.protocol != "https") return null
+                val connection = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = READ_TIMEOUT_MS
                     instanceFollowRedirects = false

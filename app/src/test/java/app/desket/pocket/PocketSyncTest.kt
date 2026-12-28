@@ -19,6 +19,25 @@ import org.junit.rules.TemporaryFolder
 class PocketSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun localModelsUseHttpForSavedAndSyncedServices() {
+        for (host in listOf("localhost", "127.0.0.8", "[::1]", "10.0.2.2", "172.16.0.1", "172.31.255.254", "192.168.1.1", "[fd00::1]", "[::ffff:10.0.0.1]")) {
+            val base = modelBaseUrl("$host:8080/v1/")
+            assertEquals("http://$host:8080/v1", base)
+            val row = json("id" to "local", "baseUrl" to base, "enabled" to true, "model" to "chat", "memoryModel" to "")
+            val config = JSONObject(row.toString()).put("activeProviderId", "local").put("providers", JSONArray().put(row))
+            assertEquals(base, portableModel(config).getString("baseUrl"))
+            row.put("baseUrl", "http://model.example.com")
+            assertThrows(IllegalArgumentException::class.java) { portableModel(config) }
+        }
+        assertEquals(80, modelOrigin("http://localhost").port)
+        assertEquals(443, modelOrigin("https://model.example.com").port)
+        assertFalse(modelOrigin("http://localhost:443") == modelOrigin("https://localhost"))
+        for (invalid in listOf("172.15.0.1", "172.32.0.1", "10.0.0.1.example.com", "[2001:db8::1]", "[::ffff:192.0.2.1]",
+            "http://example.com", "ftp://localhost", "http://localhost?query", "http://localhost#fragment", "http://user@localhost")) {
+            assertThrows(IllegalArgumentException::class.java) { modelBaseUrl(invalid) }
+        }
+    }
+
     @Test fun keysFollowMatchingProvidersOnlyAndDoNotRepeat() = runBlocking {
         val base = "https://example.test/v1"
         var version = ""
@@ -349,7 +368,7 @@ class PocketSyncTest {
             assertThrows(IllegalStateException::class.java) { invitation.pair() }
             val scope = json("scope" to json("kind" to "model"))
             val revision = peer.request("revision", scope).getString("revision")
-            val model = json("baseUrl" to "https://llm.example/v1", "model" to "聊天", "memoryModel" to "memory", "enabled" to true)
+            val model = json("baseUrl" to modelBaseUrl("192.168.1.20:8080/v1"), "model" to "聊天", "memoryModel" to "memory", "enabled" to true)
             val pending = peer.request("push", json("scope" to scope.getJSONObject("scope"), "revision" to revision, "value" to model))
             assertEquals("pending", peer.request("status", pending).getString("state"))
             runBlocking {

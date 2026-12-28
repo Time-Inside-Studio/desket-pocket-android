@@ -9,13 +9,15 @@ import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
@@ -50,6 +52,46 @@ internal fun validateSamplingDraft(draft: JSONObject): JSONObject = JSONObject()
             (parameter.name != "top_k" || value % 1.0 == 0.0)) { "${parameter.name} 参数无效" }
         put(parameter.name, value)
     }
+}
+
+internal data class ModelOrigin(val scheme: String, val host: String, val port: Int)
+
+private fun isLocalModelHost(host: String): Boolean {
+    if (host == "localhost" || host == "localhost.") return true
+    val literal = host.removeSurrounding("[", "]")
+    // Only hand numeric literals to InetAddress so validation never resolves a DNS name.
+    if ('%' in literal) return false
+    if (':' !in literal) {
+        val octets = literal.split('.')
+        if (octets.size != 4) return false
+        for (part in octets) {
+            val number = part.toIntOrNull() ?: return false
+            if (number !in 0..255 || number.toString() != part) return false
+        }
+    }
+    val ip = runCatching { InetAddress.getByName(literal) }.getOrNull() ?: return false
+    if (ip.isLoopbackAddress) return true
+    return if (ip is Inet4Address) ip.isSiteLocalAddress else (ip.address[0].toInt() and 0xfe) == 0xfc
+}
+
+internal fun modelOrigin(base: String): ModelOrigin {
+    val uri = runCatching { URI(base) }.getOrNull()
+    require(uri != null && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null &&
+        (uri.port == -1 || uri.port in 1..65535)) { "模型服务地址无效" }
+    val host = uri.host.lowercase()
+    val scheme = uri.scheme?.lowercase()
+    require(scheme == "https" || scheme == "http" && isLocalModelHost(host)) { "公网模型服务须使用 HTTPS，本机和局域网 IP 地址可使用 HTTP" }
+    val defaultPort = if (scheme == "http") 80 else 443
+    return ModelOrigin(scheme, host, if (uri.port >= 0) uri.port else defaultPort)
+}
+
+internal fun modelBaseUrl(input: String): String {
+    val address = input.trim().trimEnd('/')
+    if (address.isEmpty()) return ""
+    val base = if ("://" in address) address else "http://$address"
+    require(base.length <= 500) { "模型服务地址过长" }
+    modelOrigin(base)
+    return base
 }
 
 internal class ModelConnection(context: Context, private val sandbox: CoreSandbox) {
@@ -143,7 +185,7 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
         }))
         val target = available.singleOrNull { portable(it) == body.getString("id") && it.getString("baseUrl") == body.getString("baseUrl") }
             ?: error("模型服务已更改")
-        origin(target.getString("baseUrl"))
+        modelOrigin(target.getString("baseUrl"))
         val id = target.getString("id")
         val previous = version(target)
         val next = body.getString("version")
@@ -172,11 +214,10 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
 
     fun save(baseUrl: String, model: String, memoryModel: String, enabled: Boolean, apiKey: String, clear: Boolean, streaming: Boolean?,
              providerId: String? = null, providerName: String? = null, protocol: String? = null, sampling: JSONObject? = null): JSONObject {
-        val base = baseUrl.trim().trimEnd('/')
+        val base = modelBaseUrl(baseUrl)
         val name = model.trim()
         val typed = apiKey.trim()
-        require(base.length <= 500 && name.length <= 500 && memoryModel.length <= 500 && typed.length <= 4000 && typed.none { it == '\r' || it == '\n' }) { "模型配置格式无效" }
-        if (base.isNotEmpty()) origin(base)
+        require(name.length <= 500 && memoryModel.length <= 500 && typed.length <= 4000 && typed.none { it == '\r' || it == '\n' }) { "模型配置格式无效" }
         if (enabled) require(base.isNotEmpty() && name.isNotEmpty()) { "请填写接口地址和模型名称" }
         if (memoryModel.isNotBlank()) require(base.isNotEmpty()) { "请填写记忆总结所用的接口地址" }
         val rows = providers()
@@ -190,7 +231,7 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
         val old = target.optString("baseUrl")
         val oldKey = readKey(id)
         if (typed.isEmpty() && !clear && oldKey != null && old != base) {
-            require(old.isNotEmpty() && base.isNotEmpty() && origin(old) == origin(base)) { "服务域名已变更，请重新输入或清除密钥" }
+            require(old.isNotEmpty() && base.isNotEmpty() && modelOrigin(old) == modelOrigin(base)) { "服务地址已变更，请重新输入或清除密钥" }
         }
         val type = protocol ?: target.optString("protocol", "chat")
         require(type in modelRoutes) { "接口类型无效" }
@@ -281,7 +322,7 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
             check(active?.optString("model") == body?.optString("model")) { "模型设置已更新" }
         }
         require(base.isNotEmpty()) { "请先保存接口地址" }
-        val (host, port) = origin(base)
+        val (scheme, host, port) = modelOrigin(base)
         val protocol = active?.optString("protocol", "chat") ?: "chat"
         check(expectedProtocol == null || protocol == expectedProtocol) { "模型设置已更新" }
         val path = if (body == null) route else modelRoutes.getValue(protocol)
@@ -289,7 +330,7 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
         val location = "$root/$path"
         val external = protocol != "chat" && body != null
         val credential = active?.optString("id")?.let(::readKey)
-        val connection = URI(location).toURL().openConnection() as HttpsURLConnection
+        val connection = URI(location).toURL().openConnection() as HttpURLConnection
         fun interrupt() {
             java.util.concurrent.ForkJoinPool.commonPool().execute { runCatching { connection.disconnect() } }
         }
@@ -361,7 +402,8 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
             return (codec?.wire("decode", received) ?: received).also { response = it }
         } finally {
             if (body != null && start != null) {
-                val provider = if (port == 443) host else "$host:$port"
+                val defaultPort = if (scheme == "http") 80 else 443
+                val provider = if (port == defaultPort) host else "$host:$port"
                 val status = if (response != null) "success" else if (currentCoroutineContext().isActive) "failed" else "cancelled"
                 usage.append(usageRecord(time, SystemClock.elapsedRealtime() - start, provider, character, feature, status, body, response, context))
             }
@@ -372,11 +414,6 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
         }
     }
 
-    private fun origin(base: String): Pair<String, Int> {
-        val uri = URI(base)
-        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "模型地址须为 HTTPS 接口地址" }
-        return uri.host.lowercase() to (if (uri.port < 0) 443 else uri.port)
-    }
 }
 
 internal class UsageJournal(directory: File) {

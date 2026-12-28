@@ -78,6 +78,7 @@
   let decodeDialogue;
   let draftReply = '';
   let presets;
+  let hasAdultContent = false;
   let profile;
   let facts;
   let persona;
@@ -193,6 +194,7 @@
       sleepBoundary: state.sleepOverride?.until > clock.wall ? state.sleepOverride.until :
         roles.sleeping(state, nextHour.getTime()) !== roles.sleeping(state) ? nextHour.getTime() : 0,
       adultMode: state.settings.adultMode,
+      hasAdultContent,
       status,
       replyId,
       edgePose,
@@ -341,7 +343,7 @@
   function changePrivacy(enabled) {
     if (typeof enabled !== 'boolean') throw Error('请选择素材显示范围');
     tryingOn = false;
-    wardrobe.close();
+    wardrobe?.close();
     wardrobeCache = null;
     edgePose = '';
     const settings = roles.validateSettings({ adultMode: enabled }, state.settings);
@@ -354,8 +356,10 @@
       }
     }
     state.settings = settings;
-    appearanceSession = new character.CharacterSession(settings, 'home', settings.pose, 'pocket');
-    publish({ kind: 'describe', payload: scene() });
+    if (publish) {
+      appearanceSession = new character.CharacterSession(settings, 'home', settings.pose, 'pocket');
+      publish({ kind: 'describe', payload: scene() });
+    }
     dirty = true;
     return view();
   }
@@ -555,8 +559,13 @@
           book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
           storyStates = pack.storyStates ?? null;
           useCollection(pack.collection);
-          if (!publish) return;
           presets = wardrobePresets(pack);
+          hasAdultContent = !!pack.appearanceRules.restrictedOutfits?.length ||
+            Object.values(appearance.composition.assets).some(asset => asset.restricted) ||
+            Object.keys(presets.assetPrivacy).length > 0 ||
+            Object.values(presets.entries).some(entry => entry?.restricted) ||
+            Object.values(presets.substates).some(options => options.some(item => item.restricted));
+          if (!publish) return;
           const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
             assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })),
             composition: role.composition, fileExists: file => Object.values(appearance.composition.assets).some(asset => asset.file === file) });
