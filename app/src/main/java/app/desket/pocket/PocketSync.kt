@@ -359,7 +359,7 @@ internal fun savedSyncScopes(grants: Set<String>): Set<String> {
 internal fun sharedSyncScopes(previous: List<Set<String>>) = previous.fold(allSyncScopes) { a, b -> a.intersect(savedSyncScopes(b)) }
 
 internal class PocketSync(private val context: Context, private val store: PeerStore = PeerStore(context),
-                          val groups: GroupHistory = GroupHistory(context),
+                          val groups: GroupHistory,
                           val events: DeviceEvents = DeviceEvents()) {
     private val group = PocketGroup(context)
     val groupId get() = group.id

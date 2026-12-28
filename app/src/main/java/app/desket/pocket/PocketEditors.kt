@@ -2068,6 +2068,22 @@ private fun AssistSettings(model: PocketViewModel, enabled: Boolean, serviceSave
         tip = "开启「回复补全」后，你正在输入但尚未发送的草稿会实时发给所选模型，且会产生额外用量",
         tipRich = true,
     ) {
+        val speeds = listOf("fast" to R.string.reply_fast, "normal" to R.string.reply_normal, "slow" to R.string.reply_slow)
+        for (group in listOf(false, true)) {
+            Text(stringResource(if (group) R.string.reply_group else R.string.reply_direct), style = MaterialTheme.typography.titleSmall)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                speeds.forEachIndexed { index, (value, label) ->
+                    SegmentedButton(
+                        selected = value == if (group) model.groupSpeed else model.directSpeed,
+                        onClick = { model.setReplySpeed(group, value) },
+                        shape = SegmentedButtonDefaults.itemShape(index, speeds.size),
+                        icon = {},
+                    ) { Text(stringResource(label)) }
+                }
+            }
+        }
+        Text(stringResource(R.string.reply_speed_help), style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
         AssistOption("自动生成标题", titleEnabled, { titleEnabled = it }, titleModel, { titleModel = it }, model.availableModels, enabled, titleGlobal, { titleGlobal = it }, titleCharacter, { titleCharacter = it }, characterKey != null)
         HorizontalDivider()
         AssistOption("回复推荐", suggestEnabled, { suggestEnabled = it }, suggestModel, { suggestModel = it }, model.availableModels, enabled, suggestGlobal, { suggestGlobal = it }, suggestCharacter, { suggestCharacter = it }, characterKey != null)

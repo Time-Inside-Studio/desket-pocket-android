@@ -15,6 +15,7 @@ import java.util.UUID
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -153,9 +154,9 @@ internal class CoreSandbox(private val context: Context) : AutoCloseable {
         catch (error: Throwable) { isolate.close(); throw error }
     }
 
-    suspend fun prompt(params: JSONObject, connection: ModelConnection): JSONObject = newIsolate().use { isolate ->
+    suspend fun prompt(method: String, params: JSONObject, connection: ModelConnection): JSONObject = newIsolate().use { isolate ->
         val bridge = CoreBridge.prepare(context, isolate, connection, "group")
-        checkNotNull(bridge.call("group.prompt", params).view)
+        checkNotNull(bridge.call(method, params).view)
     }
 
     suspend fun open(character: CharacterAssets, connection: ModelConnection, textOnly: Boolean = false): Pair<CoreBridge, CoreBridge.Result> {
@@ -181,6 +182,8 @@ internal class CoreBridge private constructor(
     private val characterId: String,
 ) : AutoCloseable {
     val backend get() = isolate.backend
+    @Volatile var disconnect: (() -> Unit)? = null
+    fun interruptRequest() { disconnect?.invoke() }
     private var nextId = 0L
     private var serviceBase = ""
     private var serviceProtocol = "chat"
@@ -196,7 +199,7 @@ internal class CoreBridge private constructor(
 
     data class Result(val view: JSONObject?, val presentation: List<JSONObject>)
 
-    suspend fun call(method: String, params: JSONObject = JSONObject(), onDraft: (String) -> Unit = {}): Result = withContext(Dispatchers.Default) {
+    suspend fun call(method: String, params: JSONObject = JSONObject(), current: () -> Boolean = { true }, onDraft: (String) -> Unit = {}): Result = withContext(Dispatchers.Default) {
         val id = ++nextId
         val packet = json("id" to id, "method" to method, "params" to params)
         val clock = json("wall" to System.currentTimeMillis(), "mono" to SystemClock.elapsedRealtime())
@@ -205,7 +208,21 @@ internal class CoreBridge private constructor(
         var output = readOutput("PocketHost.receive($argument, $clock)")
         val preparedMs = SystemClock.elapsedRealtime() - started
         var requests = 0
-        while (output.has("transport")) {
+        while (output.has("transport") || output.has("deliveryMs")) {
+            if (!current()) {
+                output = readOutput("PocketHost.transportResult({superseded:true})")
+                continue
+            }
+            if (output.has("deliveryMs")) {
+                val interrupted = CompletableDeferred<Unit>()
+                disconnect = { interrupted.complete(Unit) }
+                try {
+                    if (current()) withTimeoutOrNull(output.getLong("deliveryMs")) { interrupted.await() }
+                } finally { disconnect = null }
+                val result = if (current() && !interrupted.isCompleted) "{}" else "{superseded:true}"
+                output = readOutput("PocketHost.transportResult($result, " + System.currentTimeMillis() + ")")
+                continue
+            }
             val modelRequest = output.getJSONObject("transport")
             val context = output.optJSONObject("diagnostics")?.optJSONObject("contextChars")
             context?.put("contextReadyMs", preparedMs)
@@ -254,7 +271,8 @@ internal class CoreBridge private constructor(
                     onFailure = { json("error" to (it.localizedMessage ?: "模型连接失败"), "httpStatus" to (it as? ChatHttpError)?.status) },
                 )
             }
-            output = readOutput("PocketHost.transportResult(${provideArgument(result)}, ${System.currentTimeMillis()})")
+            val reply = if (current()) result else json("superseded" to true)
+            output = readOutput("PocketHost.transportResult(${provideArgument(reply)}, ${System.currentTimeMillis()})")
         }
         val packets = output.getJSONArray("packets")
         var response: JSONObject? = null

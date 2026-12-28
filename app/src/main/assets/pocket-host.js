@@ -22,6 +22,9 @@
   let careContext;
   let careRequest;
   let playback;
+  const unsent = new core.UnsentReply();
+  const draftScope = () => JSON.stringify([session.id, session.storyKey]);
+  let superseded = false;
   let careTick;
   let careReady;
   let careDelivery;
@@ -173,6 +176,7 @@
     nextHour.setMinutes(60, 0, 0);
     return {
       name: manifest.name,
+      collectMs: core.imTiming.collectMs,
       ...(playback ? { nextMessage: { id: playback.rows[0].id, due: playback.due } } : {}),
       proactive: { dailySessionId: proactiveDailyId(), config: companion.proactiveConfig, reason, next, lastResult, replyKind, activeSession: companion.proactive?.activeSession || { id: session.id, mode: 'last-used' } },
       hunger: state.hunger,
@@ -632,19 +636,13 @@
     return archive.snapshot();
   }
 
-  function nextMessageDelay(row) {
-    const beat = row.delivery;
-    const delay = step => (step?.pauseMs || 0) + (step?.typingMs || 0);
-    const before = beat?.before || [];
-    return delay(beat) + before.reduce((total, step) => total + delay(step), 0) || 650;
-  }
-
-  function finishMessage(row, remaining, continuation, textOnly, visible) {
+  function finishMessage(row, remaining, continuation, textOnly, visible, speed) {
+    unsent.stage(draftScope(), row.id, remaining);
     status = row.spokenText;
     playback = undefined;
     if (remaining.length) {
       playback = { rows: remaining, sessionId: session.id, previous: row.id, continuation, textOnly,
-        due: clock.wall + nextMessageDelay(remaining[0]) };
+        speed, due: clock.wall + core.replyDelay(core.deliveryWait(remaining[0].delivery, core.imTiming.messageGapMs), speed) };
     } else if (continuation && !session.storyKey && session.memoryPolicy !== 'isolated') {
       care.planReply(careContext, session.id, continuation, visible);
     }
@@ -657,14 +655,14 @@
       playback = undefined;
       return view();
     }
-    const { rows, continuation, textOnly } = playback;
+    const { rows, continuation, textOnly, speed } = playback;
     const [row, ...remaining] = rows;
     row.time = clock.wall;
     historyOffset = 0;
     messages = trimTranscript([...messages, row]);
     session = sessionRules.append(session, [row]);
     state.history = [...state.history, { role: 'assistant', content: row.text }].slice(-12);
-    finishMessage(row, remaining, continuation, textOnly, params.visible === true);
+    finishMessage(row, remaining, continuation, textOnly, params.visible === true, speed);
     return update({ animation: 'talk', text: row.spokenText, presentation: row.presentation }, textOnly);
   }
 
@@ -674,7 +672,33 @@
     return core.realityContext.prepare(input, clock.wall, companion.events);
   }
 
-  function chat(text, signal, textOnly, visible, reality) {
+  function acceptMessage(params, signal) {
+    if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
+    if (params.sessionId && params.sessionId !== session.id) throw Error('会话已切换');
+    const choice = session.storyKey && story?.choices.find(item => item.key === session.storyKey);
+    if (session.storyKey && !choice) throw Error('当前剧情节点不可用');
+    const value = params.action ? {dialogue:params.text, action:params.action} : params.text;
+    const row = core.outgoingMessage(value, scope.platform, 'pocket', choice && {storyKey:choice.key,storyLabel:choice.label});
+    if (!choice && !row.action && session.memoryPolicy !== 'isolated' && core.memoryRuntime.memoryIntent(row.text)) row.localMemory = true;
+    if (row.localMemory) unsent.clear();
+    else unsent.accept(draftScope(), messages.at(-1)?.id, row.id);
+    playback = undefined;
+    historyOffset = 0;
+    messages = trimTranscript([...messages, row]);
+    session = sessionRules.append(session, [row]);
+    if (!choice && !row.localMemory) state.history = [...state.history, { role:'user', content:row.text }].slice(-12);
+    if (companion.proactiveConfig.messagingEnabled && careContext.proactiveSessionId() === session.id) care.noteUser(careContext);
+    storeSession();
+    // Finish journal commands before a rapid correction can supersede a model reply.
+    if (row.localMemory) return chat(row.text, signal, true, false, undefined, row.id)
+      .then(result => ({ ...result, acceptedId: row.id, localReply: true }));
+    return { ...update(null,true), acceptedId:row.id, collectMs:core.collectDelay(params.replySpeed) };
+  }
+
+  function chat(text, signal, textOnly, visible, reality, acceptedId, speed) {
+    const pending = acceptedId && core.pendingMessage(messages, acceptedId, session.storyKey);
+    if (acceptedId && !pending) return view();
+    if (pending) text = pending.input.structured ? pending.input : pending.input.text;
     if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
     const request = core.admitDialogue(text, { name: manifest.name, busy: !!pendingTransport });
     if (request.error) return { ...view(), notice: request.error };
@@ -692,9 +716,9 @@
     if (companion.proactiveConfig.messagingEnabled && careContext.proactiveSessionId() === session.id) care.noteUser(careContext);
     let presentation;
     let notice;
-    return core.runDialogue(request.input, { channel: 'pocket', ...(activeStory ? { story: activeStory.position } : {}) }, {
+    return core.runDialogue(request.input, { channel: 'pocket', accepted:pending?.accepted, ...(activeStory ? { story: activeStory.position } : {}) }, {
       now: scope.platform.now, newId: scope.platform.newId, signal,
-      current: runtime.accepting, sessions: () => ({
+      current: () => !superseded && runtime.accepting(), sessions: () => ({
         active: () => session,
         append(id, rows) {
           if (id !== session.id) throw Error('pocket-invalid-session');
@@ -706,13 +730,16 @@
       }),
       archive: updateArchive,
       prepareMemories: async query => recall(query),
-      history: () => activeStory ? activeStory.history : state.history, pending(value) { draftReply = value?.draft || ''; },
+      history: () => {
+        const rows = activeStory ? activeStory.history : state.history;
+        return pending && !pending.accepted.localMemory ? rows.slice(0,-1) : rows;
+      }, pending(value) { draftReply = value?.draft || ''; },
       config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
       localMemory(user, current) {
         if (activeStory) return;
         if (!core.memoryRuntime.memoryIntent(user.text)) return;
         const next = JSON.parse(JSON.stringify(companion));
-        const last = messages.slice().reverse().find(row => row.role === 'user' && !row.storyKey);
+        const last = messages.slice().reverse().find(row => row.role === 'user' && row.id !== user.id && !row.storyKey);
         const result = core.memoryRuntime.localCommand(next, user, current, memoryPorts(), last?.id);
         if (!result) return;
         return { message: result.message, commit() {
@@ -741,6 +768,7 @@
             memoryPolicy: session.memoryPolicy, allowSearch: !choice && !request.input.structured && model !== searchRejectedFor,
             memories: request.config.memories,
           };
+          if (pending) dialogueConfig.unsentReply = unsent.take(draftScope(), acceptedId);
           dialogueConfig.provider = model.protocol || 'chat';
           dialogueConfig.baseUrl = model.baseUrl;
           dialogueConfig.appearanceInstruction = choice?.instruction;
@@ -788,6 +816,17 @@
         return { text: line.text, presentation: core.expression.segments(line.text) };
       },
       validatePresentation() {}, localPresentation: core.expression.segments,
+      async beforeFirst(beat, assistants) {
+        if (!pending) return true;
+        const deliveryMs = core.replyDelay(core.deliveryWait(beat), speed);
+        if (!deliveryMs) return true;
+        unsent.stage(draftScope(), acceptedId, assistants);
+        // Yield the native host a cancellable timer, never a provider request.
+        return new Promise(resolve => {
+          pendingTransport = { deliveryMs, resolve };
+          wakeTransport?.();
+        });
+      },
       publish(_, assistant, history, event) {
         this.publishBatch(_, [assistant], history, event);
       },
@@ -799,7 +838,7 @@
         }
         presentation = assistants[0]?.presentation;
         if (!activeStory) state.history = history ?? state.history;
-        finishMessage(assistants[0], assistants.slice(1), event.continuation, textOnly, visible);
+        finishMessage(assistants[0], assistants.slice(1), event.continuation, textOnly, visible, speed);
         const committed = session;
         if (!activeStory) schedule(0, () => { if (runtime.accepting() && session === committed) updateArchive(); });
       },
@@ -809,7 +848,7 @@
           core.memoryRuntime.recordChat(companion, { ...user, origin: core.memoryRuntime.origin(session) }, recall(user.text).map(item => item.id), true, scope.platform.now);
         }
       },
-    }).then(result => result.error ? { ...view(), notice: result.error } :
+    }).then(result => superseded ? view() : result.error ? { ...view(), notice: result.error } :
       { ...update({ animation: 'talk', text: status, presentation }, textOnly), notice });
   }
 
@@ -1470,24 +1509,32 @@
     return view();
   }
 
-  async function dispatch(method, params) {
-    if (method === 'group.prompt') {
-      const { record, speaker, participants, participantsContext, prompt } = params;
-      if (Array.isArray(participantsContext) && participantsContext.length) {
-        return { messages: core.groupRoundPrompt(record, participantsContext, prompt) };
-      }
-      const query = [record.topic, ...record.lines.slice(-16).map(item => item.text)].join('\n');
-      const personal = speaker?.book ? core.worldbook.validate(speaker.book, speaker.characterId) : null;
-      const references = speaker ? books.select(collectionSnapshot(speaker.collection), personal, query).text : '';
-      return { messages: core.groupPrompt(record, speaker, references, prompt) };
+  function groupMessages({ record, speaker, participantsContext, prompt = '', unsent }) {
+    const query = [record.topic, ...record.lines.slice(-core.groupLimits.recent).map(item => item.text)].join('\n');
+    function references(person) {
+      const personal = person?.book ? core.worldbook.validate(person.book, person.characterId) : null;
+      return person ? books.select(collectionSnapshot(person.collection), personal, query).text : '';
     }
+    if (!participantsContext?.length) return core.groupPrompt(record, speaker, references(speaker), prompt);
+    const speakers = participantsContext.map(person => core.groupSpeakerContext(record.participants, person, references(person)));
+    return core.groupRoundPrompt(record, speakers, prompt, unsent);
+  }
+
+  async function dispatch(method, params) {
+    if (method === 'group.merge') return core.mergeGroupRecords(params.local, params.record);
+    if (method === 'group.delivery') {
+      const plan = core.groupDelivery(params.record, params.content);
+      for (const beat of plan.beats) beat.delayMs = core.replyDelay(beat.delayMs, params.replySpeed);
+      return plan;
+    }
+    if (method === 'group.prompt') return { messages: groupMessages(params), collectMs: core.collectDelay(params.replySpeed) };
     if (method === 'runtime.start') return start(params);
     if (!runtime) throw Error('pocket-runtime-unavailable');
     if (!publish && (method.startsWith('wardrobe.') || ['presentation.resync', 'role.touch', 'overlay.edge'].includes(method))) {
       throw Error('请先启动陪伴');
     }
-    if (['session.select', 'session.create', 'session.delete', 'session.story', 'session.update', 'runtime.close'].includes(method)) playback = undefined;
-    if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
+    if (['session.select', 'session.create', 'session.delete', 'session.story', 'session.update', 'runtime.close'].includes(method)) { playback = undefined; unsent.clear(); }
+    if (careRequest && ['chat.accept', 'chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
         'session.select', 'session.create', 'session.delete', 'session.active', 'session.update', 'session.story', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
     if (method === 'runtime.activity') {
       await runtime.activity('background', !params.active);
@@ -1547,9 +1594,10 @@
             appearance.composition.poses[pose].contentTop || 0, false, pose);
           return part ? update(roles.partInteract(state, part, clock.wall, pose)) : view();
         }
+        case 'chat.accept': return acceptMessage(params, signal);
         case 'chat.advance': return advanceMessage(params);
         case 'chat.send':
-          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true, params.visible === true, params.reality);
+          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true, params.visible === true, params.reality, params.acceptedId, params.replySpeed);
         case 'presentation.resync':
           publish({ kind: 'resync', payload: { active: !runtime.view().suspended, frame: scene() } });
           return view();
@@ -1566,7 +1614,9 @@
   let output = '';
   async function nextOutput() {
     const waiting = new Promise(resolve => {
-      wakeTransport = () => resolve(JSON.stringify({ transport: pendingTransport.body, diagnostics: pendingTransport.diagnostics }));
+      wakeTransport = () => resolve(JSON.stringify(pendingTransport.deliveryMs
+        ? { deliveryMs: pendingTransport.deliveryMs }
+        : { transport: pendingTransport.body, diagnostics: pendingTransport.diagnostics }));
       if (pendingTransport) wakeTransport();
     });
     try { return await Promise.race([inFlight, waiting]); }
@@ -1582,6 +1632,7 @@
     },
     async receive(packet, time) {
       if (inFlight) throw Error('Core 请求正在进行');
+      superseded = false;
       packets.length = 0;
       dirty = false;
       clock = time;
@@ -1605,7 +1656,12 @@
       if (Number.isFinite(wall)) clock.wall = wall;
       const request = pendingTransport;
       pendingTransport = null;
-      if (reply.error) request.reject(Object.assign(Error(reply.error), {httpStatus:reply.httpStatus}));
+      if (request.deliveryMs) {
+        superseded = !!reply.superseded;
+        if (reply.error) unsent.clear();
+        request.resolve(!superseded && !reply.error);
+      } else if (reply.superseded) { superseded = true; request.reject(Error('回复已更新')); }
+      else if (reply.error) request.reject(Object.assign(Error(reply.error), {httpStatus:reply.httpStatus}));
       else request.resolve(reply.body);
       return nextOutput();
     },

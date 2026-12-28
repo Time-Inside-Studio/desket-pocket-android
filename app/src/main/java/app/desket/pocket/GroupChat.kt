@@ -20,7 +20,7 @@ internal fun validateGroup(record: JSONObject) {
         it.getString("name").length in 1..200 && it.getString("version").length in 1..80 && it.getString("characterId").length in 1..100
     })
     val lines = record.rows("lines")
-    require(lines.size in 1..80 && lines.map { it.getString("id") }.distinct().size == lines.size && lines.all {
+    require(lines.size in 1..GROUP_HISTORY_LIMIT && lines.map { it.getString("id") }.distinct().size == lines.size && lines.all {
         it.getString("text").length in 1..2000 && it.getString("name").length in 1..200 &&
             (it.getString("kind") == "user" || it.getString("kind") == "assistant" && it.getString("speaker") in ids) &&
             (it.optString("mode", "normal") in setOf("normal", "interrupt", "reaction")) &&
@@ -28,9 +28,18 @@ internal fun validateGroup(record: JSONObject) {
     })
 }
 
-internal class GroupHistory(private val read: () -> JSONObject?, private val write: (JSONObject) -> Unit) {
-    private constructor(file: PocketProfile) : this(file::load, file::save)
-    constructor(context: Context) : this(PocketProfile(context, "_group-history"))
+private fun groupHead(record: JSONObject): String {
+    val lines = record.rows("lines")
+    val renamed = record.optLong("renamedAt")
+    return listOf(lines.size, lines.last().getString("id"), renamed, if (renamed > 0) record.getString("topic") else "").joinToString(":")
+}
+
+internal class GroupHistory(
+    private val read: () -> JSONObject?, private val write: (JSONObject) -> Unit,
+    private val merge: suspend (JSONObject) -> JSONObject = { error("同步服务不可用") },
+) {
+    private constructor(file: PocketProfile, merge: suspend (JSONObject) -> JSONObject) : this(file::load, file::save, merge)
+    constructor(context: Context, merge: suspend (JSONObject) -> JSONObject) : this(PocketProfile(context, "_group-history"), merge)
     private val lock = Mutex()
     var records by mutableStateOf<List<JSONObject>>(emptyList())
         private set
@@ -43,9 +52,13 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
             val snapshot = json("sessions" to JSONArray(next), "hidden" to JSONArray(removed.toList()))
             check(snapshot.toString().toByteArray().size <= 8 * 1024 * 1024) { "共同记录已满，请先清理" }
             write(snapshot)
-            records = next
+            records = byActivity(next)
             hidden = removed
         }
+    }
+
+    private fun byActivity(items: List<JSONObject>) = items.sortedByDescending {
+        it.rows("lines").lastOrNull()?.optLong("time") ?: it.optLong("started")
     }
 
     suspend fun remove(id: String) = lock.withLock {
@@ -56,8 +69,8 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
         if (!loaded) {
             val saved = withContext(Dispatchers.IO) { read() }
             hidden = saved?.optJSONArray("hidden").strings().toSet()
-            records = saved?.rows("sessions").orEmpty().filter { it.rows("lines").isNotEmpty() }.onEach {
-                if (it.optString("status") == "active") it.put("status", "interrupted").put("ended", it.rows("lines").last().optLong("time"))
+            records = byActivity(saved?.rows("sessions").orEmpty()).filter { it.rows("lines").isNotEmpty() || it.optBoolean("persistent") }.onEach {
+                if (it.optString("status") == "active") it.put("status", "interrupted").put("ended", it.rows("lines").lastOrNull()?.optLong("time") ?: it.optLong("started"))
             }
             loaded = true
         }
@@ -72,59 +85,78 @@ internal class GroupHistory(private val read: () -> JSONObject?, private val wri
                 check(syncHash(existing) == syncHash(record)) { "共同聊天标识冲突" }
                 return
             }
-            val next = (records.filterNot { it === existing } + JSONObject(record.toString())).sortedByDescending { it.optLong("started") }
+            if (existing != null && existing.optString("status") != "active") {
+                val ids = record.rows("lines").mapTo(mutableSetOf()) { it.getString("id") }
+                check(existing.rows("lines").all { it.getString("id") in ids } && existing.optLong("renamedAt") <= record.optLong("renamedAt")) {
+                    "群聊已更新，请重新打开后重试"
+                }
+            }
+            val next = records.filterNot { it === existing } + JSONObject(record.toString())
             persist(next)
         }
     }
 
+    private fun quiet() = records.filter { it.optString("status") != "active" && it.rows("lines").isNotEmpty() }
+        .associateBy { it.getString("id") }
+
+    private fun shared(row: JSONObject) = JSONObject(row.toString()).apply {
+        remove("candidate")
+        remove("confirmed")
+    }
+
+    private suspend fun importRecord(record: JSONObject): Boolean = lock.withLock {
+        validateGroup(record)
+        val id = record.getString("id")
+        val local = records.find { it.getString("id") == id }
+        if (id in hidden || local?.optString("status") == "active") return false
+        val result = merge(json("local" to local, "record" to record))
+        if (!result.getBoolean("changed")) return false
+        val next = result.getJSONObject("record")
+        if (local != null && !result.getBoolean("appended")) {
+            next.put("candidate", local.opt("candidate")).put("confirmed", local.opt("confirmed"))
+        }
+        persist(records.filterNot { it === local } + next)
+        true
+    }
+
     suspend fun receive(body: JSONObject): JSONObject {
         load()
-        val local = records.filter { it.optString("status") != "active" && it.rows("lines").isNotEmpty() }.associateBy { it.getString("id") }
+        val local = quiet()
         return when (body.getString("op")) {
-            "index" -> json("ids" to JSONArray(local.keys.toList()))
-            "read" -> {
-                val record = JSONObject(local.getValue(body.getString("id")).toString())
-                record.remove("candidate")
-                record.remove("confirmed")
-                json("record" to record)
-            }
-            "append" -> {
-                val record = body.getJSONObject("record")
-                record.remove("candidate")
-                record.remove("confirmed")
-                validateGroup(record)
-                val id = record.getString("id")
-                val added = id !in hidden && id !in local
-                if (added) save(record)
-                json("added" to added)
-            }
+            "index" -> json("ids" to JSONArray(local.keys.toList()), "heads" to JSONObject(local.mapValues { groupHead(it.value) }))
+            "read" -> json("record" to shared(local.getValue(body.getString("id"))))
+            "append" -> json("added" to importRecord(body.getJSONObject("record")))
             else -> error("无效的共同记录操作")
         }
     }
 
     suspend fun sync(peer: PocketPeer): Boolean {
         load()
-        val local = records.filter { it.optString("status") != "active" && it.rows("lines").isNotEmpty() }.associateBy { it.getString("id") }
         return withContext(Dispatchers.IO) {
-            val ids = peer.request("groups", json("op" to "index")).getJSONArray("ids").strings().toSet()
+            val index = peer.request("groups", json("op" to "index"))
+            val ids = index.getJSONArray("ids").strings().toSet()
+            val heads = index.optJSONObject("heads")
             check(ids.size <= 100)
-            val missing = ids - local.keys - hidden
-            for (id in missing) {
+            val local = quiet()
+            var changed = false
+            for (id in ids - hidden) {
+                val row = local[id]
+                if (row != null && (heads == null || heads.optString(id) == groupHead(row))) continue
                 val record = peer.request("groups", json("op" to "read", "id" to id)).getJSONObject("record")
-                validateGroup(record)
                 check(record.getString("id") == id)
-                save(record)
+                if (importRecord(record)) changed = true
             }
-            for (id in local.keys - ids) {
-                val record = JSONObject(local.getValue(id).toString())
-                record.remove("candidate")
-                record.remove("confirmed")
-                peer.request("groups", json("op" to "append", "record" to record))
+            for ((id, row) in quiet()) {
+                if (id in ids && (heads == null || heads.optString(id) == groupHead(row))) continue
+                peer.request("groups", json("op" to "append", "record" to shared(row)))
             }
-            missing.isNotEmpty()
+            changed
         }
     }
 }
+
+// Matches groupLimits.history in the embedded Core and the group sync contract.
+private const val GROUP_HISTORY_LIMIT = 2000
 
 internal data class GroupChatProgress(
     val topic: String,
@@ -144,53 +176,95 @@ internal class GroupChat(
     private val complete: suspend (JSONObject, String, String, String) -> JSONObject,
     private val command: suspend (String, JSONObject) -> JSONObject, private val report: (String) -> Unit,
     private val changed: () -> Unit,
+    private val replySpeed: () -> String = { "normal" },
     private val onProgress: (GroupChatProgress) -> Unit = {},
 ) {
     val sessions get() = history.records
     var current by mutableStateOf("")
         private set
-    val record get() = sessions.find { it.optString("id") == current }
+    private var live by mutableStateOf<JSONObject?>(null)
+    val record get() = live ?: sessions.find { it.optString("id") == current }
     var generating by mutableStateOf(false)
         private set
-    var waiting by mutableStateOf("")
+    var typing by mutableStateOf("")
+        private set
+    var waiting by mutableStateOf(false)
         private set
     private var task: Job? = null
     private fun uuid() = UUID.randomUUID().toString()
     private fun run(action: suspend () -> Unit) {
         if (generating) return
         generating = true
-        task = scope.launch {
+        task = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { action() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { report(failure.message ?: "共同聊天失败") }
-            finally { generating = false; waiting = "" }
+            finally { generating = false; typing = "" }
         }
     }
 
-    fun open(id: String) { if (!generating) current = id }
-    fun stop() { task?.cancel() }
+    fun open(id: String) { if (!generating) { live = null; current = id } }
+    fun stop() { unsent = emptyList(); task?.cancel() }
+    private var unsent = emptyList<JSONObject>()
     fun remove() = run {
         history.remove(current)
+        live = null
         current = ""
     }
-    fun interject(text: String) { if (generating) waiting = text.trim().take(500) }
+    private var revision = 0L
+    private var replying by mutableStateOf(false)
+    val canSend get() = !generating || replying
 
-    private suspend fun generateRound(record: JSONObject, participants: List<JSONObject>, roundIndex: Int = 0): String {
+    fun send(text: String): Boolean {
+        val previous = record ?: return false
+        if (!canSend || text.isBlank() || text.length > 500) return false
+        if (previous.rows("lines").size >= GROUP_HISTORY_LIMIT) {
+            report("群聊记录已满，请新建群聊")
+            return false
+        }
+        val next = JSONObject(previous.toString())
+        next.getJSONArray("lines").put(json("id" to uuid(), "kind" to "user", "name" to "你", "speaker" to "user",
+            "text" to text.trim(), "time" to System.currentTimeMillis()))
+        next.remove("candidate")
+        next.remove("confirmed")
+        next.put("persistent", true)
+        launchReplies(next)
+        return true
+    }
+
+    fun rename(title: String) = run {
+        require(title.trim().length in 1..500)
+        val next = JSONObject(checkNotNull(record).toString()).put("topic", title.trim()).put("renamedAt", System.currentTimeMillis())
+        history.save(next, true)
+        changed()
+    }
+
+    fun retry() { if (!generating) record?.let { launchReplies(JSONObject(it.toString())) } }
+
+    private suspend fun generateRound(record: JSONObject, participants: List<JSONObject>, speed: String): JSONObject {
         val config = settings()
         check(config.optBoolean("enabled")) { "请先启用文字聊天模型" }
-        val body = command("group.prompt", json("record" to record, "participants" to JSONArray(participants), "prompt" to config.optString("prompt")))
-        body.put("model", config.getString("model")).put("max_tokens", 700)
+        val body = command("group.prompt", json("record" to record, "participants" to JSONArray(participants),
+            "prompt" to config.optString("prompt"), "replySpeed" to speed, "unsent" to JSONArray(unsent)))
+        val collectMs = body.optLong("collectMs")
+        body.remove("collectMs")
+        delay(collectMs)
+        currentCoroutineContext().ensureActive()
+        unsent = emptyList()
+        body.put("model", config.getString("model")).put("max_tokens", 1200)
         val result = withContext(Dispatchers.IO) {
-            complete(body, config.getString("baseUrl"), participants[roundIndex.coerceIn(0, participants.lastIndex)].getString("characterId"), "group")
+            complete(body, config.getString("baseUrl"), participants.first().getString("characterId"), "group")
         }
-        return result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
-            .also { check(it.isNotEmpty()) { "模型返回空白" } }
+        val choice = result.getJSONArray("choices").getJSONObject(0)
+        check(choice.optString("finish_reason") != "length") { "群聊回复不完整" }
+        return command("group.delivery", json("record" to record, "replySpeed" to speed, "content" to choice.getJSONObject("message").getString("content")))
     }
 
     private suspend fun generateSummary(record: JSONObject): String {
         val config = settings()
         check(config.optBoolean("enabled")) { "请先启用文字聊天模型" }
         val body = command("group.prompt", json("record" to record, "prompt" to config.optString("prompt")))
+        body.remove("collectMs")
         body.put("model", config.optString("memoryModel").ifBlank { config.getString("model") }).put("max_tokens", 700)
         val result = withContext(Dispatchers.IO) {
             complete(body, config.getString("baseUrl"), "group-summary", "group-memory")
@@ -199,134 +273,100 @@ internal class GroupChat(
             .also { check(it.isNotEmpty()) { "模型返回空白" } }
     }
 
-    private data class DecodedRound(val beats: List<JSONObject>, val continueChat: Boolean)
-
-    private fun decodeRound(raw: String, participants: List<JSONObject>, fallbackIndex: Int = 0): DecodedRound {
-        val fence = String(charArrayOf(96.toChar(), 96.toChar(), 96.toChar()))
-        val clean = raw.trim().removePrefix(fence).removePrefix("json").removeSuffix(fence).trim()
-        val payload = try { JSONObject(clean) } catch (_: Exception) {
-            val speaker = participants.firstOrNull { it.getString("characterId") == clean }
-                ?: participants[fallbackIndex.coerceIn(0, participants.lastIndex)]
-            return DecodedRound(listOf(json("speaker" to speaker.getString("characterId"), "text" to clean, "mode" to "normal")), true)
-        }
-        val source = payload.optJSONArray("beats") ?: payload.optJSONArray("turns")
-        if (source == null) {
-            val text = payload.optString("text").trim()
-            if (text.isEmpty()) throw IllegalStateException("共同聊天没有可用台词")
-            return DecodedRound(listOf(json("speaker" to participants.first().getString("characterId"), "text" to text, "mode" to "normal")), true)
-        }
-        val allowed = participants.map { it.getString("characterId") }.toSet()
-        if (payload.has("turns") && !payload.has("beats")) {
-            require(source.length() == participants.size) { "共同聊天角色数量不完整" }
-            for (index in 0 until source.length()) require(source.getJSONObject(index).optString("speaker") == participants[index].getString("characterId")) { "共同聊天发言顺序无效" }
-        }
-        val beats = buildList {
-            for (index in 0 until source.length()) {
-                val row = source.getJSONObject(index)
-                val speaker = row.optString("speaker")
-                require(speaker in allowed) { "共同聊天发言人无效" }
-                val text = row.optString("text").trim()
-                val action = row.optString("action").trim()
-                require(text.isNotEmpty() || action.isNotEmpty()) { "共同聊天发言内容为空" }
-                require(text.length <= 240 && action.length <= 240) { "共同聊天台词或动作过长" }
-                val mode = row.optString("mode", "normal")
-                require(mode in setOf("normal", "interrupt", "reaction")) { "共同聊天插话类型无效" }
-                val replyTo = if (row.has("replyTo")) row.optInt("replyTo", -1) else -1
-                require(replyTo < index) { "共同聊天引用无效" }
-                val pauseMs = row.optLong("pauseMs", 0L)
-                val typingMs = row.optLong("typingMs", 0L)
-                require(pauseMs in 0..8_000 && typingMs in 0..12_000) { "共同聊天节拍时间无效" }
-                add(json("speaker" to speaker, "text" to text, "action" to action, "mode" to mode,
-                    "replyTo" to replyTo, "motion" to row.optString("motion", "none"),
-                    "stageMark" to row.optString("stageMark"), "pauseMs" to pauseMs, "typingMs" to typingMs,
-                    "interruptible" to row.optBoolean("interruptible", true)))
-            }
-        }
-        return DecodedRound(beats, payload.optBoolean("continue", false))
+    fun start(entries: List<CharacterEntry>, topic: String) {
+        if (generating || entries.size !in 2..4 || entries.distinctBy { it.id }.size != entries.size || topic.length > 500) return
+        val speakers = entries.map { json("characterId" to it.id, "name" to it.name, "version" to it.version) }
+        val title = topic.trim().ifEmpty { entries.joinToString("、") { it.name }.take(500) }
+        val chat = json("id" to uuid(), "topic" to title, "started" to System.currentTimeMillis(), "persistent" to true,
+            "participants" to JSONArray(speakers), "lines" to JSONArray())
+        current = chat.getString("id")
+        launchReplies(chat, topic.isNotBlank())
     }
 
-    fun start(entries: List<CharacterEntry>, topic: String) = run {
-        require(entries.size in 2..4 && entries.distinctBy { it.id }.size == entries.size && topic.trim().length in 1..500)
-        check(settings().optBoolean("enabled")) { "请先启用文字聊天模型" }
-        val speakers = entries.map { json("characterId" to it.id, "name" to it.name, "version" to it.version) }
-        val lines = JSONArray()
-        val chat = json("id" to uuid(), "topic" to topic.trim(), "started" to System.currentTimeMillis(),
-            "participants" to JSONArray(speakers), "lines" to lines, "status" to "active")
-        var outcome = "interrupted"
-        var lastSpeaker = speakers.first()
-        var lastLine = ""
-        try {
-            withContext(NonCancellable) {
-                history.save(chat)
-                current = chat.getString("id")
-            }
-            for (turn in 0 until 8) {
-                currentCoroutineContext().ensureActive()
-                onProgress(GroupChatProgress(
-                    topic = topic.trim(), speakerName = lastSpeaker.getString("name"), speakerId = lastSpeaker.getString("characterId"),
-                    speakerVersion = lastSpeaker.getString("version"), turn = turn + 1, total = 8, lastLine = lastLine,
-                ))
-                val decoded = decodeRound(generateRound(chat, speakers, turn % speakers.size), speakers, turn % speakers.size)
-                if (decoded.beats.isEmpty()) {
-                    if (!decoded.continueChat) break
-                    continue
-                }
-                for (beat in decoded.beats) {
+    private fun launchReplies(chat: JSONObject, generate: Boolean = true) {
+        val ticket = ++revision
+        val speed = replySpeed()
+        task?.cancel()
+        replying = true
+        waiting = false
+        generating = true
+        typing = ""
+        chat.put("status", "active").remove("ended")
+        live = chat
+        task = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val participants = chat.rows("participants")
+            val topic = chat.getString("topic")
+            var speaker = participants.first()
+            var lastLine = ""
+            var count = 0
+            var outcome = "interrupted"
+            fun progress(completed: Boolean = false, dismissed: Boolean = false) = onProgress(GroupChatProgress(
+                topic, speaker.getString("name"), speaker.getString("characterId"), speaker.getString("version"),
+                count, count, lastLine, completed, dismissed,
+            ))
+            try {
+                history.save(chat, true)
+                var more = generate
+                while (more) {
                     currentCoroutineContext().ensureActive()
-                    delay((beat.optLong("pauseMs", 0L) + beat.optLong("typingMs", 0L)).coerceAtMost(20_000L))
-                    val speaker = speakers.single { it.getString("characterId") == beat.getString("speaker") }
-                    lastSpeaker = speaker
-                    val action = beat.optString("action").trim()
-                    val text = listOf(action.takeIf { it.isNotEmpty() }?.let { "（$it）" }, beat.optString("text").trim())
-                        .filterNotNull().joinToString(" ").take(240)
-                    lastLine = text
-                    lines.put(json("id" to uuid(), "kind" to "assistant", "name" to speaker.getString("name"),
-                        "speaker" to speaker.getString("characterId"), "text" to text, "mode" to beat.optString("mode", "normal"),
-                        "replyTo" to beat.optInt("replyTo", -1), "time" to System.currentTimeMillis()))
-                    if (waiting.isNotBlank()) {
-                        lines.put(json("id" to uuid(), "kind" to "user", "name" to "你", "speaker" to "user",
-                            "text" to waiting, "time" to System.currentTimeMillis()))
-                        waiting = ""
+                    val plan = generateRound(chat, participants, speed)
+                    currentCoroutineContext().ensureActive()
+                    val beats = plan.rows("beats")
+                    unsent = beats.map { json("speaker" to it.getString("speaker"), "text" to it.getString("text")) }
+                    more = beats.isNotEmpty() && plan.optBoolean("continue")
+                    for (beat in beats) {
+                        currentCoroutineContext().ensureActive()
+                        speaker = participants.single { it.getString("characterId") == beat.getString("speaker") }
+                        typing = speaker.getString("name")
+                        progress()
+                        delay(beat.getLong("delayMs"))
+                        currentCoroutineContext().ensureActive()
+                        if (ticket != revision) return@launch
+                        lastLine = beat.getString("text")
+                        chat.getJSONArray("lines").put(json("id" to uuid(), "kind" to "assistant", "name" to typing,
+                            "speaker" to speaker.getString("characterId"), "text" to lastLine,
+                            "mode" to beat.optString("mode", "normal"), "time" to System.currentTimeMillis()))
+                        unsent = unsent.drop(1)
+                        count++
+                        typing = ""
+                        live = JSONObject(chat.toString())
+                        history.save(chat, true)
                     }
-                    history.save(chat, true)
-                    onProgress(GroupChatProgress(
-                        topic = topic.trim(), speakerName = speaker.getString("name"), speakerId = speaker.getString("characterId"),
-                        speakerVersion = speaker.getString("version"), turn = lines.length(), total = 8, lastLine = text,
-                    ))
-                    if ((0 until lines.length()).count { lines.getJSONObject(it).optString("kind") == "assistant" } >= 8) break
+                    if (more && plan.has("followUpMs")) {
+                        waiting = true
+                        progress(dismissed = true)
+                        delay(plan.getLong("followUpMs"))
+                        waiting = false
+                    }
                 }
-            }
-            outcome = "completed"
-        } finally {
-            withContext(NonCancellable) {
-                chat.put("ended", System.currentTimeMillis()).put("status", outcome)
-                if (lines.length() == 0) {
-                    if (current == chat.getString("id")) { history.remove(current); current = "" }
-                } else {
-                    history.save(chat, true)
-                    changed()
-                }
-                if (outcome == "completed") {
-                    onProgress(GroupChatProgress(
-                        topic = topic.trim(),
-                        speakerName = lastSpeaker.getString("name"),
-                        speakerId = lastSpeaker.getString("characterId"),
-                        speakerVersion = lastSpeaker.getString("version"),
-                        turn = 8,
-                        total = 8,
-                        lastLine = lastLine,
-                        completed = true,
-                    ))
-                } else {
-                    onProgress(GroupChatProgress(
-                        topic = topic.trim(),
-                        speakerName = lastSpeaker.getString("name"),
-                        speakerId = lastSpeaker.getString("characterId"),
-                        speakerVersion = lastSpeaker.getString("version"),
-                        turn = 0,
-                        total = 8,
-                        dismissed = true,
-                    ))
+                outcome = "completed"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                outcome = "failed"
+                if (ticket == revision) report(failure.message ?: "群聊回复失败")
+            } finally {
+                if (ticket == revision) withContext(NonCancellable) {
+                    chat.put("ended", System.currentTimeMillis()).put("status", outcome)
+                    try {
+                        history.save(chat, true)
+                        if (ticket == revision) { live = null; changed() }
+                    } catch (failure: Exception) {
+                        if (ticket == revision) {
+                            live = JSONObject(chat.toString()).put("status", "failed")
+                            report(failure.message ?: "群聊保存失败")
+                        }
+                    } finally {
+                        if (ticket == revision) {
+                            unsent = emptyList()
+                            waiting = false
+                            replying = false
+                            generating = false
+                            typing = ""
+                            val done = outcome == "completed" && count > 0
+                            progress(completed = done, dismissed = !done)
+                        }
+                    }
                 }
             }
         }
@@ -348,7 +388,7 @@ internal class GroupChat(
         for (target in targets - confirmed.strings().toSet()) {
             val person = chat.rows("participants").single { it.getString("characterId") == target }
             command("group.remember", json("participant" to person, "characterId" to target,
-                "source" to "multi-chat:$current", "text" to "共同互动（$names）：" + text.trim()))
+                "source" to "multi-chat:$current:" + chat.rows("lines").last().getString("id"), "text" to "共同互动（$names）：" + text.trim()))
             confirmed.put(target)
             history.save(chat, true)
             changed()

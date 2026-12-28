@@ -326,6 +326,11 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
         return ""
     }
+    @Volatile private var sendRevision = 0L
+    private var sendingKey by mutableStateOf("")
+    fun canSendMessage(standalone: Boolean) = !busy || (sendingKey.isNotEmpty() && pendingStandalone == standalone)
+    private var collectTask: Job? = null
+    val outgoing = androidx.compose.runtime.mutableStateListOf<ChatLine>()
     var pendingStandalone by mutableStateOf(false)
         private set
     val overlayReply get() = if (pendingStandalone) "" else pendingReply
@@ -426,7 +431,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         recentIssues = (listOf("$time | $method | $status") + recentIssues).take(50)
         rawRecentIssues = (listOf("$time | $method | $status | ${raw.take(240)}") + rawRecentIssues).take(50)
     }
-    private val sync = PocketSync(application)
+    private val sync = PocketSync(application, groups = GroupHistory(application) { params ->
+        sandbox.prompt("group.merge", params, connection)
+    })
     private val syncGroup = PocketGroup(application)
     val deviceEvents get() = sync.events
     val receiver = PocketListener(
@@ -590,6 +597,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     val groupChat = GroupChat(
         viewModelScope, sync.groups, connection::view, connection::requestAssist,
         ::queued, ::overlayError, { receiver.changed("groups"); sync.localChange("groups"); syncSchedule.schedule(150L) },
+        replySpeed = { groupSpeed },
     ) { progress ->
         if (progress.dismissed) {
             liveUpdates.dismiss(LiveActivityKind.GROUP)
@@ -597,15 +605,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             val speakerEntry = libraryEntries.find {
                 it.id == progress.speakerId && it.version == progress.speakerVersion
             } ?: libraryEntries.find { it.id == progress.speakerId }
-            val subtitle = if (progress.completed) "一起聊天已完成" else "${progress.speakerName} 发言中 (${progress.turn}/${progress.total})"
+            val subtitle = if (progress.completed) "一起聊天已完成" else "${progress.speakerName} 正在输入…"
             liveUpdates.update(
                 LiveProgressPayload(
                     kind = LiveActivityKind.GROUP,
                     title = progress.topic.ifBlank { "一起聊天" },
                     subtitle = subtitle,
                     detail = progress.lastLine,
-                    step = progress.turn,
-                    totalSteps = progress.total,
+                    indeterminate = !progress.completed,
                     completed = progress.completed,
                     accentColor = conversationPalette?.accent?.toArgb(),
                     avatarKey = speakerEntry?.key ?: currentCharacter?.key,
@@ -831,6 +838,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private val assistPreferences = application.getSharedPreferences("pocket-chat-assist", Application.MODE_PRIVATE)
+    var directSpeed by mutableStateOf(assistPreferences.getString("directSpeed", "normal") ?: "normal")
+        private set
+    var groupSpeed by mutableStateOf(assistPreferences.getString("groupSpeed", "normal") ?: "normal")
+        private set
+    fun setReplySpeed(group: Boolean, speed: String) {
+        assistPreferences.edit { putString(if (group) "groupSpeed" else "directSpeed", speed) }
+        if (group) groupSpeed = speed else directSpeed = speed
+    }
     var assistSettings by mutableStateOf(JSONObject(assistPreferences.getString("options", "{}") ?: "{}"))
         private set
     val assistPrompts: JSONObject get() = json(
@@ -1038,18 +1053,22 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     recordIssue(command.method, failure)
                     failed(command, failure.localizedMessage ?: "操作暂时无法完成")
                 } finally {
-                    if (command.method == "chat.send") {
-                        val sent = pendingChat
-                        val key = command.params.getString("draftKey")
-                        if (sent != null && drafts[key]?.empty != false) drafts[key] = sent
-                        pendingChat = null
-                        pendingReply = ""
+                    if (command.method == "chat.accept") {
+                        val id = command.params.getString("clientId")
+                        outgoing.removeAll { it.id == id }
+                        if (!command.params.has("acceptedId")) {
+                            val key = command.params.getString("draftKey")
+                            val sent = ChatDraft(command.params.optString("text"), command.params.optString("action"))
+                            if (drafts[key]?.empty != false) drafts[key] = sent
+                            finishSending(command)
+                        }
                     }
+                    if (command.method == "chat.send") finishSending(command)
                     if (command.method == "runtime.start" && isActive && currentCharacter == null) {
                         updateWidget()
                     }
                     opening = null
-                    if (command.interactive) busy = false
+                    if (command.interactive && command.method != "chat.send") busy = false
                 }
             }
         }
@@ -1177,19 +1196,53 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     fun edgePose(pose: String?): Boolean = engine != null && queue.trySend(Command("overlay.edge", json("pose" to pose))).isSuccess
 
-    fun send(outgoing: ChatDraft = draft, fromOverlay: Boolean = false): Boolean {
-        if (outgoing.empty || busy || pendingChat != null) return false
-        if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）"; return false }
-        val key = if (fromOverlay) "${currentCharacter?.id}:${state?.details?.optJSONObject("session")?.optString("id")}" else chatKey
-        val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to key)
-        pendingStandalone = !fromOverlay && conversation != null
-        pendingChat = outgoing
-        if (!fromOverlay) draft = ChatDraft()
-        if (interactive("chat.send", params, fromOverlay = fromOverlay)) return true
+    private var autoTitleKey: String? = null
+
+    private fun finishSending(command: Command) {
+        if (sendRevision != command.params.optLong("revision")) return
         pendingChat = null
-        if (!fromOverlay) draft = outgoing
-        return false
+        pendingReply = ""
+        sendingKey = ""
+        autoTitleKey = null
+        busy = false
     }
+
+    fun send(outgoing: ChatDraft = draft, fromOverlay: Boolean = false, retryId: String? = null): Boolean {
+        if (outgoing.empty || (busy && sendingKey.isEmpty())) return false
+        if (outgoing.preview.length > 2000) { error = "对话和动作合计请控制在 2000 字以内（含标记）"; return false }
+        val direct = !fromOverlay && conversation != null
+        val source = (if (direct) chatState else state) ?: return false
+        val character = (if (direct) chatCharacter else currentCharacter) ?: return false
+        val sessionId = source.details.getJSONObject("session").getString("id")
+        val key = character.id + ":" + sessionId
+        if (sendingKey.isNotEmpty() && (sendingKey != key || pendingStandalone != direct)) return false
+        if (!active) refreshPower()
+        if (!active) return false
+        if (!source.details.getJSONObject("session").isNull("automaticTitle")) autoTitleKey = key
+        val revision = ++sendRevision
+        val target = if (direct) conversation?.key else null
+        val clientId = "sending-" + revision
+        val params = json("text" to outgoing.dialogue.trim(), "action" to outgoing.action.trim(), "draftKey" to key,
+            "clientId" to clientId, "sessionId" to sessionId, "revision" to revision, "replySpeed" to directSpeed)
+        if (retryId != null) params.put("acceptedId", retryId)
+        val method = if (retryId == null) "chat.accept" else "chat.send"
+        val command = Command(method, params, interactive = retryId != null, chatTarget = target)
+        if (!queue.trySend(command).isSuccess) return false
+        if (pendingChat != null) (if (direct) chatEngine else engine)?.interruptRequest()
+        collectTask?.cancel()
+        sendingKey = key
+        pendingStandalone = direct
+        pendingChat = outgoing
+        pendingReply = ""
+        busy = true
+        error = null
+        if (retryId == null) {
+            this.outgoing.add(ChatLine(clientId, true, outgoing.preview, System.currentTimeMillis()))
+            if (!fromOverlay) draft = ChatDraft()
+        }
+        return true
+    }
+
     fun command(method: String, params: JSONObject = JSONObject()) = interactive(method, params, requireForeground = method != "sync.pair")
 
     fun selectStory(sessionId: String, key: String?) =
@@ -1397,13 +1450,13 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 }
                 return checkNotNull(result.view)
             }
-            "group.prompt", "group.remember" -> {
+            "group.prompt", "group.delivery", "group.remember" -> {
                 val params = command.params
                 val person = params.optJSONObject("participant")
                 val entry = person?.let { target -> libraryEntries.find {
                     it.id == target.getString("characterId") && it.version == target.getString("version")
                 } ?: error("请先安装参与角色的对应版本") }
-                if (command.method == "group.prompt") {
+                if (command.method != "group.remember") {
                     val participants = params.optJSONArray("participants")
                     if (participants != null) params.put("participantsContext", withContext(Dispatchers.IO) {
                         JSONArray((0 until participants.length()).map { index ->
@@ -1426,7 +1479,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         speaker.put("preferences", saved?.optJSONObject("state")?.optJSONObject("character"))
                             .put("book", saved?.optJSONObject("book"))
                     })
-                    return engine?.call(command.method, params)?.view ?: sandbox.prompt(params, connection)
+                    return engine?.call(command.method, params)?.view ?: sandbox.prompt(command.method, params, connection)
                 }
                 requireNotNull(entry)
                 if (entry.id == currentCharacter?.id) {
@@ -1547,6 +1600,25 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val direct = command.chatTarget != null
         if (direct && command.chatTarget != conversation?.key) return
         val bridge = if (direct) chatEngine else engine
+        if (command.method == "chat.accept") {
+            val accepted = checkNotNull(bridge).call("chat.accept", command.params)
+            val view = checkNotNull(accepted.view)
+            command.params.put("acceptedId", view.getString("acceptedId"))
+            outgoing.removeAll { it.id == command.params.getString("clientId") }
+            if (direct) acceptChat(accepted) else applyResult(bridge, accepted)
+            syncNewMessage()
+            if (view.optBoolean("localReply")) {
+                finishSending(command)
+                syncSchedule.schedule(150L)
+            } else if (sendRevision == command.params.getLong("revision")) {
+                collectTask = viewModelScope.launch {
+                    delay(view.getLong("collectMs"))
+                    queue.send(Command("chat.send", command.params, interactive = true, chatTarget = command.chatTarget))
+                }
+            }
+            return
+        }
+        if (command.method == "chat.send" && sendRevision != command.params.getLong("revision")) return
         if (command.method.startsWith("sync.")) {
             if (command.method == "sync.now") { backgroundSync(manual = true); return }
             syncSchedule.pause()
@@ -1759,7 +1831,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 val previousMessage = before?.messages?.lastOrNull()?.id
                 val firstTurn = if (command.method == "chat.send" && modelSettings.optBoolean("enabled") &&
                     assistSettings.optJSONObject("title")?.optBoolean("enabled") == true)
-                    before?.details?.getJSONObject("session")?.takeIf { !it.isNull("automaticTitle") }
+                    before?.details?.getJSONObject("session")?.takeIf { autoTitleKey == sendingKey }
                 else null
                 if (direct) command.params.put("textOnly", true)
                 val activeBridge = bridge ?: return
@@ -1800,7 +1872,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         check(activeBridge === (if (direct) chatEngine else engine)) { "会话已更新" }
                         JSONObject(command.params.toString()).put("reality", snapshot)
                     } else command.params
-                    activeBridge.call(command.method, params) { partial ->
+                    val current = { !isChatSend || command.params.optLong("revision") == sendRevision }
+                    activeBridge.call(command.method, params, current) { partial ->
+                        if (!current() || params.optString("replySpeed") == "slow") return@call
                         pendingReply = partial
                         if (liveTarget != null && (chatLivePosted || !foreground)) {
                             chatLivePosted = true
@@ -1833,7 +1907,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 // Texture work and device synchronization may suspend for several frames.
                 fun published() {
                     val messages = (if (direct) chatState else state)?.messages
-                    if (isChatSend && hasCommittedReply(previousMessage, messages)) {
+                    if (isChatSend && command.params.optLong("revision") == sendRevision && hasCommittedReply(previousMessage, messages)) {
                         pendingChat = null
                         pendingReply = ""
                     }

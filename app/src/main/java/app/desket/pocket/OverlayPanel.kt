@@ -487,7 +487,7 @@ internal fun OverlayComposer(model: PocketViewModel, dismiss: () -> Unit) {
             TooltipIconButton(
                 tooltip = "发送",
                 onClick = send,
-                enabled = !model.busy && draft.isNotBlank(),
+                enabled = model.canSendMessage(false) && draft.isNotBlank(),
                 style = TooltipIconStyle.Filled,
                 modifier = Modifier.size(48.dp),
             ) {

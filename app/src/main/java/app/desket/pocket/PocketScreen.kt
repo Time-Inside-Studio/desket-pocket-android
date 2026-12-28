@@ -117,6 +117,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -133,12 +134,25 @@ internal fun PocketScreen(model: PocketViewModel, showBetaNotice: Boolean, dismi
             color = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
+            var brandIconTargetBounds by remember { mutableStateOf<Rect?>(null) }
+            var hideTopBarBrandIcon by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxSize()) {
                 GuideHost(suppressed = model.showBrandIntro || showBetaNotice) {
-                    PocketWorkspace(model)
+                    PocketWorkspace(
+                        model = model,
+                        hideBrandIcon = hideTopBarBrandIcon,
+                        onBrandIconBoundsChanged = { brandIconTargetBounds = it },
+                    )
                 }
                 if (model.showBrandIntro) {
-                    BrandIntroOverlay(onComplete = model::markBrandIntroSeen)
+                    BrandIntroOverlay(
+                        targetIconBounds = brandIconTargetBounds,
+                        onFlyingChanged = { hideTopBarBrandIcon = it },
+                        onComplete = {
+                            hideTopBarBrandIcon = false
+                            model.markBrandIntroSeen()
+                        },
+                    )
                 }
             }
         }
@@ -244,12 +258,7 @@ internal fun ChatDrawer(
         chatLineFromJson(older.getJSONObject(index))
     }
     var debugLine by remember { mutableStateOf<ChatLine?>(null) }
-    val rows = remember(sessionId, page, pending) {
-        if (pending == null) page else page + listOf(
-            ChatLine("sending", true, pending.preview, System.currentTimeMillis()),
-            ChatLine("typing", false, ""),
-        )
-    }
+    val rows = if (pending == null) page else page + model.outgoing + ChatLine("typing", false, "")
     val offset = pocket.details.optInt("historyOffset")
     val total = pocket.details.optInt("historyTotal", pocket.details.optJSONObject("session")?.optInt("messageCount") ?: 0)
     val hasEarlier = pending == null && page.size + offset < total
@@ -260,7 +269,7 @@ internal fun ChatDrawer(
         if (drawer == ChatSize.Compact) focus.clearFocus()
     }
     val send: () -> Unit = {
-        if (enabled && model.send()) {
+        if (model.foreground && model.canSendMessage(standalone) && model.send()) {
             returnToLatest = true
             actionVisible = false
             if (drawer == ChatSize.Compact) resize(ChatSize.Half)
@@ -786,7 +795,11 @@ internal fun ChatDrawer(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
-                ChatComposer(model, pocket.name, enabled, actionVisible,
+                val unanswered = page.lastOrNull()?.takeIf { it.fromUser && !it.incomplete && it.storyKey == pocket.activeStoryKey().orEmpty() }
+                ChatComposer(model, pocket.name, model.foreground && model.canSendMessage(standalone), actionVisible,
+                    retry = if (enabled && unanswered != null && !hasNewer) {
+                        { model.send(ChatDraft(unanswered.text), retryId = unanswered.id) }
+                    } else null,
                     showAction = { actionVisible = it }, expand = { if (drawer == ChatSize.Compact) resize(ChatSize.Half) }, sessions = onSessions, send = send)
             }
         }
@@ -825,6 +838,7 @@ private fun ChatComposer(
     name: String,
     enabled: Boolean,
     actionVisible: Boolean,
+    retry: (() -> Unit)?,
     showAction: (Boolean) -> Unit,
     expand: () -> Unit,
     sessions: () -> Unit,
@@ -913,6 +927,12 @@ private fun ChatComposer(
                 expanded = plusMenuOpen,
                 onDismissRequest = { plusMenuOpen = false },
             ) {
+                if (retry != null) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(androidx.compose.ui.res.stringResource(R.string.im_retry)) },
+                        onClick = { plusMenuOpen = false; retry() },
+                    )
+                }
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text(if (actionVisible || draft.action.isNotEmpty()) "收起附加动作" else "添加附加动作") },
                     onClick = {

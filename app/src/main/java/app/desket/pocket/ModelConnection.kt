@@ -16,6 +16,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -286,6 +290,17 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
         val external = protocol != "chat" && body != null
         val credential = active?.optString("id")?.let(::readKey)
         val connection = URI(location).toURL().openConnection() as HttpsURLConnection
+        fun interrupt() {
+            java.util.concurrent.ForkJoinPool.commonPool().execute { runCatching { connection.disconnect() } }
+        }
+        if (bridge != null && feature == "chat.send") bridge.disconnect = ::interrupt
+        // A blocking read on the stream does not notice cancellation until the socket closes.
+        val owner = currentCoroutineContext()
+        val watcher = if (feature == "group" || feature == "group-memory") {
+            CoroutineScope(owner).launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { if (!owner.isActive) interrupt() }
+            }
+        } else null
         var start: Long? = null
         var time = 0L
         var response: JSONObject? = null
@@ -350,6 +365,8 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
                 val status = if (response != null) "success" else if (currentCoroutineContext().isActive) "failed" else "cancelled"
                 usage.append(usageRecord(time, SystemClock.elapsedRealtime() - start, provider, character, feature, status, body, response, context))
             }
+            watcher?.cancel()
+            if (bridge != null && feature == "chat.send") bridge.disconnect = null
             connection.disconnect()
             temporary?.close()
         }

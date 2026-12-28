@@ -20,7 +20,7 @@ const pack = Object.fromEntries(Object.entries({ manifest: 'character-pack', app
   appearanceRules: 'appearance-rules', profile: 'profile', persona: 'persona', behavior: 'behavior',
   interactionRules: 'interaction-rules' }).map(([key, file]) => [key, fixture(file)]));
 
-function boot(now?: () => number) {
+function boot(now?: () => number, deliver?: (delay: number) => boolean) {
   const context = createContext({});
   for (const file of ['desket-core.js', 'pocket-host.js']) runInContext(bytes(file).toString('utf8'), context);
   let id = 0;
@@ -30,13 +30,18 @@ function boot(now?: () => number) {
     const source = `PocketHost.receive(${JSON.stringify(request)},${JSON.stringify({ wall: now?.() ?? wall + 20 * id, mono: 20 * id })})`;
     let output = JSON.parse(await runInContext(source, context));
     let attempts = 0;
-    while (output.transport) {
+    while (output.transport || output.deliveryMs) {
+      if (output.deliveryMs) {
+        const superseded = deliver?.(output.deliveryMs) === false;
+        output = JSON.parse(await runInContext('PocketHost.transportResult(' + JSON.stringify({superseded}) + ')', context));
+        continue;
+      }
       expect(++attempts).toBeLessThanOrEqual(2);
       expect(transport).toBeDefined();
       let time = wall + 20 * id;
       const push = (value: string) => runInContext(`PocketHost.transportDelta(${JSON.stringify(value)},${time += 60})`, context);
       const body = transport!(output.transport, push);
-      output = JSON.parse(await runInContext(`PocketHost.transportResult(${JSON.stringify({ body })})`, context));
+      output = JSON.parse(await runInContext(`PocketHost.transportResult(${JSON.stringify((body as {superseded?:boolean}).superseded ? {superseded:true} : { body })})`, context));
     }
     const reply = output.packets.at(-1);
     expect(reply.id).toBe(id);
@@ -105,6 +110,35 @@ test('profile sync round trips care, memories, events, summaries and wardrobe wh
     expect((await call('sync.read', { scope })).view.value).toEqual(value);
     await expect(call('sync.apply', { scope, value: {} })).rejects.toThrow();
   }
+});
+
+test('Android group rounds use all speakers and filtered references before runtime start', async () => {
+  const call = boot();
+  const participants = [{ characterId: 'demo.a', name: '甲' }, { characterId: 'demo.b', name: '乙' }];
+  const record = { topic: '海边', participants, lines: [{ speaker: 'user', name: '你', text: '去哪里见面？' }] };
+  const participantsContext = participants.map((person, index) => ({ ...person,
+    profile: { summary: '介绍' + index, relationships: [{ characterId: participants[1 - index].characterId,
+      label: '隐藏关系', spoiler: true }] }, persona: { roleInstruction: '口吻' + index },
+    collection: { id: 'demo.group', name: '群岛', revision: '1', worldbook: { entries: [
+      { id: 'pier', title: '地点', content: '琥珀码头' }, { id: 'end', title: '结局', content: '钥匙沉海', spoiler: true }] } },
+  }));
+  const { view } = await call('group.prompt', { record, participants, participantsContext, prompt: '用短句' });
+  const [instruction, data] = view.messages;
+  expect(instruction.content).toContain('"beats"');
+  const round = JSON.parse(data.content);
+  expect(round).toMatchObject({ topic: record.topic, participants, recent: record.lines, stylePreference: '用短句' });
+  expect(round.speakers.map(({ speaker }: any) => [speaker.characterId, speaker.roleInstruction]))
+    .toEqual([['demo.a', '口吻0'], ['demo.b', '口吻1']]);
+  expect(data.content).toContain('琥珀码头');
+  expect(data.content).not.toContain('隐藏关系');
+  expect(data.content).not.toContain('钥匙沉海');
+  const unsent = [{speaker:'demo.a',text:'尚未发出'}];
+  const interrupted = await call('group.prompt',{record,participantsContext,unsent,replySpeed:'slow'});
+  expect(interrupted.view.collectMs).toBe(1200);
+  expect(JSON.parse(interrupted.view.messages[1].content).unsent).toEqual(unsent);
+  const summary = await call('group.prompt', { record, unsent });
+  expect(JSON.stringify(summary.view)).not.toContain('尚未发出');
+  expect(summary.view.messages[0].content).toContain('摘要');
 });
 
 test('group speaker uses personal context and shared lore, with idempotent confirmed memory', async () => {
@@ -1093,4 +1127,91 @@ test('deep history search returns through a second bridge request and commits a 
   await chat('chat.send',{text:'查找之前的聊天记录'},body=>{
     expect(JSON.stringify(body)).not.toContain('蓝色灯塔');return ordinary(body);
   });
+});
+
+test('IM sends persist independently, collect corrections, ignore stale transport and allow retry', async () => {
+  const call = boot();
+  const config = { pack, instanceId:'im', assetRevision:'1', modelSettings:onlineModel };
+  await call('runtime.start', config);
+  const first = await call('chat.accept', {text:'星期五见'});
+  const second = await call('chat.accept', {text:'等等，改周六'});
+  expect(second.view.messages.map(row=>row.text)).toEqual(['星期五见','等等，改周六']);
+  expect((await call('chat.send', {acceptedId:first.view.acceptedId})).view.messages).toHaveLength(2);
+  const reloaded = boot();
+  await reloaded('runtime.start', {...config,saved:second.save});
+  const params = {acceptedId:second.view.acceptedId};
+  const failed = await reloaded('chat.send', params, () => ({choices:[]}));
+  expect(failed.view.messages).toHaveLength(2);
+  const result = await reloaded('chat.send', params, request => {
+    expect(JSON.stringify(request)).toContain('星期五见');
+    expect(JSON.stringify(request)).toContain('等等，改周六');
+    return completion('周六见！');
+  });
+  expect(result.view.messages.map(row=>row.text)).toEqual(['星期五见','等等，改周六','周六见！']);
+  expect(result.view.messages[2].turnId).toEqual(result.view.messages[1].turnId);
+});
+
+test('group delivery consumes the same multi-speaker contract before runtime startup', async () => {
+  const call = boot();
+  const participants = [{characterId:'demo.one',name:'甲'},{characterId:'demo.two',name:'乙'}];
+  const record = {topic:'散步',participants,lines:[{speaker:'user',text:'@乙 等会儿',id:'u'}]};
+  const content = JSON.stringify({beats:[{speaker:'demo.two',text:'没问题',typingMs:420},{speaker:'demo.one',action:'点头'}],continue:false});
+  const {view} = await call('group.delivery',{record,content});
+  expect(view.beats.map(row=>row.name)).toEqual(['乙','甲']);
+  expect(view.beats[0].delayMs).toBe(420);
+  const slow = await call('group.delivery',{record,content,replySpeed:'slow'});
+  expect(slow.view.beats[0].delayMs).toBe(1800);
+  const fast = await call('group.delivery',{record,content,replySpeed:'fast'});
+  expect(fast.view.beats[0].delayMs).toBe(210);
+  expect(view.beats[1].text).toBe('（点头）');
+  expect(view.continue).toBe(false);
+});
+
+test('interrupting a live stream cancels its draft and keeps private memory commands out of sync',async()=>{
+  const call = boot();
+  await call('runtime.start',{ pack, instanceId:'im-cancel', assetRevision:'1', modelSettings:onlineModel });
+  const first = await call('chat.accept',{text:'等一下'});
+  const cancelled = await call('chat.send',{acceptedId:first.view.acceptedId},(_,push)=>{
+    push('过期消息');
+    return {superseded:true};
+  });
+  expect(cancelled.view.messages.map(row=>row.text)).toEqual(['等一下']);
+  expect(cancelled.view.notice).toBeFalsy();
+  const note = await call('chat.accept',{text:'记住：我喜欢柠檬茶'});
+  expect(note.view.localReply).toBe(true);
+  expect(note.view.memories.some(item=>item.text.includes('柠檬茶'))).toBe(true);
+  const scope = {kind:'messages',characterId:pack.manifest.characterId,version:pack.manifest.packageVersion,sessionId:'default'};
+  expect((await call('sync.read',{scope})).view.value.rows.map(item=>item.text)).toEqual(['等一下']);
+  const result = await call('chat.send',{acceptedId:note.view.acceptedId});
+  expect(result.view.memories.some(item=>item.text.includes('柠檬茶'))).toBe(true);
+  expect((await call('sync.read',{scope})).view.value.rows.map(item=>item.text)).toEqual(['等一下']);
+});
+
+
+test('speed changes first and later timers, keeping only unsent lines for one new request', async () => {
+  const now = Date.now();
+  const delays: number[] = [];
+  const call = boot(() => now, ms => delays.push(ms) > 1);
+  await call('runtime.start', {pack, instanceId:'paced', assetRevision:'1', modelSettings:onlineModel});
+  const send = async (text:string, replySpeed:string, answer:(body:any)=>any) => {
+    const receipt = await call('chat.accept',{text,replySpeed});
+    expect(receipt.view.collectMs).toBe(replySpeed === 'slow' ? 1200 : 150);
+    return call('chat.send',{acceptedId:receipt.view.acceptedId,replySpeed},answer);
+  };
+  const first = await send('晚上呢','slow',()=>completion('第一份草稿'));
+  expect(first.view.messages.map(row=>row.text)).toEqual(['晚上呢']);
+  const second = await send('还是明天','fast',body=>{
+    expect(JSON.stringify(body)).toContain('第一份草稿');
+    return plannedCompletion('await-user',['好的','第二份草稿']);
+  });
+  expect(delays).toEqual([1800,250]);
+  expect(second.view.nextMessage.due).toBe(now + 250);
+  expect(JSON.stringify(second.save)).not.toContain('第二份草稿');
+  const final = await send('午后','slow',body=>{
+    expect(JSON.stringify(body)).not.toContain('第一份草稿');
+    expect(JSON.stringify(body)).toContain('第二份草稿');
+    return completion('没问题');
+  });
+  expect(final.view.messages.map(row=>row.text)).toEqual(['晚上呢','还是明天','好的','午后','没问题']);
+  expect(JSON.stringify(final.save)).not.toContain('份草稿');
 });

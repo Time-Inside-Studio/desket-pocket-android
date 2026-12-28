@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,11 +19,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,7 +80,7 @@ private fun NewGroupPicker(
 ) {
     var selection by remember(entries) { mutableStateOf(emptyList<CharacterEntry>()) }
     var topic by rememberSaveable { mutableStateOf("") }
-    val canStart = !chat.generating && topic.isNotBlank() && selection.size in 2..4
+    val canStart = !chat.generating && selection.size in 2..4
 
     Column(Modifier.fillMaxSize()) {
         // Selected members strip
@@ -262,7 +265,7 @@ private fun NewGroupPicker(
                     value = topic,
                     onValueChange = { if (it.length <= 500) topic = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("输入群聊话题…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text(stringResource(R.string.group_topic), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     maxLines = 3,
                     shape = RoundedCornerShape(24.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -288,6 +291,7 @@ private fun NewGroupPicker(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GroupConversationView(
     model: PocketViewModel,
@@ -296,24 +300,66 @@ private fun GroupConversationView(
     entriesById: Map<String, CharacterEntry>,
 ) {
     val running = record.optString("status") == "active"
+    val typing = running && !chat.waiting
     val lines = record.rows("lines")
+    var text by rememberSaveable(chat.current) { mutableStateOf("") }
+    var rename by rememberSaveable(chat.current) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
-    val awayFromBottom by remember(listState, lines.size) {
-        derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            total > 0 && lastVisible < total - 2
-        }
+    val focus = LocalFocusManager.current
+    val awayFromBottom by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
     }
+    var followLatest by remember(listState) { mutableStateOf(true) }
     var memoryOpen by rememberSaveable(chat.current) { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var optionsOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(chat.current, lines.size, chat.generating) {
-        val target = (lines.size + if (chat.generating) 1 else 0) - 1
-        if (target >= 0 && !awayFromBottom) {
-            listState.animateScrollToItem(target)
+    // Index zero stays against the composer throughout IME and multiline input resizing.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            followLatest = !scrolling && !awayFromBottom
         }
+    }
+    LaunchedEffect(chat.current, lines.lastOrNull()?.optString("id"), typing) {
+        if (followLatest && (lines.isNotEmpty() || typing)) listState.scrollToItem(0)
+    }
+    fun send() {
+        if (chat.send(text)) {
+            text = ""
+            followLatest = true
+            scrollScope.launch { listState.scrollToItem(0) }
+        }
+    }
+
+    if (memoryOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { memoryOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.group_memory), style = MaterialTheme.typography.titleLarge)
+                MemoryCandidate(chat, record)
+            }
+        }
+    }
+
+    rename?.let { name ->
+        AlertDialog(
+            onDismissRequest = { rename = null },
+            title = { Text(stringResource(R.string.group_rename)) },
+            text = { OutlinedTextField(value = name, onValueChange = { if (it.length <= 500) rename = it }) },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank() && !chat.generating, onClick = { chat.rename(name); rename = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+            dismissButton = { TextButton(onClick = { rename = null }) { Text(stringResource(android.R.string.cancel)) } },
+        )
     }
 
     if (deleting) {
@@ -341,11 +387,12 @@ private fun GroupConversationView(
             val bubbleWidth = (maxWidth * 0.76f).coerceAtMost(540.dp)
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
             ) {
-                if (lines.isEmpty() && !chat.generating) {
+                if (lines.isEmpty() && !typing) {
                     item(key = "empty", contentType = "empty") {
                         Box(
                             modifier = Modifier
@@ -354,14 +401,37 @@ private fun GroupConversationView(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "等待角色开始讨论…",
+                                text = stringResource(R.string.group_empty),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 }
-                itemsIndexed(lines, key = { _, row -> row.getString("id") }, contentType = { _, row -> row.optString("kind") }) { index, line ->
+                if (typing) {
+                    item(key = "generating", contentType = "typing") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Spacer(Modifier.width(34.dp))
+                            Surface(
+                                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ) {
+                                Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                    if (chat.typing.isEmpty()) TypingDots()
+                                    else Text(stringResource(R.string.group_typing, chat.typing))
+                                }
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(lines.asReversed(), key = { _, row -> "message:" + row.getString("id") }, contentType = { _, row -> row.optString("kind") }) { reversedIndex, line ->
+                    val index = lines.lastIndex - reversedIndex
                     val prev = lines.getOrNull(index - 1)
                     val fromUser = line.optString("kind") == "user"
                     val speakerId = line.optString("speaker")
@@ -443,47 +513,40 @@ private fun GroupConversationView(
                                         modifier = Modifier.padding(start = 4.dp),
                                     )
                                 }
-                                Surface(
-                                    modifier = Modifier.widthIn(max = bubbleWidth),
-                                    shape = bubbleShape,
-                                    color = if (fromUser) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = if (fromUser) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurface,
-                                ) {
-                                    SelectionContainer {
-                                        Text(
-                                            text = line.getString("text"),
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                        )
+                                var menu by remember { mutableStateOf(false) }
+                                Box {
+                                    Surface(
+                                        onClick = { menu = true },
+                                        modifier = Modifier.widthIn(max = bubbleWidth),
+                                        shape = bubbleShape,
+                                        color = if (fromUser) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = if (fromUser) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = line.getString("text"),
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        val prefix = "「" + name + " · " + line.getString("text").substringAfterLast('\n').take(48) + "」\n"
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.group_quote)) },
+                                            enabled = text.length + prefix.length <= 500,
+                                            onClick = { text = prefix + text; menu = false })
+                                        if (!fromUser) DropdownMenuItem(text = { Text("@" + name) },
+                                            enabled = text.length + name.length + 2 <= 500,
+                                            onClick = { text += "@" + name + " "; menu = false })
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if (chat.generating) {
-                    item(key = "generating", contentType = "typing") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Spacer(Modifier.width(34.dp))
-                            Surface(
-                                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            ) {
-                                Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                    TypingDots()
-                                }
-                            }
-                        }
-                    }
-                }
+
             }
 
             androidx.compose.animation.AnimatedVisibility(
@@ -496,134 +559,86 @@ private fun GroupConversationView(
             ) {
                 SmallFloatingActionButton(
                     onClick = {
-                        val last = (lines.size + if (chat.generating) 1 else 0) - 1
-                        if (last >= 0) scrollScope.launch { listState.animateScrollToItem(last) }
+                        scrollScope.launch { listState.animateScrollToItem(0) }
                     },
                 ) {
-                    Text("↓ 回到底部", modifier = Modifier.padding(horizontal = 12.dp))
+                    Text(stringResource(R.string.im_latest), modifier = Modifier.padding(horizontal = 12.dp))
                 }
             }
         }
 
-        // Pinned bottom bar
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-            if (running) {
-                var text by rememberSaveable(chat.current) { mutableStateOf("") }
-                val canInterject = text.isNotBlank() && chat.waiting.isEmpty()
-                Column(Modifier.fillMaxWidth()) {
-                    AnimatedVisibility(
-                        visible = chat.waiting.isNotEmpty(),
-                        enter = PocketMotion.expandReveal(),
-                        exit = PocketMotion.shrinkConceal(),
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            shape = MaterialTheme.shapes.medium,
-                        ) {
-                            Text(
-                                text = "待发送插话：${chat.waiting}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = text,
-                            onValueChange = { if (it.length <= 500) text = it },
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text("下一句后插话…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            maxLines = 3,
-                            shape = RoundedCornerShape(24.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                            ),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = {
-                                if (canInterject) {
-                                    chat.interject(text)
-                                    text = ""
-                                }
-                            }),
-                        )
-                        TooltipIconButton(
-                            tooltip = "插话",
-                            onClick = {
-                                chat.interject(text)
-                                text = ""
-                            },
-                            enabled = canInterject,
-                            style = TooltipIconStyle.Filled,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "插话", modifier = Modifier.size(20.dp))
-                        }
-                        TextButton(onClick = chat::stop) {
-                            Text("停止")
-                        }
+            Column {
+                if (text.endsWith("@")) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    record.rows("participants").forEach { person ->
+                        val name = person.getString("name")
+                        TextButton(enabled = text.length + name.length < 500, onClick = { text += name + " " }) { Text("@" + name) }
                     }
                 }
-            } else {
-                Column(Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusPill(
-                            text = if (record.optString("status") == "completed") "本场已结束" else "本场已中断",
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        if (lines.isNotEmpty()) {
-                            FilledTonalButton(
-                                onClick = { memoryOpen = !memoryOpen },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Icon(PocketIcons.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (memoryOpen) "收起记忆" else "共同记忆", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box {
+                        val options = stringResource(R.string.group_options)
+                        TooltipIconButton(tooltip = options, onClick = { optionsOpen = true }) {
+                            Icon(Icons.Default.Add, contentDescription = options)
+                        }
+                        DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
+                            if (chat.generating) {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.im_stop)) },
+                                    onClick = { optionsOpen = false; chat.stop() })
+                            } else {
+                                if (record.optString("status") in setOf("failed", "interrupted", "cancelled")) {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.im_retry)) },
+                                        onClick = { optionsOpen = false; chat.retry() })
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.group_memory)) },
+                                    leadingIcon = { Icon(PocketIcons.Memory, contentDescription = null) },
+                                    enabled = lines.isNotEmpty(),
+                                    onClick = { optionsOpen = false; focus.clearFocus(); memoryOpen = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.group_rename)) },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = { optionsOpen = false; focus.clearFocus(); rename = record.getString("topic") },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.group_delete), color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = { optionsOpen = false; focus.clearFocus(); deleting = true },
+                                )
                             }
                         }
-                        TooltipIconButton(tooltip = "删除本机记录", onClick = { deleting = true }, enabled = !chat.generating) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = "删除本机记录",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
-                    AnimatedVisibility(visible = memoryOpen && lines.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                            MemoryCandidate(chat, record)
-                        }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { if (it.length <= 500) text = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text(stringResource(R.string.group_message), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                    )
+                    TooltipIconButton(
+                        tooltip = stringResource(R.string.im_send),
+                        onClick = ::send,
+                        enabled = text.isNotBlank() && chat.canSend,
+                        style = TooltipIconStyle.Filled,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.im_send), modifier = Modifier.size(20.dp))
                     }
                 }
             }

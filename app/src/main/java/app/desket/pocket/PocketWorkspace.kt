@@ -7,6 +7,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -176,7 +180,11 @@ private sealed interface NavMotion {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PocketWorkspace(model: PocketViewModel) {
+internal fun PocketWorkspace(
+    model: PocketViewModel,
+    hideBrandIcon: Boolean = false,
+    onBrandIconBoundsChanged: (Rect) -> Unit = {},
+) {
     OverlayLifecycle(model)
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var navMotion by remember { mutableStateOf<NavMotion>(NavMotion.Forward) }
@@ -466,12 +474,9 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
-                                                val stateText = when {
-                                                    model.groupChat.generating -> "正在组织对白…"
-                                                    running -> "${participants.size} 位成员 / 进行中"
-                                                    groupRecord.optString("status") == "completed" -> "${participants.size} 位成员 / 已结束"
-                                                    else -> "${participants.size} 位成员 / 已中断"
-                                                }
+                                                val stateText = if (model.groupChat.typing.isNotBlank())
+                                                    androidx.compose.ui.res.stringResource(R.string.group_typing, model.groupChat.typing)
+                                                else androidx.compose.ui.res.stringResource(R.string.group_members, participants.size)
                                                 Text(
                                                     text = stateText,
                                                     style = MaterialTheme.typography.bodySmall,
@@ -512,6 +517,10 @@ internal fun PocketWorkspace(model: PocketViewModel) {
                                     modifier = Modifier
                                         .padding(start = 14.dp, end = 6.dp)
                                         .size(32.dp)
+                                        .onGloballyPositioned { coords ->
+                                            onBrandIconBoundsChanged(coords.boundsInRoot())
+                                        }
+                                        .graphicsLayer { alpha = if (hideBrandIcon) 0f else 1f }
                                         .clip(RoundedCornerShape(10.dp)),
                                 )
                                 else -> Spacer(Modifier.width(0.dp))
