@@ -23,13 +23,19 @@ private enum class ChangelogKind(val label: Int) {
 private data class ChangelogItem(val kind: ChangelogKind, val text: Int)
 
 private val CHANGELOG_ITEMS = listOf(
-    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_history),
-    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_model),
-    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_care),
-    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_widget),
-    ChangelogItem(ChangelogKind.Improved, R.string.changelog_entry_group),
-    ChangelogItem(ChangelogKind.Improved, R.string.changelog_entry_brand),
-    ChangelogItem(ChangelogKind.Fixed, R.string.changelog_entry_stream),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_model_service),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_adult),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_reply_speed),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_sessions),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_inbox),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_reality),
+    ChangelogItem(ChangelogKind.Added, R.string.changelog_entry_tokens),
+    ChangelogItem(ChangelogKind.Improved, R.string.changelog_entry_intro),
+    ChangelogItem(ChangelogKind.Improved, R.string.changelog_entry_notifications),
+    ChangelogItem(ChangelogKind.Improved, R.string.changelog_entry_theme),
+    ChangelogItem(ChangelogKind.Improved, R.string.changelog_entry_widget_settings),
+    ChangelogItem(ChangelogKind.Removed, R.string.changelog_entry_timed_companion),
+    ChangelogItem(ChangelogKind.Fixed, R.string.changelog_entry_adult_review),
 )
 
 @Composable
@@ -50,8 +56,8 @@ internal fun ChangelogPageContent() {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val kindColor = when (item.kind) {
-                        ChangelogKind.Added -> MaterialTheme.colorScheme.primary
-                        ChangelogKind.Improved -> MaterialTheme.colorScheme.tertiary
+                        ChangelogKind.Added -> MaterialTheme.colorScheme.tertiary
+                        ChangelogKind.Improved -> MaterialTheme.colorScheme.primary
                         ChangelogKind.Removed -> MaterialTheme.colorScheme.error
                         ChangelogKind.Fixed -> MaterialTheme.colorScheme.secondary
                     }
