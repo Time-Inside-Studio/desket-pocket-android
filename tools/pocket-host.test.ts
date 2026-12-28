@@ -218,6 +218,29 @@ test('proactive messages respect a pinned conversation while another conversatio
   expect((await call('proactive.prepare')).view.body).toBeUndefined();
 });
 
+test('daily reality belongs to one session, character and request only', async () => {
+  const now = Date.parse('2026-12-18T16:00:00+08:00');
+  const call = boot(() => now);
+  const start = await call('runtime.start', { pack, instanceId: 'daily', assetRevision: '1', modelSettings: onlineModel });
+  const reality = { characterId: pack.manifest.characterId, sessionId: start.view.session.id,
+    generatedAt: now, timezone: 'Asia/Shanghai', offsetMinutes: 480, city: '虚构港',
+    calendar: { title: '临时排练', start: now + 60000, description: '私人内容' } };
+  const sent = await call('chat.send', { text: '下午好', reality }, body => {
+    const prompt = JSON.stringify(body.messages);
+    expect(prompt).toContain('虚构港');
+    expect(prompt).toContain('临时排练');
+    expect(prompt).not.toContain('私人内容');
+    return completion('下午好。');
+  });
+  expect(JSON.stringify(sent)).not.toMatch(/虚构港|临时排练/);
+  for (const invalid of [undefined, { ...reality, characterId: 'other' }, { ...reality, sessionId: 'other' }]) {
+    await call('chat.send', { text: '你好', reality: invalid }, body => {
+      expect(JSON.stringify(body)).not.toContain('虚构港');
+      return completion('你好。');
+    });
+  }
+});
+
 test('proactive care survives a worker restart, commits one local message and respects reply cooldown', async () => {
   let now = Date.parse('2026-12-18T16:00:00+08:00');
   const options = { pack, instanceId: 'care', assetRevision: '1', modelSettings: onlineModel };
@@ -231,7 +254,11 @@ test('proactive care survives a worker restart, commits one local message and re
   const call = boot(() => now);
   await call('runtime.start', { ...options, instanceId: 'worker', saved: enabled.save });
   await call('runtime.activity', { active: false });
-  const request = await call('proactive.prepare');
+  const request = await call('proactive.prepare', { reality: { generatedAt: now, timezone: 'Asia/Shanghai',
+    offsetMinutes: 480, city: '虚构港', care: true, characterId: pack.manifest.characterId,
+    sessionId: enabled.view.proactive.dailySessionId } });
+  expect(JSON.stringify(request.view.body)).toContain('虚构港');
+  expect(JSON.stringify(request.save)).not.toContain('虚构港');
   expect(request.view.state.proactive).toMatchObject({ lastResult: '正在生成' });
   expect(request.view.body?.messages.at(-1).content).toContain('[SKIP]');
   expect(request.save.companion.proactive.attempts).toBe(1);
@@ -1005,7 +1032,11 @@ test('story timeline isolates node context, skips daily memory, and restores dai
   expect(switched.view.session.storyKey).toBe(promiseKey);
 
   const prompts: string[] = [];
-  const storyReply = await call('chat.send', { text: '约定暗号是风铃' }, body => {
+  expect(switched.view.proactive.dailySessionId).toBeUndefined();
+  const storyReply = await call('chat.send', { text: '约定暗号是风铃', reality: { characterId,
+    sessionId: started.view.session.id, generatedAt: new Date(2026, 11, 17, 13).getTime(),
+    timezone: 'Asia/Shanghai', offsetMinutes: 480, city: '虚构港' } }, body => {
+    expect(JSON.stringify(body)).not.toContain('虚构港');
     prompts.push(JSON.stringify(body.messages));
     return completion('嗯，风铃。');
   });

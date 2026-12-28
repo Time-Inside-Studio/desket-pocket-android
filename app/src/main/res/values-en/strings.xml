@@ -32,4 +32,15 @@
     <string name="changelog_entry_group">Group chat and embedded core synchronization with fewer inconsistent multi-character states</string>
     <string name="changelog_entry_brand">Brand marks and launcher art now use a consistent visual treatment</string>
     <string name="changelog_entry_stream">Streaming chat, floating bubbles, and drag posture issues that could interrupt replies or change poses</string>
+    <string name="reality_heading">Real-world context</string>
+    <string name="reality_summary">Saved immediately for this character on this device</string>
+    <string name="reality_tip">Daily chats share selected details with your model. The system estimates your city and Open-Meteo receives a rounded location for weather. Only the next calendar title and start within seven days are shared. Replies stay in chat history.</string>
+    <string name="reality_time">Enable local time, weekday and time zone</string>
+    <string name="reality_city">City (approximate location)</string>
+    <string name="reality_weather">Current weather</string>
+    <string name="reality_calendar">Next calendar event</string>
+    <string name="reality_important">Next important event within seven days</string>
+    <string name="reality_care">Use in proactive messages</string>
+    <string name="reality_denied">Allow access in system settings, then turn this on again</string>
+    <string name="reality_messages">Proactive messages</string>
 </resources>

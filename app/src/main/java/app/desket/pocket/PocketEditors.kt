@@ -1504,6 +1504,8 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
             Spacer(Modifier.width(6.dp))
             Text("保存角色设置")
         }
+        RealitySettings(model, id, enabled)
+        if (model.currentCharacter?.id == id) ProactiveSettings(model, enabled, numbered = false)
         Section("素材显示", "仅对本机的 ${pocket.name} 生效", tip = "切换后立即保存，可用搭配由角色包提供") {
             Toggle(
                 label = "成人内容",
@@ -2135,7 +2137,41 @@ private fun AssistOption(
 }
 
 @Composable
-private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
+private fun RealitySettings(model: PocketViewModel, id: String, enabled: Boolean) {
+    val source = model.reality
+    var selected by remember(id, model.foreground) { mutableStateOf(source.options(id)) }
+    var denied by rememberSaveable(id) { mutableStateOf(false) }
+    var pending by rememberSaveable(id) { mutableStateOf<RealityOption?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        pending?.let { option ->
+            source.update(id, option, granted)
+            selected = source.options(id)
+            denied = option !in selected
+        }
+        pending = null
+    }
+    Section(stringResource(R.string.reality_heading), stringResource(R.string.reality_summary),
+        tip = stringResource(R.string.reality_tip)) {
+        for (option in RealityOption.entries) {
+            val available = (option == RealityOption.TIME || RealityOption.TIME in selected) &&
+                (option != RealityOption.WEATHER || RealityOption.CITY in selected)
+            Toggle(stringResource(option.label), option in selected, enabled && available && pending == null) { checked ->
+                denied = false
+                if (checked && option.permission != null && !source.allowed(option)) {
+                    pending = option
+                    permission.launch(option.permission)
+                } else {
+                    source.update(id, option, checked)
+                    selected = source.options(id)
+                }
+            }
+        }
+        if (denied) Text(stringResource(R.string.reality_denied), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean, numbered: Boolean = true) {
     val context = LocalContext.current
     var showPermissionHelp by rememberSaveable { mutableStateOf(false) }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -2163,7 +2199,7 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean) {
         start != null && start in 0..23 && end != null && end in 0..23 && unanswered != null && unanswered in 1..100
 
     Section(
-        title = "4. 主动消息发送",
+        title = if (numbered) "4. 主动消息发送" else stringResource(R.string.reality_messages),
         detail = "消耗聊天模型用量",
         tip = "由角色主动发起问候，消息会显示在陪伴页与悬浮窗，也可通过后台通知送达",
         tipRich = true,

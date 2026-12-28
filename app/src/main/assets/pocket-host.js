@@ -162,6 +162,11 @@
     scheduleTimeout: (_, expire) => schedule(5000, expire),
   });
 
+  function proactiveDailyId() {
+    const target = sessions.get(careContext.proactiveSessionId())?.info || session;
+    return target.storyKey ? undefined : target.id;
+  }
+
   function view() {
     const { reason, next, lastResult, replyKind } = care.status(careContext);
     const nextHour = new Date(clock.wall);
@@ -169,7 +174,7 @@
     return {
       name: manifest.name,
       ...(playback ? { nextMessage: { id: playback.rows[0].id, due: playback.due } } : {}),
-      proactive: { config: companion.proactiveConfig, reason, next, lastResult, replyKind, activeSession: companion.proactive?.activeSession || { id: session.id, mode: 'last-used' } },
+      proactive: { dailySessionId: proactiveDailyId(), config: companion.proactiveConfig, reason, next, lastResult, replyKind, activeSession: companion.proactive?.activeSession || { id: session.id, mode: 'last-used' } },
       hunger: state.hunger,
       energy: state.energy,
       cleanliness: state.cleanliness,
@@ -663,7 +668,13 @@
     return update({ animation: 'talk', text: row.spokenText, presentation: row.presentation }, textOnly);
   }
 
-  function chat(text, signal, textOnly, visible) {
+  function dailyReality(input, target, proactive = false) {
+    if (!input || !target || target.storyKey || input.characterId !== manifest.characterId || input.sessionId !== target.id ||
+        (proactive && input.care !== true)) return;
+    return core.realityContext.prepare(input, clock.wall, companion.events);
+  }
+
+  function chat(text, signal, textOnly, visible, reality) {
     if (activeReservation(session.id)) throw Error('另一台设备正在回复，请稍后发送');
     const request = core.admitDialogue(text, { name: manifest.name, busy: !!pendingTransport });
     if (request.error) return { ...view(), notice: request.error };
@@ -724,7 +735,7 @@
             prompt: model.prompt || '', storyContext: activeStory.context, memoryPolicy: 'isolated', memories: [],
             sessionSummary: '', worldbook: null, collectionWorldbook: null,
           } : {
-            ...request.config, ...state.character,
+            ...request.config, ...state.character, realityContext: dailyReality(reality, session),
             collectionWorldbook: collection, inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
             prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
             memoryPolicy: session.memoryPolicy, allowSearch: !choice && !request.input.structured && model !== searchRejectedFor,
@@ -855,6 +866,7 @@
           onResult(result) { fallback = result.status === 'fallback'; },
           config: { ...state.character, ...extra, collectionWorldbook: collection, model: model.model, prompt: model.prompt || '', worldbook: book,
             timelineOrder: target.timelineOrder, sessionSummary: target.summary,
+            realityContext: dailyReality(careContext.reality, target, true),
             memories: companion.useMemories === false || target.memoryPolicy === 'isolated' ? [] : core.memoryRecall.legacyRetrieve({ memories: core.memoryRecall.visible(companion.memories, target, clock.wall) }, query, core.memoryRecall.tokens) } }, {
           now: scope.platform.now, adapter: manifest.runtime.adapter, persona, canon: role.canon, mood: role.mood,
           touchDialogue: role.touchDialogue, selectCollection: books.select, note() {},
@@ -910,10 +922,15 @@
     }
     careDelivery = null;
     const ready = new Promise(resolve => { careReady = resolve; });
-    careTick = care.tick(careContext);
-    const request = await Promise.race([ready, careTick.then(() => ({}))]);
-    careReady = null;
-    return { ...request, state: view() };
+    careContext.reality = params.reality;
+    try {
+      careTick = care.tick(careContext);
+      const request = await Promise.race([ready, careTick.then(() => ({}))]);
+      return { ...request, state: view() };
+    } finally {
+      careReady = null;
+      delete careContext.reality;
+    }
   }
 
   async function finishCare(params) {
@@ -1532,7 +1549,7 @@
         }
         case 'chat.advance': return advanceMessage(params);
         case 'chat.send':
-          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true, params.visible === true);
+          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true, params.visible === true, params.reality);
         case 'presentation.resync':
           publish({ kind: 'resync', payload: { active: !runtime.view().suspended, frame: scene() } });
           return view();

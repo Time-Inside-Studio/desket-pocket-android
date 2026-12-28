@@ -108,6 +108,7 @@ internal data class PocketState(
 )
 
 internal class PocketViewModel(application: Application) : AndroidViewModel(application) {
+    val reality = PocketReality(application)
     var player by mutableStateOf(PresentationPlayer())
         private set
     var state by mutableStateOf<PocketState?>(null)
@@ -807,16 +808,23 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             if (!queued("proactive.due").optBoolean("due")) return
             val desktop = !reply && sync.desktopHandlesCare(entry)
             if (bridge !== engine || model !== modelSettings) return
-            val prepared = queued("proactive.prepare", json("desktop" to desktop, "key" to entry.key, "visible" to (foreground && chatVisible)))
+            val session = config.optString("dailySessionId")
+            val realityRevision = reality.revision
+            val snapshot = if (desktop) null else reality.snapshot(entry.id, session, foreground && unlocked, care = true)
+            if (bridge !== engine || model !== modelSettings || !canDeliverCare(reply)) return
+            val prepared = queued("proactive.prepare", json("desktop" to desktop, "key" to entry.key,
+                "visible" to (foreground && chatVisible), "reality" to snapshot))
             val body = prepared.optJSONObject("body") ?: return
             val finish = json("id" to prepared.getString("id"), "reply" to reply)
-            if (bridge === engine && model === modelSettings && canDeliverCare(reply)) {
+            if (bridge === engine && model === modelSettings && canDeliverCare(reply) &&
+                (snapshot == null || realityRevision == reality.revision)) {
                 try {
                     val response = withContext(Dispatchers.IO) { connection.requestAssist(body, model.getString("baseUrl"), entry.id, "care") }
                     finish.put("response", response)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { finish.put("failed", true) }
             } else finish.put("cancel", true)
+            if (snapshot != null && realityRevision != reality.revision) finish.put("cancel", true)
             if (bridge === engine) queued("proactive.finish", finish)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return }
@@ -1786,7 +1794,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
                 val result = try {
-                    activeBridge.call(command.method, command.params) { partial ->
+                    val session = before?.details?.optJSONObject("session")
+                    val params = if (liveTarget != null && modelSettings.optBoolean("enabled") && session != null &&
+                        session.optString("storyKey").isBlank()) {
+                        val snapshot = reality.snapshot(liveTarget.id, session.optString("id"), foreground && unlocked, care = false)
+                        check(activeBridge === (if (direct) chatEngine else engine)) { "会话已更新" }
+                        JSONObject(command.params.toString()).put("reality", snapshot)
+                    } else command.params
+                    activeBridge.call(command.method, params) { partial ->
                         pendingReply = partial
                         if (liveTarget != null && (chatLivePosted || !foreground)) {
                             chatLivePosted = true
