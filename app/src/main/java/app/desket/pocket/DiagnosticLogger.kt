@@ -83,6 +83,9 @@ internal object DiagnosticLogger {
     private var activeFileIndex = 0
     @Volatile
     private var onChangeListener: (() -> Unit)? = null
+    @Volatile
+    private var writeFailure: String? = null
+    private var rootDir: File? = null
 
     private val sensitiveKeyPattern = Regex(
         "(token|secret|key|password|authorization|cookie|bearer|prompt|message|content|url|address|peer|path|email|phone)",
@@ -101,6 +104,7 @@ internal object DiagnosticLogger {
     fun init(context: Context) {
         val dir = File(context.applicationContext.filesDir, "platform-diagnostics/$runId-$processBootId")
         runCatching { dir.mkdirs() }
+        rootDir = File(context.applicationContext.filesDir, "platform-diagnostics")
         logDir = dir
         info(
             module = "app.lifecycle",
@@ -267,8 +271,8 @@ internal object DiagnosticLogger {
 
     private fun persist(line: String) {
         val dir = logDir ?: return
-        runCatching {
-            if (!dir.exists()) dir.mkdirs()
+        try {
+            if (!dir.exists() && !dir.mkdirs()) throw java.io.IOException("日志目录创建失败")
             var target = File(dir, "$activeFileIndex.jsonl")
             if (target.exists() && target.length() + line.length + 1 > MAX_FILE_BYTES) {
                 activeFileIndex = (activeFileIndex + 1) % MAX_FILES
@@ -276,6 +280,9 @@ internal object DiagnosticLogger {
                 target.writeText("", Charsets.UTF_8)
             }
             target.appendText(line + "\n", Charsets.UTF_8)
+            writeFailure = null
+        } catch (error: Throwable) {
+            writeFailure = error.javaClass.simpleName
         }
     }
 
@@ -298,15 +305,28 @@ internal object DiagnosticLogger {
         }.getOrDefault(0L)
     }
 
-    fun exportJsonl(redact: Boolean): String = synchronized(lock) {
-        memoryEntries.joinToString("\n") { if (redact) it.redactedJson else it.rawJson }
+    fun exportJsonl(redact: Boolean): String {
+        val lines = linkedMapOf<String, String>()
+        fun add(line: String) { runCatching { JSONObject(line).optString("eventId") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { lines[it] = line } }
+        rootDir?.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { runDir ->
+            runDir.listFiles()?.filter { it.extension == "jsonl" }?.sortedBy { it.name }?.forEach { file -> file.useLines { rows -> rows.forEach { row -> if (row.isNotBlank()) add(row) } } }
+        }
+        synchronized(lock) { memoryEntries.forEach { add(if (redact) it.redactedJson else it.rawJson) } }
+        return lines.values.joinToString("\n")
+    }
+
+    fun historyRuns(): List<String> = rootDir?.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }?.map { it.name } ?: emptyList()
+    fun writeFailure(): String? = writeFailure
+    fun latestErrorSummary(): String? = synchronized(lock) {
+        memoryEntries.firstOrNull { it.level == Level.Error || it.level == Level.Fatal }?.let { "${it.code}（${it.status.wire}）" }
     }
 
     fun clear() {
         synchronized(lock) { memoryEntries.clear() }
         io.execute {
-            logDir?.listFiles()?.forEach { runCatching { it.delete() } }
+            rootDir?.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
             activeFileIndex = 0
+            writeFailure = null
         }
         onChangeListener?.invoke()
     }

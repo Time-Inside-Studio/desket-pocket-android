@@ -204,6 +204,7 @@ internal class CoreBridge private constructor(
 
     suspend fun call(method: String, params: JSONObject = JSONObject(), current: () -> Boolean = { true }, onDraft: (String) -> Unit = {}): Result = withContext(Dispatchers.Default) {
         val id = ++nextId
+        DiagnosticLogger.info("core.command", "core.command.started", category = DiagnosticLogger.Category.Business, status = DiagnosticLogger.Status.Started, details = mapOf("method" to method))
         val input = withContext(Dispatchers.IO) {
             profile.retry()
             profile.validateSync(method, params)
@@ -313,6 +314,7 @@ internal class CoreBridge private constructor(
             "runtime.start" -> serviceBase = params.optJSONObject("modelSettings")?.optString("baseUrl").orEmpty()
             "model.settings" -> serviceBase = params.optString("baseUrl")
         }
+        DiagnosticLogger.info("core.command", "core.command.succeeded", category = DiagnosticLogger.Category.Business, details = mapOf("method" to method, "requests" to requests, "durationMs" to (SystemClock.elapsedRealtime() - started)))
         Result(reply.optJSONObject("result")?.also(profile::decorate), presentation)
     }
 

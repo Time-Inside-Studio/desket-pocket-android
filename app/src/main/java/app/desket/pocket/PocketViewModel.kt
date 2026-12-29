@@ -447,11 +447,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
         val raw = failure.message.orEmpty()
         val status = Regex("HTTP [1-5][0-9]{2}").find(raw)?.value ?: failure.javaClass.simpleName
+        val cancelled = failure is kotlinx.coroutines.CancellationException || raw.contains("取消", ignoreCase = true)
+        val timeout = raw.contains("超时", ignoreCase = true) || failure is java.net.SocketTimeoutException
         DiagnosticLogger.error(
             module = "pocket.runtime",
             code = method,
             error = failure,
-            details = mapOf("status" to status),
+            status = if (cancelled) DiagnosticLogger.Status.Cancelled else DiagnosticLogger.Status.Failed,
+            details = mapOf("status" to status, "outcome" to when { cancelled -> "cancelled"; timeout -> "timeout"; else -> "failed" }),
         )
         recentIssues = (listOf("$time | $method | $status") + recentIssues).take(50)
         rawRecentIssues = (listOf("$time | $method | $status | ${raw.take(240)}") + rawRecentIssues).take(50)
@@ -673,6 +676,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             syncRunning = true
             var syncLiveShown = false
             try {
+                DiagnosticLogger.info("sync", "sync.exchange.started", category = DiagnosticLogger.Category.Business, status = DiagnosticLogger.Status.Started, details = mapOf("manual" to manual, "periodic" to periodic))
                 queued("sync.ready")
                 CompanionStats.syncAttempts++
                 val failed = sync.reconcile(
@@ -719,11 +723,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                         ),
                     )
                 }
+                DiagnosticLogger.info("sync", "sync.exchange.finished", category = DiagnosticLogger.Category.Business, status = if (failed.isEmpty()) DiagnosticLogger.Status.Succeeded else DiagnosticLogger.Status.Partial, details = mapOf("failed" to failed.size))
                 syncSchedule.completed(failed.isEmpty())
             } catch (cancelled: CancellationException) {
+                DiagnosticLogger.info("sync", "sync.exchange.cancelled", category = DiagnosticLogger.Category.Recovery, status = DiagnosticLogger.Status.Cancelled)
                 if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                DiagnosticLogger.error("sync", "sync.exchange.failed", failure, details = mapOf("outcome" to "failed"))
                 if (syncLiveShown) liveUpdates.dismiss(LiveActivityKind.SYNC)
                 CompanionStats.syncFailures++
                 if (syncOnlineCount == 0) {
@@ -1304,6 +1311,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private fun finishSending(command: Command) {
         if (sendRevision != command.params.optLong("revision")) return
+        DiagnosticLogger.info("chat", "chat.send.succeeded", category = DiagnosticLogger.Category.Business, details = mapOf("revision" to command.params.optLong("revision")))
         pendingChat = null
         pendingReply = ""
         sendingKey = ""
@@ -1330,6 +1338,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
             "clientId" to clientId, "sessionId" to sessionId, "revision" to revision, "replySpeed" to directSpeed)
         if (retryId != null) params.put("acceptedId", retryId)
         val method = if (retryId == null) "chat.accept" else "chat.send"
+        DiagnosticLogger.info("chat", "chat.send.started", category = DiagnosticLogger.Category.Business, status = DiagnosticLogger.Status.Started, details = mapOf("revision" to revision, "retry" to (retryId != null)))
         val command = Command(method, params, interactive = retryId != null, chatTarget = target)
         if (!queue.trySend(command).isSuccess) return false
         if (pendingChat != null) (if (direct) chatEngine else engine)?.interruptRequest()
@@ -1450,6 +1459,9 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
 
     private fun failed(command: Command, message: String) {
         val method = command.method
+        if (method == "chat.send" || method == "chat.accept") {
+            DiagnosticLogger.warn("chat", "chat.send.failed", category = DiagnosticLogger.Category.Recovery, status = DiagnosticLogger.Status.Failed, details = mapOf("message" to message.take(120)))
+        }
         error = message
         if (command.chatTarget != null && textEngine != null) {
             releaseChat()
@@ -1748,6 +1760,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         }
         when (command.method) {
             "runtime.start" -> {
+                DiagnosticLogger.info("character.lifecycle", "character.load.started", category = DiagnosticLogger.Category.Business, status = DiagnosticLogger.Status.Started)
                 refreshLibrary()
                 try { sync.groups.load() } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
@@ -1755,8 +1768,10 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                 }
                 val key = withContext(Dispatchers.IO) { library.selected() }
                 if (libraryEntries.any { it.key == key }) changeCharacter(checkNotNull(key))
+                DiagnosticLogger.info("character.lifecycle", "character.load.succeeded", category = DiagnosticLogger.Category.Business, details = mapOf("count" to libraryEntries.size))
             }
             "character.chat" -> {
+                DiagnosticLogger.info("chat", "chat.open.started", category = DiagnosticLogger.Category.Business, status = DiagnosticLogger.Status.Started)
                 releaseChat()
                 val key = command.params.getString("key")
                 val entry = libraryEntries.single { it.key == key }
@@ -1772,6 +1787,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
                 conversation = entry
+                DiagnosticLogger.info("chat", "chat.open.succeeded", category = DiagnosticLogger.Category.Business, details = mapOf("characterId" to entry.id))
             }
             "chat.leave" -> releaseChat()
             "character.select" -> changeCharacter(command.params.getString("key"))

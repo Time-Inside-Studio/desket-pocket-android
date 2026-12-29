@@ -143,7 +143,7 @@ internal fun FeedbackPage(model: PocketViewModel) {
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(logContent.toByteArray(Charsets.UTF_8))
+                    out.write((jsonlEvents + if (jsonlEvents.isNotEmpty()) "\n" else "").toByteArray(Charsets.UTF_8))
                 }
             }
         }
@@ -172,6 +172,18 @@ internal fun FeedbackPage(model: PocketViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                "历史运行：${DiagnosticLogger.historyRuns().size} 次 / 最近错误：${DiagnosticLogger.latestErrorSummary() ?: "无"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            DiagnosticLogger.writeFailure()?.let { failure ->
+                Text(
+                    "最近一次日志写入状态：$failure",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(Date())

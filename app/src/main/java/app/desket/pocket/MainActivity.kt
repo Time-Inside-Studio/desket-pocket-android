@@ -86,10 +86,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        DiagnosticLogger.info("app.lifecycle", "app.foreground", category = DiagnosticLogger.Category.System, details = mapOf("active" to true))
         pocket.activity(true)
     }
 
     override fun onStop() {
+        DiagnosticLogger.info("app.lifecycle", "app.background", category = DiagnosticLogger.Category.System, details = mapOf("active" to false))
         pocket.activity(false)
         super.onStop()
     }
