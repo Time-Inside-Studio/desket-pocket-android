@@ -49,6 +49,6 @@
 - 每条只描述一项变化，使用 `新增`、`优化`、`修复` 或 `移除` 作为开头，接一条简短说明。条目保持一句话，不添加句号
 - 按版本分组并记录版本号、比较范围和发布日期。同一版本的多个条目仅换行，不显示条目分割线。只有不同版本之间显示分割线
 - 四类条目使用不同的语义颜色。`新增` 使用成功色，`优化` 使用主色，`修复` 使用警告色，`移除` 使用危险色。各端优先使用现有主题色 token，确保明暗主题下文字和背景都满足可读性
-- 更新日志内容必须同步到对应端的展示数据和 `docs/changelog.md`。桌面端维护 `src/renderer/main/platform/workspace/changelog.ts`，Android 维护 `app/src/main/java/app/desket/pocket/ChangelogPage.kt`，Apple 维护 `desket-pocket-ios/ChangelogPage.swift`。跨端相同的用户可见变化使用一致的版本、日期和文案含义
+- 更新日志内容必须同步到对应端的展示数据和 `docs/changelog.md`。桌面端维护 `src/renderer/main/platform/workspace/changelog.ts`，Android 维护 `app/src/main/java/app/desket/pocket/ChangelogPage.kt`，Apple 维护 `desket-pocket-apple/ChangelogPage.swift`。跨端相同的用户可见变化使用一致的版本、日期和文案含义
 - 页面已有多语言字段时同步补齐所有受支持语言，保持各语言的版本、分类和变化含义一致
 - 整理完成后检查版本范围没有遗漏或重复，确认页面入口、颜色和版本分割符合本规范，再运行当前端开发指南要求的检查并执行 `git diff --check`
