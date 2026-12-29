@@ -393,7 +393,7 @@ internal fun ChatShareSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                message = R.string.chat_files_error
+                message = R.string.chat_files_share_error
             } finally {
                 busy = false
             }
@@ -567,7 +567,7 @@ internal fun ChatShareSheet(
                 Text(
                     text = stringResource(message),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (message == R.string.chat_files_error || message == R.string.chat_files_denied)
+                    color = if (message == R.string.chat_files_share_error || message == R.string.chat_files_denied)
                         MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
             }
@@ -656,7 +656,7 @@ internal fun ChatFiles(model: PocketViewModel, pocket: PocketState, active: Stri
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                message = R.string.chat_files_error
+                message = R.string.chat_files_share_error
             } finally {
                 busy = false
             }
@@ -789,11 +789,22 @@ internal fun ChatFiles(model: PocketViewModel, pocket: PocketState, active: Stri
                             Column(Modifier.weight(1f)) {
                                 Text(stringResource(R.string.chat_files_select_sessions), style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    stringResource(R.string.chat_files_selected_count, validSelection.size, exportableIds.size),
+                                    stringResource(R.string.chat_files_select_sessions_help),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stringResource(R.string.chat_files_selected_count, validSelection.size, exportableIds.size),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             TextButton(
                                 enabled = ready && exportableIds.isNotEmpty(),
                                 onClick = {
@@ -860,7 +871,12 @@ internal fun ChatFiles(model: PocketViewModel, pocket: PocketState, active: Stri
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = MaterialTheme.shapes.medium,
                         ) {
-                            Text(stringResource(R.string.chat_files_export_selected, validSelection.size))
+                            Text(
+                                if (validSelection.isNotEmpty())
+                                    stringResource(R.string.chat_files_export_selected, validSelection.size)
+                                else
+                                    stringResource(R.string.chat_files_export_none),
+                            )
                         }
                         OutlinedButton(
                             enabled = ready && validSelection.isNotEmpty(),
