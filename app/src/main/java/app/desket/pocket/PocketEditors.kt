@@ -362,7 +362,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
-                                        text = "${session.optInt("messageCount")} 条消息 · ${updated.format(DateTimeFormatter.ofPattern(if (date == today) "HH:mm" else "MM-dd"))}",
+                                        text = "${session.optInt("messageCount")} 条消息 / ${updated.format(DateTimeFormatter.ofPattern(if (date == today) "HH:mm" else "MM-dd"))}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -413,7 +413,7 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
         }
 
         Text(
-            text = "左滑或长按会话可执行置顶、重命名、分享与删除操作",
+            text = "左滑或长按会话可置顶、重命名、分享或删除",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -426,9 +426,9 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
             title = { Text("新建会话") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EditorField("会话名称", newTitle, { newTitle = it }, 80, placeholder = "可留空，对话后自动生成")
+                    EditorField("会话名称", newTitle, { newTitle = it }, 80, placeholder = "可留空，对话后可自动生成")
                     Toggle(
-                        label = stringResource(R.string.memory_temporary),
+                        label = "设为临时对话",
                         value = newTemporary,
                         tip = stringResource(R.string.memory_temporary_help),
                     ) { newTemporary = it }
@@ -480,15 +480,22 @@ internal fun SessionsPage(model: PocketViewModel, pocket: PocketState, onSelecte
                         if (generating) {
                             androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text("正在生成标题…")
+                            Text("正在生成…")
                         } else {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("生成标题")
                         }
                     }
+                    if (!canGenerate && !generating) {
+                        Text(
+                            text = if (!model.modelSettings.optBoolean("enabled")) "开启在线聊天后可根据对话自动生成标题" else "完成一轮对话后可根据内容自动生成标题",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                     TextButton(onClick = { renameMore = !renameMore }) {
-                        Text(if (renameMore) "收起更多设置" else "更多会话设置（摘要、记忆范围、归档）")
+                        Text(if (renameMore) "收起更多设置" else "更多会话设置")
                     }
                     AnimatedVisibility(visible = renameMore) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
