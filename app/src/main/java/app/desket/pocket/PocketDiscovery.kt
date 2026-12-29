@@ -27,7 +27,21 @@ internal fun isServicePort(port: Int) = port == servicePort || port == alternate
 private val fingerprintPattern = Regex("[A-Za-z0-9_-]{43}")
 private val ipv6LiteralPattern = Regex("[0-9a-fA-F:]{2,39}")
 
-internal enum class SyncNetwork { LAN, TAILSCALE, IPV6 }
+internal enum class SyncNetwork { LAN, TAILSCALE, IPV6, PUBLIC }
+
+private val hostnameLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+private val domainSuffix = Regex("[A-Za-z]{2,63}")
+
+internal fun validSyncPort(port: Int, network: SyncNetwork?) =
+    isServicePort(port) || port == 443 && network == SyncNetwork.PUBLIC
+
+internal fun connectionName(endpoint: String): String = when (syncNetwork(splitEndpoint(endpoint)?.first.orEmpty())) {
+    SyncNetwork.TAILSCALE -> "私人网络"
+    SyncNetwork.PUBLIC -> if (endpoint.startsWith("dk-") && endpoint.endsWith(":443")) "加密中继" else "公网直连"
+    SyncNetwork.IPV6 -> "公网直连"
+    SyncNetwork.LAN -> "局域网直连"
+    null -> "自动选择"
+}
 
 internal fun stripZone(address: String): String = address.substringBefore('%')
 
@@ -73,6 +87,9 @@ internal fun syncNetwork(address: String): SyncNetwork? {
         return null
     }
     val parts = clean.split('.')
+    if (clean.length <= 90 && parts.size >= 2 && domainSuffix.matches(parts.last()) && parts.all(hostnameLabel::matches)) {
+        return SyncNetwork.PUBLIC
+    }
     if (parts.size != 4) return null
     val (first, second, third) = parts.map { part ->
         part.toIntOrNull()?.takeIf { it in 0..255 && it.toString() == part } ?: return null
@@ -81,7 +98,11 @@ internal fun syncNetwork(address: String): SyncNetwork? {
         first == 10 || first == 192 && second == 168 || first == 172 && second in 16..31 -> SyncNetwork.LAN
         first == 100 && second in 64..127 && !(second == 100 && (third == 0 || third == 100)) &&
             !(second == 115 && third in 92..93) -> SyncNetwork.TAILSCALE
-        else -> null
+        first !in 1..223 || first == 127 || first == 100 && second in 64..127 || first == 169 && second == 254 -> null
+        first == 192 && second == 0 && third in setOf(0, 2) -> null
+        first == 198 && (second in 18..19 || second == 51 && third == 100) -> null
+        first == 203 && second == 0 && third == 113 -> null
+        else -> SyncNetwork.PUBLIC
     }
 }
 
@@ -115,12 +136,42 @@ internal fun discoveryAnnouncement(address: String, payload: String): Pair<Strin
 // Mobile data and VPNs also use private addresses. Prefer the active physical
 // LAN, keeping hotspot interfaces available even when Android has no default Wi-Fi route.
 internal fun listenerAddresses(links: List<Pair<String, String>>, preferred: String?): List<String> = links
-    .filter { (name, ip) -> syncNetwork(ip) == SyncNetwork.LAN && (name == preferred ||
-        listOf("wlan", "wifi", "eth", "ap", "swlan").any(name::startsWith)) }
+    .filter { (name, ip) ->
+        val network = syncNetwork(ip)
+        val physical = name == preferred || listOf("wlan", "wifi", "eth", "ap", "swlan").any(name::startsWith)
+        physical && network != null && network != SyncNetwork.TAILSCALE ||
+            name.startsWith("rmnet") && network in setOf(SyncNetwork.IPV6, SyncNetwork.PUBLIC)
+    }
     .sortedWith(compareBy({ ':' in it.second }, { it.first != preferred }, { !it.first.startsWith("wlan") }))
     .map { it.second }.distinct()
 
 internal fun listenerAddress(links: List<Pair<String, String>>, preferred: String?) = listenerAddresses(links, preferred).firstOrNull()
+
+internal fun syncDataAllowed(context: Context): Boolean {
+    val preferences = context.getSharedPreferences("pocket-qr", Context.MODE_PRIVATE)
+    if (preferences.getBoolean("cellular", true)) return true
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val network = manager.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+        (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || !manager.isActiveNetworkMetered)
+}
+
+internal fun syncRouteAllowed(mode: String, host: String): Boolean = when (mode) {
+    "lan" -> syncNetwork(host) == SyncNetwork.LAN
+    "direct" -> !host.startsWith("dk-", ignoreCase = true)
+    else -> true
+}
+
+internal fun connectionIssue(failure: Throwable): String {
+    val causes = generateSequence(failure) { it.cause }.take(6).toList()
+    return when {
+        causes.any { it is java.security.cert.CertificateException || it is javax.net.ssl.SSLPeerUnverifiedException } -> "设备身份已变化，请核对设备后重新配对"
+        causes.any { it is java.net.UnknownHostException || it is java.net.NoRouteToHostException } -> "设备地址暂时不可达，请更新地址或重新发现设备"
+        causes.any { it is java.net.ConnectException } -> "连接被拒绝，请检查对方的同步开关、端口与防火墙"
+        else -> "设备暂未响应，请确认设备在线或使用中继"
+    }
+}
 
 internal fun listenerAddresses(context: Context): List<InetAddress> {
     val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -169,8 +220,9 @@ internal fun sameSubnet(endpoint: String, links: List<InterfaceAddress>): Boolea
 
 internal fun routeCandidates(addresses: List<String>, vpn: Boolean): List<String> = addresses.distinct().filter {
     val (host, port) = splitEndpoint(it) ?: return@filter false
-    isServicePort(port) && when (syncNetwork(host)) {
-        SyncNetwork.LAN, SyncNetwork.IPV6 -> true
+    val network = syncNetwork(host)
+    validSyncPort(port, network) && when (network) {
+        SyncNetwork.LAN, SyncNetwork.IPV6, SyncNetwork.PUBLIC -> true
         SyncNetwork.TAILSCALE -> vpn
         null -> false
     }
@@ -180,13 +232,17 @@ internal fun reconnectRoutes(addresses: List<String>, vpn: Boolean): List<String
     val known = routeCandidates(addresses, vpn)
     val backup = known.mapNotNull { value ->
         val (host, port) = splitEndpoint(value) ?: return@mapNotNull null
+        if (port == 443) return@mapNotNull null
         formatEndpoint(host, if (port == servicePort) alternateServicePort else servicePort)
     }
     return (known.take(4) + backup.take(4) + known + backup).distinct().take(32)
 }
 
 internal fun cachedRoutes(current: String, advertised: List<String>, previous: List<String>): Set<String> {
-    val valid = routeCandidates(listOf(current) + advertised, vpn = true)
+    // Retain public targets only after an explicit invitation or verified connection.
+    val valid = routeCandidates(listOf(current) + advertised, vpn = true).filter {
+        it == current || syncNetwork(splitEndpoint(it)?.first.orEmpty()) != SyncNetwork.PUBLIC
+    }
     val prevValid = routeCandidates(previous, vpn = true)
     val kept = mutableListOf<String>()
     val tailV4 = valid.firstOrNull { val h = splitEndpoint(it)?.first.orEmpty(); ':' !in h && syncNetwork(h) == SyncNetwork.TAILSCALE }
@@ -198,6 +254,7 @@ internal fun cachedRoutes(current: String, advertised: List<String>, previous: L
     if (tailV4 != null) kept.add(tailV4)
     if (tailV6 != null) kept.add(tailV6)
     if (ipv6 != null) kept.add(ipv6)
+    prevValid.firstOrNull { syncNetwork(splitEndpoint(it)?.first.orEmpty()) == SyncNetwork.PUBLIC }?.let(kept::add)
     return (kept + valid).distinct().take(24).toSet()
 }
 
@@ -222,6 +279,7 @@ internal suspend fun selectRoute(candidates: List<String>, nearby: (String) -> B
         val remaining = java.util.concurrent.atomic.AtomicInteger(group.size)
         val probes = group.map { endpoint ->
             launch(Dispatchers.IO) {
+                if (endpoint.startsWith("dk-")) kotlinx.coroutines.delay(350L)
                 val ms = latency(endpoint)
                 if (ms != null) {
                     winner.complete(endpoint)
@@ -239,13 +297,17 @@ internal suspend fun selectRoute(candidates: List<String>, nearby: (String) -> B
 internal suspend fun bestPeer(peer: PocketPeer, addresses: List<String>, tailnet: TailnetRoute?, skipSaved: Boolean = false): PocketPeer {
     val candidates = reconnectRoutes(listOf(peer.address) + addresses, tailnet != null).filterNot { skipSaved && it == peer.address }
     val links = kotlinx.coroutines.withContext(Dispatchers.IO) { ipv4LanInterfaces() }
-    val selected = selectRoute(candidates, { sameSubnet(it, links) }) { endpoint ->
+    val failures = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+    val selected = try { selectRoute(candidates, { sameSubnet(it, links) }) { endpoint ->
         runCatching {
             val candidate = peer.at(endpoint, tailnet)
             val start = System.nanoTime()
             candidate.request("hello", JSONObject())
             System.nanoTime() - start
-        }.getOrNull()
+        }.onFailure { failures.add(it) }.getOrNull()
+    } } catch (failure: java.io.IOException) {
+        val cause = failures.firstOrNull { it is javax.net.ssl.SSLException } ?: failures.firstOrNull() ?: failure
+        throw java.io.IOException(connectionIssue(cause), cause)
     }
     return peer.at(selected, tailnet)
 }

@@ -78,7 +78,31 @@ internal class PocketListener(private val context: Context, private val scope: C
         private set
     private val preferences = context.getSharedPreferences("pocket-qr", Context.MODE_PRIVATE)
     private var manual by mutableStateOf(preferences.getString("hosts", "").orEmpty().split(','))
-    val selectedEndpoints get() = manual.filter { it in endpoints }.ifEmpty { endpoints }.take(4)
+    var relayHost by mutableStateOf(preferences.getString("relay", "").orEmpty())
+        private set
+    private var tunnel: PocketRelay? = null
+    var mode by mutableStateOf(preferences.getString("mode", "auto").orEmpty())
+        private set
+    var cellular by mutableStateOf(preferences.getBoolean("cellular", true))
+        private set
+    private val relayDomain get() = if (mode == "auto") relayHost else ""
+    fun configureNetwork(value: String, policy: String, mobile: Boolean) {
+        preferences.edit().putString("relay", value).putString("mode", policy).putBoolean("cellular", mobile).apply()
+        mode = policy
+        cellular = mobile
+        relayHost = value
+        if (active) {
+            val reopen = inviting
+            stop()
+            start(scopes, reopen)
+        }
+    }
+    val selectedEndpoints get() = manual.filter { it in endpoints }.ifEmpty {
+        val preferred = listOfNotNull(endpoints.firstOrNull(),
+            endpoints.firstOrNull { syncNetwork(splitEndpoint(it)?.first.orEmpty()) == SyncNetwork.IPV6 },
+            endpoints.firstOrNull { syncNetwork(splitEndpoint(it)?.first.orEmpty()) == SyncNetwork.TAILSCALE })
+        (preferred + endpoints).distinct()
+    }.take(if (relayDomain.isEmpty()) 4 else 3) + listOf(relayAddress(relayDomain, fingerprint)).filter(String::isNotEmpty)
     fun choose(values: List<String>) {
         manual = values
         preferences.edit().putString("hosts", values.joinToString(",")).apply()
@@ -103,11 +127,14 @@ internal class PocketListener(private val context: Context, private val scope: C
     fun platform(id: String) = group.platform(id)
     fun linkedPin(id: String): String = group.link(id)
     private var boundPort = servicePort
+    private fun addresses() = if (!syncDataAllowed(context)) emptyList() else listenerAddresses(context).filter {
+        syncRouteAllowed(mode, it.hostAddress.orEmpty())
+    }
     fun networkChanged() {
         if (!active) return
         val epoch = generation
         scope.launch {
-            val routes = withContext(Dispatchers.IO) { runCatching { listenerAddresses(context).map { formatEndpoint(it.hostAddress.orEmpty(), boundPort) } }.getOrNull() }
+            val routes = withContext(Dispatchers.IO) { runCatching { addresses().map { formatEndpoint(it.hostAddress.orEmpty(), boundPort) } }.getOrNull() }
             if (epoch != generation || routes == null || routes == endpoints) return@launch
             val show = inviting
             stop()
@@ -143,6 +170,8 @@ internal class PocketListener(private val context: Context, private val scope: C
         if (!active) return
         generation++
         job?.cancel()
+        tunnel?.stop()
+        tunnel = null
         sockets.forEach { runCatching { it.close() } }
         sockets = emptyList()
         clients.forEach { runCatching { it.close() } }
@@ -158,6 +187,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         status = ""
         invitation = ""
         fingerprint = ""
+        endpoints = emptyList()
         group.endpoints = emptyList()
         group.stop()
         pending = null
@@ -232,7 +262,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         return resolvedPin
     }
 
-    private fun listener(): Pair<List<SSLServerSocket>, String> {
+    private fun listener(): Triple<List<SSLServerSocket>, String, SSLContext> {
         val alias = PocketGroup.alias
         val keys = group.keys()
         val fingerprint = group.pin
@@ -244,14 +274,17 @@ internal class PocketListener(private val context: Context, private val scope: C
                 alias.takeIf { isEc(type) }
             override fun chooseEngineServerAlias(type: String, issuers: Array<out java.security.Principal>?, engine: javax.net.ssl.SSLEngine?) =
                 alias.takeIf { isEc(type) }
-            override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) = null
-            override fun getClientAliases(type: String, issuers: Array<out java.security.Principal>?) = null
+            override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) = alias.takeIf { types?.any(::isEc) == true }
+            override fun chooseEngineClientAlias(types: Array<out String>?, issuers: Array<out java.security.Principal>?, engine: javax.net.ssl.SSLEngine?) = alias.takeIf { types?.any(::isEc) == true }
+            override fun getClientAliases(type: String, issuers: Array<out java.security.Principal>?) = arrayOf(alias).takeIf { isEc(type) }
             override fun getServerAliases(type: String, issuers: Array<out java.security.Principal>?) = arrayOf(alias).takeIf { isEc(type) }
             override fun getPrivateKey(name: String) = delegate.getPrivateKey(alias).takeIf { name == alias }
             override fun getCertificateChain(name: String) = delegate.getCertificateChain(alias).takeIf { name == alias }
         }
         val tls = SSLContext.getInstance("TLS").apply { init(arrayOf(identity), null, random) }
-        val hosts = listenerAddresses(context)
+        val hosts = addresses().ifEmpty {
+            if (relayDomain.isNotEmpty() && syncDataAllowed(context)) listOf(java.net.InetAddress.getByName("127.0.0.1")) else emptyList()
+        }
         fun bindPort(port: Int): List<SSLServerSocket> = hosts.mapNotNull { address ->
             val server = tls.serverSocketFactory.createServerSocket() as SSLServerSocket
             try {
@@ -263,7 +296,7 @@ internal class PocketListener(private val context: Context, private val scope: C
         }
         val servers = bindPort(servicePort).ifEmpty { bindPort(alternateServicePort) }
         check(servers.isNotEmpty()) { "没有可监听的地址，请检查 Wi-Fi 或有线局域网" }
-        return servers to fingerprint
+        return Triple(servers, fingerprint, tls)
     }
 
     fun cancelInvitation() {
@@ -298,15 +331,19 @@ internal class PocketListener(private val context: Context, private val scope: C
             try {
                 val sessions = java.util.concurrent.ConcurrentHashMap<String, ReceivingPackages>()
                 coroutineContext[Job]?.invokeOnCompletion { scope.launch(Dispatchers.IO) { sessions.values.forEach { it.close() } } }
-                val (servers, certificate) = listener()
+                val (servers, certificate, tls) = listener()
                 try {
                     withContext(Dispatchers.Main) {
                         check(epoch == generation)
                         sockets = servers
                         boundPort = servers.first().localPort
-                        endpoints = servers.map { formatEndpoint(it.inetAddress.hostAddress.orEmpty(), it.localPort) }
+                        endpoints = servers.filterNot { it.inetAddress.isLoopbackAddress }.map { formatEndpoint(it.inetAddress.hostAddress.orEmpty(), it.localPort) }
                         fingerprint = certificate
-                        group.endpoints = endpoints
+                        if (relayDomain.isNotEmpty()) {
+                            val target = InetSocketAddress(servers.first().inetAddress, boundPort)
+                            tunnel = PocketRelay(relayDomain, tls, target).also { it.start() }
+                        }
+                        group.endpoints = selectedEndpoints
                         group.advertise(boundPort) { pin -> scope.launch { if (generation == epoch) found(pin) } }
                         relay(null)
                         status = ""
@@ -318,7 +355,13 @@ internal class PocketListener(private val context: Context, private val scope: C
                                 val client = server.accept() as SSLSocket
                                 val clientIp = stripZone(client.inetAddress.hostAddress.orEmpty())
                                 val serverIp = stripZone(server.inetAddress.hostAddress.orEmpty())
-                                if (syncNetwork(clientIp) != syncNetwork(serverIp) || !slots.tryAcquire()) {
+                                val clientNet = syncNetwork(clientIp)
+                                val serverNet = syncNetwork(serverIp)
+                                val reachable = server.inetAddress.isLoopbackAddress && client.inetAddress.isLoopbackAddress ||
+                                    clientNet != null && syncRouteAllowed(mode, clientIp) && (clientNet == serverNet ||
+                                    clientNet == SyncNetwork.PUBLIC && serverNet == SyncNetwork.LAN ||
+                                    clientNet == SyncNetwork.LAN && serverNet in setOf(SyncNetwork.IPV6, SyncNetwork.PUBLIC))
+                                if (!reachable || !slots.tryAcquire()) {
                                     client.close()
                                     continue
                                 }
@@ -499,7 +542,7 @@ internal class PocketListener(private val context: Context, private val scope: C
 
     private suspend fun handle(epoch: Long, route: String, bearer: String, body: JSONObject): JSONObject {
         check(epoch == generation && active)
-        val addresses = JSONArray(endpoints)
+        val addresses = JSONArray(selectedEndpoints)
         if (route == "challenge") return group.challenge(bearer)
         if (route == "wake") {
             group.verify(bearer, body)

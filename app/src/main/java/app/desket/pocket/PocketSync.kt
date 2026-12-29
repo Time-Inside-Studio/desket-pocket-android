@@ -747,12 +747,13 @@ internal class PocketSync(private val context: Context, private val store: PeerS
         fun nearby() = json("rows" to discovery.devices()).rows("rows").filter { it.optString("fingerprint") == previous.fingerprint }.map { it.getString("address") }
         suspend fun locate(extra: List<String> = emptyList()): Pair<PocketPeer, JSONObject> {
             val tailnet = withContext(Dispatchers.IO) { activeTailnet(context) }
-            val candidates = extra + group.nearby(previous.fingerprint) + group.routes(previous.fingerprint) + nearby() + store.endpoints
+            val host = context.getSharedPreferences("pocket-qr", 0).getString("relay", "").orEmpty()
+            val candidates = extra + group.nearby(previous.fingerprint) + group.routes(previous.fingerprint) + nearby() + store.endpoints + relayAddress(host, previous.fingerprint)
             val primary = previous.at(previous.address, tailnet)
-            if (primary.address in routeCandidates(listOf(primary.address), tailnet != null)) {
+            if (!primary.address.startsWith("dk-") && primary.address in routeCandidates(listOf(primary.address), tailnet != null)) {
                 try { return primary to handshake(primary, tailnet) } catch (_: java.io.IOException) { /* try verified alternatives */ }
             }
-            val peer = bestPeer(previous, candidates, tailnet, skipSaved = true)
+            val peer = bestPeer(previous, candidates, tailnet, skipSaved = !primary.address.startsWith("dk-"))
             return peer to handshake(peer, tailnet)
         }
         return try { locate() } catch (failure: java.io.IOException) {

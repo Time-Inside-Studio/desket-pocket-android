@@ -51,6 +51,19 @@ class DesketBoundCodeTest {
         ReedSolomonEncoder(GenericGF.QR_CODE_FIELD_256).encode(this, 26)
     }
 
+    @Test fun desktopV3RetainsMixedAddressesWithFiveDamagedBytes() {
+        val code = ("d3c0a80105645001049b51" + (0..31).joinToString("") { "%02x".format(it) } +
+            (255 downTo 224).joinToString("") { "%02x".format(it) } +
+            "20010db8000000000000000000000001d82dc4bf9869a55ac930a17f3046")
+            .chunked(2).map { it.toInt(16) }.toIntArray()
+        repeat(5) { code[it * 19] = code[it * 19] xor 0x42 }
+        val address = java.net.InetAddress.getByName("2001:db8::1").hostAddress
+        val invite = inviteV2.replace("#", ",[" + address + "]:39761#")
+        assertEquals(invite, DesketBoundCode.unpack(code))
+        assertEquals(3, PocketPeer.parse(invite).endpoints.size)
+        assertEquals(true, DesketBoundCode.encodeMarks(invite)?.isNotEmpty())
+    }
+
     @Test fun correctsCorruptedBytesForBothV2DualEndpointAndV1Codes() {
         val changedV2 = codeV2.copyOf()
         repeat(13) { changedV2[it * 7] = changedV2[it * 7] xor 0x5a }

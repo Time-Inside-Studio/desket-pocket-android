@@ -38,6 +38,10 @@ internal fun needsMemberConnection(outgoing: Boolean, live: Boolean, incoming: B
     !outgoing && !live && (!incoming || wakeDue)
 
 internal class PocketGroup(private val context: Context) {
+    fun allows(host: String): Boolean {
+        val mode = context.getSharedPreferences("pocket-qr", 0).getString("mode", "auto").orEmpty()
+        return syncRouteAllowed(mode, host) && syncDataAllowed(context)
+    }
     companion object {
         const val alias = "desket.pocket.listener.v2"
         private val format = Regex("[A-Za-z0-9_-]{43}")
@@ -268,7 +272,7 @@ internal class PocketGroup(private val context: Context) {
                 var lastErr: Exception? = null
                 for (address in reconnectRoutes(candidates, tailnet != null)) {
                     try {
-                        val peer = PocketPeer.parse(address + "#" + target + "." + pin).at(address, tailnet)
+                        val peer = PocketPeer.parse(address + "#" + target + "." + pin).inGroup(this).at(address, tailnet)
                         val reply = peer.request("challenge", JSONObject(), fastConnect = true)
                         if (wake && !reply.optBoolean("wake")) return true to null
                         val nonce = reply.getString("nonce")
@@ -295,7 +299,8 @@ internal class PocketGroup(private val context: Context) {
                 }
                 return false to lastErr
             }
-            val cached = (nearby(target) + rows.getJSONArray(target).strings()).distinct()
+            val relay = relayAddress(context.getSharedPreferences("pocket-qr", 0).getString("relay", "").orEmpty(), target)
+            val cached = (nearby(target) + rows.getJSONArray(target).strings() + relay).distinct()
             var (ok, lastErr) = tryAddresses(cached)
             if (!ok) {
                 val discovered = discoverPin(target, timeoutMs = 1500L)

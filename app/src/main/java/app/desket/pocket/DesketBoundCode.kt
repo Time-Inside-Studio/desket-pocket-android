@@ -6,6 +6,7 @@ import com.google.zxing.common.reedsolomon.GenericGF
 import com.google.zxing.common.reedsolomon.ReedSolomonDecoder
 import com.google.zxing.common.reedsolomon.ReedSolomonEncoder
 import com.google.zxing.common.reedsolomon.ReedSolomonException
+import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.zip.CRC32
@@ -24,6 +25,7 @@ import kotlin.math.sqrt
 internal object DesketBoundCode {
     private const val parityV1 = 30
     private const val parityV2 = 26
+    private const val parityV3 = 10
     private const val outerRadius = 158.0
     private const val innerRadius = 36.0
     private val decoder = ReedSolomonDecoder(GenericGF.QR_CODE_FIELD_256)
@@ -68,31 +70,36 @@ internal object DesketBoundCode {
     internal fun encodeMarks(invite: String): List<ArcMark>? {
         val m = Regex("^([^#]+)#([A-Za-z0-9_-]{43})\\.([A-Za-z0-9_-]{43})$").matchEntire(invite.trim()) ?: return null
         val rawEndpoints = m.groupValues[1].split(',').map(String::trim).filter(String::isNotEmpty)
+        if (rawEndpoints.any { !it.startsWith('[') && parseIpv4(it) == null }) return null
         val ipv4 = rawEndpoints.mapNotNull(::parseIpv4)
         val fallbackPort = rawEndpoints.firstNotNullOfOrNull { splitEndpoint(it)?.second }
         val primary = ipv4.firstOrNull() ?: fallbackPort?.let { intArrayOf(0, 0, 0, 0) to it } ?: return null
+        if (rawEndpoints.any { splitEndpoint(it)?.second != primary.second }) return null
         val samePort = ipv4.filter { it.second == primary.second && !it.first.contentEquals(primary.first) }
         val secondary = (if (!isTailscaleIpv4(primary.first)) samePort.firstOrNull { isTailscaleIpv4(it.first) }
             else samePort.firstOrNull { !isTailscaleIpv4(it.first) }) ?: samePort.firstOrNull()
         val fp = runCatching { Base64.getUrlDecoder().decode(m.groupValues[2]) }.getOrNull()?.takeIf { it.size == 32 } ?: return null
         val tok = runCatching { Base64.getUrlDecoder().decode(m.groupValues[3]) }.getOrNull()?.takeIf { it.size == 32 } ?: return null
 
-        val payload = ByteArray(79)
-        payload[0] = 0xd2.toByte()
+        val ipv6 = rawEndpoints.mapNotNull(::splitEndpoint).filter { (host, port) ->
+            port == primary.second && ':' in host && syncNetwork(host) != null
+        }.map { InetAddress.getByName(it.first).address }
+        val address = ipv6.firstOrNull { (it[0].toInt() and 0xe0) == 0x20 } ?: ipv6.firstOrNull()
+        val parity = if (address == null) parityV2 else parityV3
+        val payload = ByteArray(105 - parity)
+        payload[0] = (if (address == null) 0xd2 else 0xd3).toByte()
         for (i in 0 until 4) payload[1 + i] = primary.first[i].toByte()
         if (secondary != null) for (i in 0 until 4) payload[5 + i] = secondary.first[i].toByte()
         payload[9] = ((primary.second shr 8) and 0xff).toByte()
         payload[10] = (primary.second and 0xff).toByte()
         System.arraycopy(fp, 0, payload, 11, 32)
         System.arraycopy(tok, 0, payload, 43, 32)
-        val crc = CRC32().apply { update(payload, 0, 75) }.value.toInt()
-        payload[75] = ((crc ushr 24) and 0xff).toByte()
-        payload[76] = ((crc ushr 16) and 0xff).toByte()
-        payload[77] = ((crc ushr 8) and 0xff).toByte()
-        payload[78] = (crc and 0xff).toByte()
-
-        val words = IntArray(105) { if (it < 79) payload[it].toInt() and 0xff else 0 }
-        ReedSolomonEncoder(GenericGF.QR_CODE_FIELD_256).encode(words, parityV2)
+        address?.copyInto(payload, 75)
+        val end = payload.size - 4
+        val crc = CRC32().apply { update(payload, 0, end) }.value.toInt()
+        ByteBuffer.wrap(payload).putInt(end, crc)
+        val words = IntArray(105) { if (it < payload.size) payload[it].toInt() and 0xff else 0 }
+        ReedSolomonEncoder(GenericGF.QR_CODE_FIELD_256).encode(words, parity)
 
         val marks = mutableListOf<ArcMark>()
         var offset = 0
@@ -113,13 +120,14 @@ internal object DesketBoundCode {
         return marks
     }
 
-    private fun unpackV2(code: IntArray): String? {
+    private fun unpackEndpoints(code: IntArray, v3: Boolean): String? {
         val work = code.copyOf()
-        try { decoder.decode(work, parityV2) } catch (_: ReedSolomonException) { return null }
-        if (work[0] != 0xd2) return null
-        val bytes = ByteArray(79) { work[it].toByte() }
-        val checksum = CRC32().apply { update(bytes, 0, 75) }
-        if (checksum.value.toInt() != ByteBuffer.wrap(bytes).getInt(75)) return null
+        try { decoder.decode(work, if (v3) parityV3 else parityV2) } catch (_: ReedSolomonException) { return null }
+        if (work[0] != (if (v3) 0xd3 else 0xd2)) return null
+        val end = if (v3) 91 else 75
+        val bytes = ByteArray(end + 4) { work[it].toByte() }
+        val checksum = CRC32().apply { update(bytes, 0, end) }
+        if (checksum.value.toInt() != ByteBuffer.wrap(bytes).getInt(end)) return null
         val port = work[9] * 256 + work[10]
         if (port !in 1..65535) return null
         val primaryParts = work.slice(1..4)
@@ -129,6 +137,11 @@ internal object DesketBoundCode {
         if (secondary.any { it != 0 }) {
             val second = "${secondary.joinToString(".")}:$port"
             if (second !in endpoints) endpoints.add(second)
+        }
+        if (v3) {
+            val address = InetAddress.getByAddress(bytes.copyOfRange(75, 91)).hostAddress ?: return null
+            if (':' !in address || syncNetwork(address) == null) return null
+            endpoints.add(formatEndpoint(address, port))
         }
         if (endpoints.isEmpty()) endpoints.add("0.0.0.0:$port")
         val encoder = Base64.getUrlEncoder().withoutPadding()
@@ -155,7 +168,7 @@ internal object DesketBoundCode {
 
     internal fun unpack(code: IntArray): String? {
         if (code.size != 105) return null
-        return unpackV2(code) ?: unpackV1(code)
+        return unpackEndpoints(code, false) ?: unpackEndpoints(code, true) ?: unpackV1(code)
     }
 
     private class GrayImage(val width: Int, val height: Int, val luma: ByteArray) {

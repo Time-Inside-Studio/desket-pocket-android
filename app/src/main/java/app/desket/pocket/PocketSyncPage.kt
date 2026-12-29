@@ -137,12 +137,14 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 for (peer in model.trustedPeers) key("out-" + peer.id) {
                     val online = model.memberOnline(peer.id)
                     val realtime = model.memberRealtime(peer.id)
-                    val title = deviceTitle(peer.address, model.memberPlatform(peer.id))
+                    val name = rememberDeviceName(peer.id)
+                    val title = name.value.ifBlank { deviceTitle(peer.address, model.memberPlatform(peer.id)) }
                     DeviceMemberRow(
+                        name = name,
                         title = title,
                         subtitle = if (peer.id == model.exchangingPeer) "正在同步…"
                         else if (model.modelConflict(peer.id)) "模型服务待确认"
-                        else if (realtime || online) "已连接"
+                        else if (realtime || online) connectionName(peer.address)
                         else model.memberDetail(peer.id).ifEmpty { "等待上线" },
                         online = online,
                         enabled = canEditSettings,
@@ -167,10 +169,12 @@ internal fun PocketSyncPage(model: PocketViewModel) {
                 }
                 for (id in model.uniqueIncomingDevices) key("in-" + id) {
                     val realtime = id in receiver.connectedDevices
-                    val title = deviceTitle(id, receiver.platform(id))
+                    val name = rememberDeviceName(id)
+                    val title = name.value.ifBlank { deviceTitle(id, receiver.platform(id)) }
                     DeviceMemberRow(
+                        name = name,
                         title = title,
-                        subtitle = if (realtime) "已连接" else "等待连接",
+                        subtitle = if (realtime) "对方发起连接" else "等待连接",
                         online = realtime,
                         enabled = canEditSettings,
                         onRemove = { removeTarget = "in:$id" to title },
@@ -300,7 +304,18 @@ internal fun PocketSyncPage(model: PocketViewModel) {
 }
 
 @Composable
+private fun rememberDeviceName(id: String): androidx.compose.runtime.MutableState<String> {
+    val prefs = LocalContext.current.getSharedPreferences("sync-device-names", 0)
+    val name = remember(id) { mutableStateOf(prefs.getString(id, "").orEmpty()) }
+    LaunchedEffect(id, name.value) {
+        if (name.value != prefs.getString(id, "").orEmpty()) prefs.edit().putString(id, name.value).apply()
+    }
+    return name
+}
+
+@Composable
 private fun DeviceMemberRow(
+    name: androidx.compose.runtime.MutableState<String>,
     title: String,
     subtitle: String,
     online: Boolean,
@@ -329,6 +344,15 @@ private fun DeviceMemberRow(
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            var draft by remember { mutableStateOf<String?>(null) }
+            TextButton(onClick = { draft = name.value }, enabled = enabled) { Text("改名") }
+            if (draft != null) AlertDialog(
+                onDismissRequest = { draft = null },
+                title = { Text("设备名称") },
+                text = { EditorField("设备名称", draft.orEmpty(), { draft = it }, 48) },
+                confirmButton = { TextButton(onClick = { name.value = draft.orEmpty().trim(); draft = null }) { Text("保存") } },
+                dismissButton = { TextButton(onClick = { draft = null }) { Text("取消") } },
+            )
             TooltipIconButton(tooltip = "移出 $title", onClick = onRemove, enabled = enabled) {
                 Icon(Icons.Default.Delete, contentDescription = "移出 $title", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -491,7 +515,7 @@ private fun PairDevices(model: PocketViewModel, enabled: Boolean) {
     Section(
         title = "添加设备",
         detail = "扫码加入同一设备组",
-        tip = "请先连接同一 Wi-Fi 或 Tailscale，再扫电脑或其他手机的配对码加入",
+        tip = "可通过局域网、私人网络或公网地址连接，扫码或粘贴完整邀请加入",
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
@@ -511,6 +535,35 @@ private fun PairDevices(model: PocketViewModel, enabled: Boolean) {
                 enabled = enabled,
                 modifier = Modifier.weight(1f),
             ) { Text("展示配对码") }
+        }
+        var invitation by remember { mutableStateOf<String?>(null) }
+        TextButton(enabled = enabled, onClick = { invitation = "" }) { Text("粘贴完整邀请") }
+        if (invitation != null) AlertDialog(
+            onDismissRequest = { invitation = null },
+            title = { Text("加入设备组") },
+            text = { EditorField("完整邀请", invitation.orEmpty(), { invitation = it }, 1400) },
+            confirmButton = {
+                TextButton(enabled = enabled && !invitation.isNullOrBlank(), onClick = {
+                    if (model.command("sync.pair", json("invite" to invitation.orEmpty().trim()))) invitation = null
+                }) { Text("加入") }
+            },
+            dismissButton = { TextButton(onClick = { invitation = null }) { Text("取消") } },
+        )
+        var network by remember { mutableStateOf(false) }
+        TextButton(onClick = { network = !network }) { Text("连接方式与中继") }
+        if (network) {
+            var host by remember(receiver.relayHost) { mutableStateOf(receiver.relayHost) }
+            var mode by remember(receiver.mode) { mutableStateOf(receiver.mode) }
+            var mobile by remember(receiver.cellular) { mutableStateOf(receiver.cellular) }
+            val relayHost = host.trim().lowercase()
+            SwitchRow("允许跨网络连接", checked = mode != "lan", enabled = enabled) { mode = if (it) "auto" else "lan" }
+            SwitchRow("允许使用移动数据", checked = mobile, enabled = enabled) { mobile = it }
+            if (mode != "lan") SwitchRow("允许使用加密中继", checked = mode == "auto", enabled = enabled) { mode = if (it) "auto" else "direct" }
+            if (mode == "auto") EditorField("自建中继域名（可选）", host, { host = it }, 54, placeholder = "relay.example.org")
+            if (relayHost != receiver.relayHost || mode != receiver.mode || mobile != receiver.cellular) {
+                TextButton(onClick = { model.configureSyncNetwork(relayHost, mode, mobile) }, enabled = enabled && (relayHost.isEmpty() ||
+                    syncNetwork(relayHost) == SyncNetwork.PUBLIC && relayHost.last().isLetter())) { Text("保存") }
+            }
         }
         if (permissionDenied) Text("请在系统设置中允许使用相机，或展示配对码让另一台手机扫码", color = MaterialTheme.colorScheme.error)
     }
@@ -570,11 +623,7 @@ private fun PairDevices(model: PocketViewModel, enabled: Boolean) {
 @Composable
 private fun ConnectionSettings(model: PocketViewModel, ready: Boolean) {
     var address by remember(model.syncPeer) { mutableStateOf(model.syncPeer) }
-    val link = when (syncNetwork(splitEndpoint(model.syncPeer)?.first.orEmpty())) {
-        SyncNetwork.TAILSCALE -> "Tailscale"
-        SyncNetwork.IPV6 -> "IPv6"
-        else -> "局域网"
-    }
+    val link = connectionName(model.syncPeer)
     Section(
         title = "网络地址",
         detail = "当前通道：$link",

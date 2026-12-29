@@ -41,20 +41,20 @@ internal class PocketPeer private constructor(
     private var membership: PocketGroup? = null,
 ) {
     val address: String = endpoints.first()
-    private val parsed = requireNotNull(splitEndpoint(address)) { "请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口" }
+    private val parsed = requireNotNull(splitEndpoint(address)) { "请填写设备地址和端口" }
     private val host = parsed.first
     private val network = syncNetwork(host)
     private val pin: ByteArray
 
     init {
-        require(endpoints.isNotEmpty() && endpoints.size <= 24) { "请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口" }
+        require(endpoints.isNotEmpty() && endpoints.size <= 24) { "请填写设备地址和端口" }
         for (item in endpoints) {
             val (itemHost, itemPort) = splitEndpoint(item)
-                ?: throw IllegalArgumentException("请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口")
+                ?: throw IllegalArgumentException("请填写设备地址和端口")
             val validLoopback = loopback && (itemHost == "127.0.0.1" || itemHost == "::1")
             val mdnsHint = !shortCode && itemHost == "0.0.0.0" && isServicePort(itemPort)
             val itemNet = syncNetwork(itemHost)
-            require(validLoopback || mdnsHint || isServicePort(itemPort) && itemNet != null) { "请填写电脑端显示的局域网、Tailscale 或 IPv6 地址和端口" }
+            require(validLoopback || mdnsHint || validSyncPort(itemPort, itemNet) && itemNet != null) { "请填写设备地址和端口" }
             require(!shortCode || itemNet == SyncNetwork.LAN && ':' !in itemHost) { "Tailscale 或 IPv6 配对请使用扫码或完整邀请" }
         }
         val encoded = Regex("[A-Za-z0-9_-]{43}")
@@ -65,6 +65,7 @@ internal class PocketPeer private constructor(
     fun at(endpoint: String, route: TailnetRoute?) = PocketPeer(listOf(endpoint), fingerprint, bearer, loopback, shortCode, route, membership = membership)
     fun inGroup(group: PocketGroup) = apply { membership = group }
     private fun checkMembership() {
+        if (membership?.allows(host) == false) throw IOException("当前网络与设备同步设置不符")
         if (membership?.removed(fingerprint) == true) throw PeerRevokedException("设备已移出组")
     }
     fun credentials() = "$fingerprint.$bearer"
@@ -102,6 +103,7 @@ internal class PocketPeer private constructor(
         var lastError: IOException? = null
         for (target in ordered) {
             val invitation = at(target, route)
+            if (group?.allows(invitation.host) == false) continue
             val response = try {
                 invitation.request(if (shortCode) "pin" else "pair", payload, fastConnect = ordered.size > 1)
             } catch (io: IOException) {
@@ -112,7 +114,8 @@ internal class PocketPeer private constructor(
             val remote = response.optJSONArray("addresses")?.strings().orEmpty()
             return PocketPeer(listOf(target), fingerprint, response.getString("token"), loopback, tailnet = route, advertised = remote)
         }
-        throw lastError ?: IOException("同步地址暂时不可达")
+        if (lastError is javax.net.ssl.SSLException) throw javax.net.ssl.SSLException(connectionIssue(lastError), lastError)
+        throw lastError?.let { IOException(connectionIssue(it), it) } ?: IOException("同步地址暂时不可达")
     }
 
     internal class RealtimeSocket(private val socket: SSLSocket, private val out: java.io.OutputStream) {

@@ -656,6 +656,16 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         return try { completion.await() } finally { completion.cancel() }
     }
 
+    fun configureSyncNetwork(host: String, mode: String, mobile: Boolean) {
+        sync.stopWatching()
+        receiver.configureNetwork(host, mode, mobile)
+        if (sync.automaticReady && active) {
+            receiver.start(sync.scopes)
+            sync.wakeAll()
+            syncSchedule.schedule(0L)
+        }
+    }
+
     fun backgroundSync(manual: Boolean = false, periodic: Boolean = false, minutes: Int = 0): Job {
         syncing?.takeIf { it.isActive }?.let { return it }
         syncSchedule.pauseTimer()

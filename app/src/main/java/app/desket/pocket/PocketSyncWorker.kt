@@ -17,7 +17,7 @@ internal class PocketSyncWorker(context: Context, params: WorkerParameters) : Co
         val application = applicationContext as PocketApplication
         CompanionStats.syncWorkers++
         val store = PeerStore(application)
-        if (!store.automatic || store.needsReview || store.devices().isEmpty() ||
+        if (!syncDataAllowed(application) || !store.automatic || store.needsReview || store.devices().isEmpty() ||
             store.nextWait(15) > 0L) return@withContext Result.success()
         val model = application.acquire(this@PocketSyncWorker)
         try {
