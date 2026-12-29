@@ -292,9 +292,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         appearance.edit { putBoolean("overlayEnabled", enabled) }
     }
 
-    fun setChatOpacity(percent: Int) {
+    fun previewChatOpacity(percent: Int) {
         drawerOpacity = percent.coerceIn(0, 100)
-        appearance.edit { putInt("drawerOpacity", drawerOpacity) }
+    }
+
+    fun saveChatOpacity() {
+        if (drawerOpacity != appearance.getInt("drawerOpacity", 72)) {
+            appearance.edit { putInt("drawerOpacity", drawerOpacity) }
+        }
     }
 
     fun useOriginalSize(enabled: Boolean) {
@@ -306,6 +311,14 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
         private set
     var voiceVolume by mutableStateOf(appearance.getInt("voiceVolume", 45))
         private set
+    fun previewVoiceVolume(percent: Int) {
+        voiceVolume = percent.coerceIn(0, 100)
+    }
+
+    fun saveVoiceVolume() {
+        if (voiceVolume != appearance.getInt("voiceVolume", 45)) voiceSettings(voiceEnabled, voiceVolume)
+    }
+
     fun voiceSettings(enabled: Boolean, volume: Int) {
         voiceEnabled = enabled
         voiceVolume = volume.coerceIn(0, 100)

@@ -830,7 +830,7 @@ internal fun MemoryPage(model: PocketViewModel, pocket: PocketState) {
                         }
                     },
                     enabled = enabled && draft.isNotBlank(),
-                ) { Text("保存记忆") }
+                ) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { adding = false }) { Text("取消") } },
         )
@@ -1655,11 +1655,11 @@ internal fun PreferencesPage(model: PocketViewModel, pocket: PocketState) {
         ) {
             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("保存角色设置")
+            Text("保存")
         }
         RealitySettings(model, id, enabled)
         if (model.currentCharacter?.id == id) ProactiveSettings(model, enabled, numbered = false)
-        Section("素材显示", "仅对本机的 ${pocket.name} 生效", tip = "切换后立即保存，可用搭配由角色包提供") {
+        Section("素材显示", "仅对本机的 ${pocket.name} 生效", tip = "可用搭配由角色包提供") {
             Toggle(
                 label = "成人内容",
                 value = pocket.details.optBoolean("adultMode"),
@@ -1744,7 +1744,7 @@ internal fun ModelPage(model: PocketViewModel) {
     PageBody {
         Section(
             title = "模型服务提供商",
-            detail = "可分别保存多个服务地址、模型和访问密钥，聊天使用当前选中的服务",
+            detail = "可分别保存多个服务地址、模型和访问密钥，从下一轮聊天开始使用选中的服务",
         ) {
             if (providers.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1843,7 +1843,7 @@ internal fun ModelPage(model: PocketViewModel) {
                 enabled = enabled && !(clear && key.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-            ) { Text("保存服务配置") }
+            ) { Text("保存") }
         }
 
         Section(
@@ -1964,7 +1964,7 @@ internal fun ModelPage(model: PocketViewModel) {
                 enabled = enabled && serviceSaved,
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-            ) { Text("保存用途配置") }
+            ) { Text("保存") }
         }
 
         if (serviceSaved && model.availableModels.isNotEmpty()) {
@@ -2261,7 +2261,7 @@ private fun AssistSettings(model: PocketViewModel, enabled: Boolean, serviceSave
             },
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("保存对话辅助设置") }
+        ) { Text("保存") }
     }
 }
 
@@ -2425,7 +2425,7 @@ private fun ProactiveSettings(model: PocketViewModel, enabled: Boolean, numbered
                 onClick = { model.command("proactive.save", json("messagingEnabled" to messagingEnabled, "followupEnabled" to followupEnabled, "checkInEnabled" to checkInEnabled, "careEnabled" to careEnabled, "minHours" to minimum, "maxHours" to maximum, "quietStart" to start, "quietEnd" to end, "maxUnanswered" to unanswered)) },
                 enabled = enabled && valid,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("保存主动消息设置") }
+            ) { Text("保存") }
         }
     }
 }

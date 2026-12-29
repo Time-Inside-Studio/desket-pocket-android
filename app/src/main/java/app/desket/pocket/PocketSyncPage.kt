@@ -197,7 +197,7 @@ internal fun PocketSyncPage(model: PocketViewModel) {
         if (receiver.preview.isNotBlank()) Section("收到确认请求") {
             Text(receiver.preview)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { receiver.decide(true) }) { Text("确认保存") }
+                Button(onClick = { receiver.decide(true) }) { Text("保存") }
                 OutlinedButton(onClick = { receiver.decide(false) }) { Text("忽略") }
             }
         }

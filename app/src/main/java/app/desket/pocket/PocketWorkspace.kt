@@ -94,6 +94,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -897,12 +898,14 @@ internal fun PocketWorkspace(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                DisposableEffect(model) { onDispose { model.saveChatOpacity() } }
                                 Text("对话背景不透明度 ${model.drawerOpacity}%", style = MaterialTheme.typography.labelLarge)
                                 Slider(
                                     value = model.drawerOpacity.toFloat(),
                                     valueRange = 0f..100f,
                                     modifier = Modifier.weight(1f),
-                                    onValueChange = { model.setChatOpacity(it.toInt()) },
+                                    onValueChange = { model.previewChatOpacity(it.toInt()) },
+                                    onValueChangeFinished = model::saveChatOpacity,
                                 )
                             }
                         }
@@ -926,12 +929,14 @@ internal fun PocketWorkspace(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
+                                    DisposableEffect(model) { onDispose { model.saveVoiceVolume() } }
                                     Text("音量 ${model.voiceVolume}%", style = MaterialTheme.typography.labelLarge)
                                     Slider(
                                         value = model.voiceVolume.toFloat(),
                                         valueRange = 0f..100f,
                                         modifier = Modifier.weight(1f),
-                                        onValueChange = { model.voiceSettings(true, it.toInt()) },
+                                        onValueChange = { model.previewVoiceVolume(it.toInt()) },
+                                        onValueChangeFinished = model::saveVoiceVolume,
                                     )
                                 }
                             }
