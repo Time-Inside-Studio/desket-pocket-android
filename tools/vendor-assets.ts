@@ -8,6 +8,7 @@ const worktree = process.argv.includes('--worktree');
 const paths = process.argv.slice(2).filter(value => value !== '--worktree');
 const core = resolve(paths[0] ?? join(project, '../desket-core'));
 const desktop = resolve(paths[1] ?? join(project, '../desket-public'));
+const trust = resolve(paths[2] ?? join(project, '../desket-trust'));
 const assetRoot = join(project, 'app/src/main/assets');
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -29,6 +30,8 @@ if (!coreVersion || coreVersion !== JSON.parse(git(core, 'show', `${coreCommit}:
 
 const buildRoot = await mkdtemp(join(tmpdir(), 'desket-pocket-core-'));
 try {
+  const authority = await readFile(join(trust, 'authority.json'));
+  const authoritySha256 = digest(authority);
   const sources = Object.entries<string>({ ...snapshot.sha256, 'index.ts': '', 'embedded.ts': '' });
   await Promise.all(sources.map(async ([file, sha256]) => {
     if (!/^[\w-]+\.ts$/.test(file)) throw Error(`Invalid source name ${file}`);
@@ -43,8 +46,10 @@ try {
   if (!snapshot.sha256['model-providers.ts']) throw Error('Update the pinned Core snapshot or use --worktree for the current protocol modules');
   const { modelProviders, modelProtocols } = await import(join(buildRoot, 'model-providers.ts'));
   await writeFile(join(assetRoot, 'desket-core.js'), bytes);
+  await writeFile(join(assetRoot, 'authority.json'), authority);
   const development = worktree ? { worktreeSnapshot: digest(Buffer.from(JSON.stringify(snapshot))) } : {};
-  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, modelProviders, modelProtocols, ...development, coreSha256: digest(bytes) }, null, 2) + '\n', 'utf8');
+  await writeFile(join(assetRoot, 'vendor.json'), JSON.stringify({ coreVersion, coreCommit, desktopCommit, modelProviders, modelProtocols, ...development,
+    coreSha256: digest(bytes), authoritySha256 }, null, 2) + '\n', 'utf8');
 } finally {
   await rm(buildRoot, { recursive: true });
 }

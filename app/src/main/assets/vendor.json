@@ -60,5 +60,6 @@
     "messages": "Claude Messages",
     "interactions": "Gemini Interactions"
   },
-  "coreSha256": "04d766e31966f51891923e59a35d04b9bcaab2f283bd39aa4c581faa1a1357da"
+  "coreSha256": "04d766e31966f51891923e59a35d04b9bcaab2f283bd39aa4c581faa1a1357da",
+  "authoritySha256": "1258483790765e74e8deee3621c54ae89e285a92d37736244c6d588f5e79aec0"
 }

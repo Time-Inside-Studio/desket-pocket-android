@@ -59,6 +59,9 @@ internal interface CoreIsolate : AutoCloseable {
     suspend fun awaitString(expression: String): String = evaluate(expression)
 }
 
+private const val EMBEDDED_CORE_SHA256 = "04d766e31966f51891923e59a35d04b9bcaab2f283bd39aa4c581faa1a1357da"
+private const val EMBEDDED_AUTHORITY_SHA256 = "1258483790765e74e8deee3621c54ae89e285a92d37736244c6d588f5e79aec0"
+
 // Each bridge owns a separate JS heap. Only the packaged scripts execute here.
 internal class EmbeddedIsolate : CoreIsolate {
     override val backend = "quickjs"
@@ -348,7 +351,12 @@ internal class CoreBridge private constructor(
             val assets = context.assets
             val vendor = JSONObject(assets.open("vendor.json").bufferedReader(Charsets.UTF_8).use { it.readText() })
             val source = assets.open("desket-core.js").use { it.readBytes() }
-            check(source.sha256() == vendor.getString("coreSha256")) { "Core 摘要校验失败" }
+            val authority = assets.open("authority.json").use { it.readBytes() }
+            check(vendor.getString("coreSha256") == EMBEDDED_CORE_SHA256 && source.sha256() == EMBEDDED_CORE_SHA256) {
+                "Core 摘要校验失败"
+            }
+            check(vendor.getString("authoritySha256") == EMBEDDED_AUTHORITY_SHA256 &&
+                authority.sha256() == EMBEDDED_AUTHORITY_SHA256) { "根授权摘要校验失败" }
 
             val adapter = assets.open("pocket-host.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
             pushChunks(isolate, source.toString(Charsets.UTF_8))
