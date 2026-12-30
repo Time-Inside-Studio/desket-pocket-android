@@ -70,6 +70,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     private var visualStarted = 0L
     private var visualEdge: OverlayEdge? = null
     private var visualBounds: OverlayVisibleBounds? = null
+    private var attachJob: Job? = null
     private val animatePlacement = object : Runnable {
         override fun run() {
             val target = visualTarget ?: return
@@ -100,26 +101,44 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "close" || !Settings.canDrawOverlays(this)) model.enableOverlay(false)
         val state = model.state
-        if (!model.overlayEnabled || state == null) {
+        if (!model.overlayEnabled) {
             stopSelf()
             return START_NOT_STICKY
         }
         if (root != null) {
             if (intent?.action == "restore") model.setHidden(false)
-            return START_NOT_STICKY
+            return START_STICKY
         }
         try {
             val channel = "floating-companion"
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(channel, "悬浮陪伴", NotificationManager.IMPORTANCE_LOW))
-            startForeground(1001, notification(state.name, hidden = false))
-            attach(state.name)
+            startForeground(1001, notification(state?.name ?: "悬浮陪伴", hidden = false))
+            attachJob?.cancel()
+            attachJob = scope.launch {
+                repeat(120) {
+                    if (!model.overlayEnabled || !Settings.canDrawOverlays(this@CompanionOverlay)) {
+                        stopSelf()
+                        return@launch
+                    }
+                    val ready = model.state
+                    if (ready != null) {
+                        attach(ready.name)
+                        return@launch
+                    }
+                    delay(250L)
+                }
+                if (root == null) {
+                    model.overlayError("悬浮窗状态加载超时")
+                    stopSelf()
+                }
+            }
         } catch (failure: RuntimeException) {
             model.enableOverlay(false)
             model.overlayError("悬浮窗启动失败：${failure.localizedMessage}")
             stopSelf()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun notification(name: String, hidden: Boolean): Notification {
@@ -488,6 +507,8 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
     }
 
     override fun onDestroy() {
+        attachJob?.cancel()
+        attachJob = null
         model.edgePose(null)
         scope.cancel()
         root?.removeCallbacks(applyMove)
