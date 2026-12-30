@@ -30,6 +30,12 @@ Android 版采用 Kotlin、Jetpack Compose 与 AndroidX JavaScriptEngine。正�
 
 [历史功能对照与验收记录](desktop-parity.md)按阶段记录实现范围。以下联调步骤用于更新内置脚本或验证跨设备协议。
 
+## GitHub Releases
+
+在仓库 Actions Secrets 中配置原发布密钥库的 Base64 内容 `DESKET_KEYSTORE_BASE64`、密钥库密码 `DESKET_KEYSTORE_PASSWORD`、别名 `DESKET_KEY_ALIAS` 和密钥密码 `DESKET_KEY_PASSWORD`。每次发版递增 `versionCode`，更新 `versionName` 和更新日志，推送对应的 `v` 前缀 tag，例如 `v0.2.0-dev`。
+
+[发布工作流](../../.github/workflows/release.yml) 校验签名与版本后发布 Universal APK。带 dev、alpha、beta 或 rc 后缀的版本标记为预发布。在「设置 → 关于」中检查更新并下载，系统下载管理器负责后台传输。应用验证摘要、包名和版本后可启动系统安装程序。
+
 ## 运行边界
 
 | 层 | 当前实现 |

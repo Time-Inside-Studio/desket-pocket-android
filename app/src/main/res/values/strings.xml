@@ -220,7 +220,15 @@
     <string name="update_download">下载更新</string>
     <string name="update_downloading">正在下载 %1$d%%</string>
     <string name="update_ready">更新已就绪</string>
+    <string name="update_discard">移除已下载的安装包</string>
     <string name="update_install">安装更新</string>
     <string name="update_failed">更新失败，请重试</string>
     <string name="update_privacy">检查更新时访问 GitHub，确认下载后由系统下载并校验安装包</string>
+    <string name="github_access_method">GitHub 请求方式</string>
+    <string name="github_access_auto">自动</string>
+    <string name="github_access_official">官方</string>
+    <string name="github_access_proxy">代理站</string>
+    <string name="github_access_proxies">代理站列表</string>
+    <string name="github_access_save">保存代理站</string>
+    <string name="github_access_cache">成功的访问源会按请求路径缓存 %1$d 天</string>
 </resources>

@@ -822,7 +822,7 @@ internal fun PocketWorkspace(
                             GroupedDivider()
                             DestinationRow(Page.Changelog.title, stringResource(R.string.changelog_nav_detail), Icons.Default.Info) { open(Page.Changelog) }
                             GroupedDivider()
-                            DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} 构建号 ${BuildConfig.VERSION_CODE}", Icons.Default.Info) {
+                            DestinationRow(Page.About.title, "${BuildConfig.VERSION_NAME} · ${updateSummary()}", Icons.Default.Info) {
                                 open(Page.About)
                             }
                         }

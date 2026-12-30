@@ -93,6 +93,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,7 +134,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun PocketScreen(model: PocketViewModel, showBetaNotice: Boolean, dismissBetaNotice: () -> Unit) {
+internal fun PocketScreen(model: PocketViewModel, showBetaNotice: Boolean, dismissBetaNotice: () -> Unit, announcements: MutableStateFlow<GithubAnnouncement?>) {
+    val announcement by announcements.collectAsState()
     PocketTheme(themeAccent = model.themeAccent) {
         androidx.compose.material3.Surface(
             modifier = Modifier.fillMaxSize(),
@@ -169,6 +173,12 @@ internal fun PocketScreen(model: PocketViewModel, showBetaNotice: Boolean, dismi
                     TextButton(onClick = dismissBetaNotice) { Text(stringResource(R.string.beta_notice_confirm)) }
                 },
             )
+        }
+        val currentAnnouncement = announcement
+        if (currentAnnouncement != null && !model.showBrandIntro && !showBetaNotice) {
+            AlertDialog(onDismissRequest = { announcements.value = null }, title = { Text(currentAnnouncement.title) }, text = { Text(currentAnnouncement.body) }, confirmButton = {
+                TextButton(onClick = { announcements.value = null }) { Text(stringResource(R.string.beta_notice_confirm)) }
+            })
         }
     }
 }

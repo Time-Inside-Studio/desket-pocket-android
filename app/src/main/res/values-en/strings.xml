@@ -220,7 +220,15 @@
     <string name="update_download">Download update</string>
     <string name="update_downloading">Downloading %1$d%%</string>
     <string name="update_ready">Update ready</string>
+    <string name="update_discard">Remove downloaded package</string>
     <string name="update_install">Install update</string>
     <string name="update_failed">Update failed. Try again</string>
     <string name="update_privacy">Update checks contact GitHub. After confirmation, Android downloads the package and Desket verifies it.</string>
+    <string name="github_access_method">GitHub request method</string>
+    <string name="github_access_auto">Automatic</string>
+    <string name="github_access_official">Official</string>
+    <string name="github_access_proxy">Proxy sites</string>
+    <string name="github_access_proxies">Proxy sites</string>
+    <string name="github_access_save">Save proxy sites</string>
+    <string name="github_access_cache">Successful sources are cached per request path for %1$d days</string>
 </resources>

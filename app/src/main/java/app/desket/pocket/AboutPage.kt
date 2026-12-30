@@ -159,8 +159,12 @@ private object AboutAvatarCache {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    private fun downloadImage(urlString: String): ByteArray? {
+    private fun downloadImage(context: Context, urlString: String): ByteArray? {
         return try {
+            if (urlString.startsWith("https://github.com/")) {
+                val routed = GithubAccess(context).open(urlString, mapOf("User-Agent" to "Desket-Pocket-Android"))
+                return try { routed.inputStream.use { input -> input.readBytes().takeIf { it.isNotEmpty() && it.size <= MAX_AVATAR_BYTES } } } finally { routed.disconnect() }
+            }
             var currentUrl = urlString
             repeat(5) {
                 val url = URL(currentUrl)
@@ -226,7 +230,7 @@ private object AboutAvatarCache {
         }
 
         for (url in candidateUrls) {
-            val bytes = downloadImage(url) ?: continue
+            val bytes = downloadImage(context, url) ?: continue
             val bitmap = decode(bytes) ?: continue
             runCatching { file.writeBytes(bytes) }
             memoryCache[person.github] = bitmap
@@ -422,6 +426,7 @@ internal fun AboutPageContent(onDataUsage: () -> Unit) {
             }
         }
 
+        UpdatePanel()
         SectionLabel(stringResource(R.string.about_license))
         GroupedSurface {
             Column(
@@ -576,6 +581,7 @@ internal fun DataUsagePageContent() {
             GroupedDivider()
             DataUsageSection(R.string.data_usage_display, R.string.data_usage_display_body)
             GroupedDivider()
+            DataUsageSection(R.string.update_check, R.string.update_privacy)
             DataUsageSection(R.string.data_usage_network, R.string.data_usage_network_body)
             GroupedDivider()
             DataUsageSection(R.string.data_usage_diagnostics, R.string.data_usage_diagnostics_body)

@@ -12,6 +12,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 // Set to false when the beta notice is no longer needed.
 private const val SHOW_BETA_NOTICE = true
@@ -19,12 +24,16 @@ private const val SHOW_BETA_NOTICE = true
 class PocketApplication : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     internal val liveUpdates by lazy { CompanionLiveUpdates(this) }
+    internal val updates by lazy { PocketUpdates(this) }
+    internal val announcements = MutableStateFlow<GithubAnnouncement?>(null)
     private val clients = mutableSetOf<Any>()
-    internal var showBetaNotice by mutableStateOf(SHOW_BETA_NOTICE)
+    private val betaPrefs by lazy { getSharedPreferences("beta-notice", 0) }
+    internal var showBetaNotice by mutableStateOf(SHOW_BETA_NOTICE && betaPrefs.getString("version", null) != BuildConfig.VERSION_NAME)
         private set
 
     internal fun dismissBetaNotice() {
         showBetaNotice = false
+        betaPrefs.edit().putString("version", BuildConfig.VERSION_NAME).apply()
     }
 
     override fun onCreate() {
@@ -34,6 +43,7 @@ class PocketApplication : Application(), ViewModelStoreOwner {
             cancel("companion-timer", 1)
         }
         DiagnosticLogger.init(this)
+        CoroutineScope(Dispatchers.IO).launch { announcements.value = GithubAnnouncements(this@PocketApplication).fetch() }
     }
 
     internal fun acquire(client: Any): PocketViewModel {
@@ -56,7 +66,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
         enableEdgeToEdge()
         val pocketApplication = application as PocketApplication
-        setContent { PocketScreen(pocket, pocketApplication.showBetaNotice, pocketApplication::dismissBetaNotice) }
+        setContent { PocketScreen(pocket, pocketApplication.showBetaNotice, pocketApplication::dismissBetaNotice, pocketApplication.announcements) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -86,6 +96,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        (application as PocketApplication).updates.onForeground()
         DiagnosticLogger.info("app.lifecycle", "app.foreground", category = DiagnosticLogger.Category.System, details = mapOf("active" to true))
         pocket.activity(true)
     }
