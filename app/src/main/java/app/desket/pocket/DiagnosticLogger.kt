@@ -133,6 +133,12 @@ internal object DiagnosticLogger {
         scope: Map<String, String> = emptyMap(),
     ) = log(Level.Info, category, status, module, code, details, scope, null)
 
+    fun trace(module: String, code: String, details: Map<String, Any?> = emptyMap(), scope: Map<String, String> = emptyMap()) =
+        log(Level.Trace, Category.State, Status.Succeeded, module, code, details, scope, null)
+
+    fun debug(module: String, code: String, details: Map<String, Any?> = emptyMap(), scope: Map<String, String> = emptyMap()) =
+        log(Level.Debug, Category.State, Status.Succeeded, module, code, details, scope, null)
+
     fun warn(
         module: String,
         code: String,
@@ -152,6 +158,9 @@ internal object DiagnosticLogger {
         details: Map<String, Any?> = emptyMap(),
         scope: Map<String, String> = emptyMap(),
     ) = log(Level.Error, category, status, module, code, details, scope, error)
+
+    fun fatal(module: String, code: String, error: Throwable? = null, details: Map<String, Any?> = emptyMap(), scope: Map<String, String> = emptyMap()) =
+        log(Level.Fatal, Category.Error, Status.Failed, module, code, details, scope, error)
 
     fun log(
         level: Level,
