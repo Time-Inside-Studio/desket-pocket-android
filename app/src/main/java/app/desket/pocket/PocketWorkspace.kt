@@ -128,7 +128,7 @@ internal fun JSONObject.rows(name: String): List<JSONObject> = optJSONArray(name
 
 internal fun JSONArray?.strings(): List<String> = this?.let { rows -> (0 until rows.length()).map { rows.optString(it) } }.orEmpty()
 
-private enum class Page(val title: String) {
+private enum class Page(private val label: String = "") {
     Home("我的空间"),
     Companion("陪伴"),
     Chats("聊天"),
@@ -150,6 +150,7 @@ private enum class Page(val title: String) {
     Feedback("日志与诊断"),
     Changelog("更新日志"),
     About("关于 Desket Pocket"),
+    DataUsage,
     Sync("设备同步"),
     Archive("角色档案"),
     Groups("群聊"),
@@ -159,7 +160,10 @@ private enum class Page(val title: String) {
     Events("重要日程"),
     Worldbook("背景资料"),
     Model("AI 聊天服务"),
-    Preferences("角色设置"),
+    Preferences("角色设置");
+
+    val title: String
+        @Composable get() = if (this == DataUsage) stringResource(R.string.data_usage_title) else label
 }
 
 private val destinations = listOf(
@@ -355,7 +359,8 @@ internal fun PocketWorkspace(
     val showImmersiveBackdrop = !stage && bgSettings.mode != ImmersiveBackgroundMode.Off && bgArt != null &&
         (bgSettings.scope == ImmersiveBackgroundScope.All || page == Page.Home)
     val dimImmersiveBackdrop = page == Page.Direct || page == Page.Groups || page == Page.Settings ||
-        page == Page.Model || page == Page.Preferences || page == Page.Power || page == Page.Changelog
+        page == Page.Model || page == Page.Preferences || page == Page.Power || page == Page.Changelog ||
+        page == Page.DataUsage
 
     CompositionLocalProvider(LocalImmersiveBackdropActive provides showImmersiveBackdrop) {
     Box(Modifier.fillMaxSize()) {
@@ -975,7 +980,8 @@ internal fun PocketWorkspace(
                         }
                     }
                     Page.Power -> PowerSettingsPage(model)
-                    Page.About -> AboutPageContent()
+                    Page.About -> AboutPageContent { open(Page.DataUsage) }
+                    Page.DataUsage -> DataUsagePageContent()
                     Page.Extras -> PageBody {
                         Text(
                             text = "角色工具",
@@ -1118,7 +1124,7 @@ internal fun PocketWorkspace(
                 }
 
                 val needsActiveCompanion = currentPage == Page.Companion && pocket == null
-                if ((needsActiveCompanion || (profile == null && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.Changelog, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback))) && !model.busy) {
+                if ((needsActiveCompanion || (profile == null && currentPage !in setOf(Page.Home, Page.Chats, Page.Direct, Page.Sessions, Page.Characters, Page.Extras, Page.Model, Page.Settings, Page.Theme, Page.Backdrop, Page.Floating, Page.Display, Page.Sound, Page.Widgets, Page.Power, Page.About, Page.DataUsage, Page.Changelog, Page.Sync, Page.Resources, Page.Groups, Page.Usage, Page.Feedback))) && !model.busy) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         LibraryPrompt { root(Page.Characters) }
                     }

@@ -360,7 +360,7 @@ private fun NameChipGroup(names: List<String>) {
 }
 
 @Composable
-internal fun AboutPageContent() {
+internal fun AboutPageContent(onDataUsage: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
 
@@ -555,5 +555,47 @@ internal fun AboutPageContent() {
                 }
             }
         }
+
+        GroupedSurface {
+            DestinationRow(stringResource(R.string.data_usage_title), onClick = onDataUsage)
+        }
+    }
+}
+
+@Composable
+internal fun DataUsagePageContent() {
+    PageBody {
+        GroupedSurface {
+            DataUsageSection(R.string.data_usage_local, R.string.data_usage_local_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_ai, R.string.data_usage_ai_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_daily, R.string.data_usage_daily_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_sync, R.string.data_usage_sync_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_display, R.string.data_usage_display_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_network, R.string.data_usage_network_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_diagnostics, R.string.data_usage_diagnostics_body)
+            GroupedDivider()
+            DataUsageSection(R.string.data_usage_manage, R.string.data_usage_manage_body)
+        }
+    }
+}
+
+@Composable
+private fun DataUsageSection(title: Int, body: Int) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
+        Text(
+            stringResource(body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
