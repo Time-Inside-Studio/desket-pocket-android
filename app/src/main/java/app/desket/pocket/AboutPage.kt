@@ -113,7 +113,9 @@ private val ABOUT_SPECIAL_THANKS = listOf(
     ),
 )
 
-private val ABOUT_DEEP_TESTERS = listOf("Adrain", "Emergence", "懷念", "熊岂")
+private val ABOUT_DEEP_TESTERS = listOf("Kaito", "Adrain", "Emergence", "懷念", "熊岂")
+
+private val ABOUT_TESTERS = listOf("咲伊", "小恨同学", "天门冬氨酸", "接與", "浣", "a9", "黯")
 
 // Sorted by total Afdian support amount descending; usernames only.
 private val ABOUT_AFDIAN_SUPPORTERS = listOf(
@@ -514,6 +516,21 @@ internal fun AboutPageContent(onDataUsage: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     NameChipGroup(ABOUT_DEEP_TESTERS)
+                }
+
+                GroupedDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "测试用户",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    NameChipGroup(ABOUT_TESTERS)
                 }
 
                 GroupedDivider()
