@@ -309,7 +309,7 @@ internal class PocketViewModel(application: Application) : AndroidViewModel(appl
     private val voice = PocketVoice(viewModelScope)
     var voiceEnabled by mutableStateOf(appearance.getBoolean("voiceSound", true))
         private set
-    var voiceVolume by mutableStateOf(appearance.getInt("voiceVolume", 45))
+    var voiceVolume by mutableIntStateOf(appearance.getInt("voiceVolume", 45))
         private set
     fun previewVoiceVolume(percent: Int) {
         voiceVolume = percent.coerceIn(0, 100)

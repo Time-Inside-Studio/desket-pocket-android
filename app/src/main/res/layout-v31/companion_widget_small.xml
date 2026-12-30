@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_surface" android:clipToOutline="true">
+    <ImageView android:id="@+id/widget_small_cover" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="centerCrop" android:visibility="gone"
+        android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/widget_small_cutout" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_gravity="bottom" android:paddingTop="28dp" android:adjustViewBounds="true" android:scaleType="fitCenter"
+        android:visibility="gone" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/widget_small_fallback" android:layout_width="52dp" android:layout_height="52dp"
+        android:layout_gravity="center" android:layout_marginTop="10dp" android:src="@drawable/widget_heart"
+        android:visibility="gone" android:importantForAccessibility="no" />
+    <TextView android:id="@+id/widget_name" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|start" android:layout_marginStart="12dp" android:layout_marginEnd="12dp"
+        android:layout_marginTop="10dp" android:maxLines="1" android:ellipsize="end"
+        android:includeFontPadding="false" android:fallbackLineSpacing="false"
+        android:text="@string/widget_brand" android:textColor="@color/widget_content"
+        android:textSize="14sp" android:textStyle="bold" />
+    <TextView android:id="@+id/widget_name_pill" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|start" android:layout_marginStart="10dp" android:layout_marginEnd="10dp"
+        android:layout_marginTop="10dp" android:paddingHorizontal="9dp" android:paddingVertical="3dp"
+        android:background="@drawable/widget_name_pill" android:maxLines="1" android:ellipsize="end"
+        android:includeFontPadding="false" android:fallbackLineSpacing="false"
+        android:text="@string/widget_brand" android:textColor="#FFFFFF"
+        android:textSize="13sp" android:textStyle="bold" android:visibility="gone" />
+    <TextView android:id="@+id/widget_empty" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical" android:paddingHorizontal="14dp" android:layout_marginTop="10dp"
+        android:textColor="@color/widget_content" android:textSize="12sp"
+        android:text="@string/widget_empty" android:visibility="gone" />
+</FrameLayout>

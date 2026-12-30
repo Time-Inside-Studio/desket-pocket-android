@@ -71,6 +71,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1471,7 +1472,7 @@ private fun BulletLine(text: String) {
 internal fun RelationsPage(pocket: PocketState) {
     val character = pocket.details.optJSONObject("character") ?: return
     val rows = character.rows("relationships")
-    var selected by rememberSaveable(pocket.name) { mutableStateOf(0) }
+    var selected by rememberSaveable(pocket.name) { mutableIntStateOf(0) }
 
     PageBody {
         if (rows.isEmpty()) {
@@ -1710,7 +1711,7 @@ internal fun ModelPage(model: PocketViewModel) {
     var memory by rememberSaveable { mutableStateOf(false) }
     var test by rememberSaveable { mutableStateOf(false) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
-    var guideStep by rememberSaveable { mutableStateOf(0) }
+    var guideStep by rememberSaveable { mutableIntStateOf(0) }
     var guideMode by rememberSaveable { mutableStateOf("") }
     var guideSecondary by rememberSaveable { mutableStateOf("") }
     var providerId by rememberSaveable { mutableStateOf(saved.optString("activeProviderId")) }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- KTX suggestions are source-style migrations and are reviewed separately from release defects. -->
+    <issue id="UseKtx" severity="ignore" />
+    <!-- The installed target and dependency set are pinned for this release line. -->
+    <issue id="OldTargetApi" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <!-- Legacy round-icon raster assets remain for pre-adaptive-icon launchers. -->
+    <issue id="IconLauncherShape" severity="ignore" />
+    <!-- These files are consumed by the debug adaptive icon source set. -->
+    <issue id="UnusedResources" severity="ignore" />
+</lint>

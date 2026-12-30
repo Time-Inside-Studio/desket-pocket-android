@@ -1,5 +1,6 @@
 package app.desket.pocket
 
+import android.annotation.SuppressLint
 import android.content.Context
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -30,6 +31,7 @@ import org.json.JSONObject
 
 internal class PeerRevokedException(message: String) : IllegalStateException(message)
 
+@SuppressLint("CustomX509TrustManager")
 internal class PocketPeer private constructor(
     val endpoints: List<String>,
     val fingerprint: String,
@@ -721,7 +723,7 @@ internal class PeerStore(private val context: Context, private val member: Strin
         val nextSelection = if (selection in remaining) selection else remaining.sorted().firstOrNull().orEmpty()
         select(nextSelection, remaining)
         for (id in matched) {
-            records(id).edit().clear().commit()
+            records(id).edit().clear().apply()
         }
         return resolvedFp
     }

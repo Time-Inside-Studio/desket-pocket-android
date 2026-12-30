@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="horizontal" android:gravity="center_vertical"
-    android:background="@drawable/widget_surface" android:clipToOutline="true">
+    android:background="@drawable/widget_surface">
     <ImageView android:id="@+id/widget_avatar" android:layout_width="128dp" android:layout_height="match_parent"
         android:scaleType="centerCrop" android:visibility="gone"
         android:importantForAccessibility="no" />

@@ -256,7 +256,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                 editor.remove(key)
                 group.unlink(key)
             }
-            editor.commit()
+            editor.apply()
             devices = store.all.keys.filterNot { group.removed(group.link(it)) }.sorted()
         }
         return resolvedPin
@@ -578,7 +578,7 @@ internal class PocketListener(private val context: Context, private val scope: C
                         editor.remove(old)
                         group.unlink(old)
                     }
-                    editor.commit()
+                    editor.apply()
                     wsClients.entries.filter { it.value in stale }.forEach { (sock, _) -> runCatching { sock.close() } }
                 }
             }

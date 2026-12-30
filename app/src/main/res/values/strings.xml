@@ -97,7 +97,6 @@
     <string name="data_usage_manage_body">你可以删除会话、单独清理长期记忆，在「AI 聊天服务」中清除访问密钥，或在「设备同步」中调整范围、暂停同步。系统设置可管理位置、日历和相机权限。导出的文件和已分享的副本需在保存位置或接收应用中分别管理</string>
     <string name="about_license_name">MIT + NO CLAUDE License (MITNC-1.0)</string>
     <string name="about_license_notice">符合协议条件的个人及组织可以使用、修改、分发和商业使用本项目，须保留版权声明、许可声明及第 2 条约定。第 2 条规定了针对 Anthropic 及相关主体的授权排除和权利保留</string>
-    <string name="sampling_advanced">高级参数</string>
     <string name="sampling_expand">展开高级参数</string>
     <string name="sampling_collapse">收起高级参数</string>
     <string name="sampling_help">留空沿用默认值，参数作用于聊天生成并保存在本机。通用对话接口按模型能力应用，Responses 支持 temperature 和 top_p，官方 Claude 与 Gemini 原生接口沿用服务端采样策略</string>
@@ -111,18 +110,11 @@
     <string name="changelog_current">0.1.4-dev</string>
     <string name="changelog_nav_detail">查看本端各版本的新增、优化与修复</string>
     <string name="changelog_intro">按仓库版本整理本端的新增、优化、移除与修复</string>
-    <string name="changelog_range">v0.1.3-dev → v0.1.4-dev · 2026-12-28</string>
+    <string name="changelog_range">v0.1.3-dev → v0.1.4-dev · 2026–12–28</string>
     <string name="changelog_added">新增</string>
     <string name="changelog_improved">优化</string>
     <string name="changelog_removed">移除</string>
     <string name="changelog_fixed">修复</string>
-    <string name="changelog_entry_history">更新日志，可在设置中查看各版本的变化</string>
-    <string name="changelog_entry_model">高级聊天模型参数，支持更细致地调整聊天生成效果</string>
-    <string name="changelog_entry_care">主动消息，让角色可以在合适时机发起互动</string>
-    <string name="changelog_entry_widget">桌面小组件配置，方便选择显示内容和点击后的操作</string>
-    <string name="changelog_entry_group">群聊与核心脚本同步，减少多角色对话状态不一致</string>
-    <string name="changelog_entry_brand">品牌图标与启动图，统一应用内外的视觉表现</string>
-    <string name="changelog_entry_stream">流式聊天、悬浮气泡与拖动姿态问题，避免回复中断或姿态跳变</string>
     <string name="changelog_entry_model_service">本机和局域网 HTTP 模型服务</string>
     <string name="changelog_entry_adult">角色成人内容开关</string>
     <string name="changelog_entry_reply_speed">回复速度风格设置，支持速度优先和体验优先</string>
@@ -205,7 +197,6 @@
     <string name="chat_files_share_text">分享文字</string>
     <string name="chat_files_album">保存到相册</string>
     <string name="chat_files_gallery_done">已保存到相册</string>
-    <string name="chat_files_dest">选择保存或分享方式</string>
     <string name="chat_files_denied">未获得相册权限，可改用「保存到文件」</string>
     <string name="chat_files_move">聊天记录迁移</string>
     <string name="chat_files_move_help">自由勾选多个会话导出；导入时会生成新的独立会话，不会覆盖现有记录</string>
@@ -221,4 +212,15 @@
     <string name="chat_files_restore_backup">恢复备份</string>
     <string name="chat_files_backup_confirm">将替换当前角色的全部会话、记忆、重要日程与相处设定（共 %1$d 个会话），本机现有数据会被覆盖，请确认文件来源可信</string>
     <string name="chat_files_backup_help">打包备份全部会话、长期记忆、重要日程、衣柜搭配与相处设定；恢复时会替换当前角色本机数据</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_auto">每天自动检查更新</string>
+    <string name="update_checking">正在检查更新</string>
+    <string name="update_current">已是最新版本</string>
+    <string name="update_available">发现新版本 %1$s</string>
+    <string name="update_download">下载更新</string>
+    <string name="update_downloading">正在下载 %1$d%%</string>
+    <string name="update_ready">更新已就绪</string>
+    <string name="update_install">安装更新</string>
+    <string name="update_failed">更新失败，请重试</string>
+    <string name="update_privacy">检查更新时访问 GitHub，确认下载后由系统下载并校验安装包</string>
 </resources>

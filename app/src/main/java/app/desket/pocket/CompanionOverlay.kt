@@ -362,6 +362,7 @@ class CompanionOverlay : Service(), SavedStateRegistryOwner {
         if (previous.isAttachedToWindow) windows.removeViewImmediate(previous)
     }
 
+    @Suppress("DEPRECATION")
     private fun showPanel(width: Int, input: Boolean = false, bubble: Boolean = false, content: @Composable () -> Unit) {
         dismissPanel()
         if (root?.isShown != true || !model.overlayVisible) return
