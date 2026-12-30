@@ -28,7 +28,7 @@ class PocketApplication : Application(), ViewModelStoreOwner {
     internal val announcements = MutableStateFlow<GithubAnnouncement?>(null)
     private val clients = mutableSetOf<Any>()
     private val betaPrefs by lazy { getSharedPreferences("beta-notice", 0) }
-    internal var showBetaNotice by mutableStateOf(SHOW_BETA_NOTICE && betaPrefs.getString("version", null) != BuildConfig.VERSION_NAME)
+    internal var showBetaNotice by mutableStateOf(false)
         private set
 
     internal fun dismissBetaNotice() {
@@ -38,6 +38,7 @@ class PocketApplication : Application(), ViewModelStoreOwner {
 
     override fun onCreate() {
         super.onCreate()
+        showBetaNotice = SHOW_BETA_NOTICE && betaPrefs.getString("version", null) != BuildConfig.VERSION_NAME
         getSystemService(android.app.NotificationManager::class.java).apply {
             cancel("companion-timer-live", 1)
             cancel("companion-timer", 1)
