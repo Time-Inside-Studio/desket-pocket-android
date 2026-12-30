@@ -53,8 +53,8 @@ android {
         minSdk = 28
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 6
-        versionName = "0.1.4-dev"
+        versionCode = 7
+        versionName = "0.2.0-beta"
         val vendor = JsonSlurper().parseText(file("src/main/assets/vendor.json").readText(Charsets.UTF_8)) as Map<*, *>
         val coreVersion = vendor["coreVersion"] as String
         val coreCommit = vendor["coreCommit"] as String

@@ -1,7 +1,7 @@
 {
-  "coreVersion": "0.1.4-dev",
-  "coreCommit": "1b6c7d5e43da4112fb47a9a322738d0998f0deff",
-  "desktopCommit": "1879a71e97a9df88bd54d12eb0358f112475cf58",
+  "coreVersion": "0.2.0-beta",
+  "coreCommit": "3c303ff393fc0227e8b29b72c5b25561829294e6",
+  "desktopCommit": "9c3bd76c0d271b080f9670d0a98edc4ffc51c720",
   "modelProviders": [
     {
       "name": "GLM",
