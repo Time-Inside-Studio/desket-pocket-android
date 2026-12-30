@@ -137,7 +137,7 @@ test('Android group rounds use all speakers and filtered references before runti
   expect(data.content).not.toContain('钥匙沉海');
   const unsent = [{speaker:'demo.a',text:'尚未发出'}];
   const interrupted = await call('group.prompt',{record,participantsContext,unsent,replySpeed:'slow'});
-  expect(interrupted.view.collectMs).toBe(1200);
+  expect(interrupted.view.collectMs).toBe(420);
   expect(JSON.parse(interrupted.view.messages[1].content).unsent).toEqual(unsent);
   const summary = await call('group.prompt', { record, unsent });
   expect(JSON.stringify(summary.view)).not.toContain('尚未发出');
@@ -575,6 +575,12 @@ test('legacy segment streams hide JSON, plain text remains compatible and failur
 test('embedded core matches the pinned bundle digest', () => {
   const sha = (file: string) => createHash('sha256').update(bytes(file)).digest('hex');
   expect(sha('desket-core.js')).toBe(vendor.coreSha256);
+  const nativeSources = join(root, '../java/app/desket/pocket');
+  const pin = readFileSync(join(nativeSources, 'EmbeddedCoreDigest.kt'), 'utf8');
+  expect(pin).toContain(`EMBEDDED_CORE_SHA256 = "${vendor.coreSha256}"`);
+  expect(sha('authority.json')).toBe(vendor.authoritySha256);
+  const bridge = readFileSync(join(nativeSources, 'CoreBridge.kt'), 'utf8');
+  expect(bridge).toContain(`EMBEDDED_AUTHORITY_SHA256 = "${vendor.authoritySha256}"`);
   const snapshot = Bun.spawnSync(['git', 'show', `${vendor.desktopCommit}:src/shared/core/snapshot.json`], { cwd: desktop });
   expect(snapshot.exitCode).toBe(0);
   const committed = JSON.parse(snapshot.stdout.toString('utf8'));
@@ -1178,9 +1184,9 @@ test('group delivery consumes the same multi-speaker contract before runtime sta
   expect(view.beats.map(row=>row.name)).toEqual(['乙','甲']);
   expect(view.beats[0].delayMs).toBe(420);
   const slow = await call('group.delivery',{record,content,replySpeed:'slow'});
-  expect(slow.view.beats[0].delayMs).toBe(1800);
+  expect(slow.view.beats[0].delayMs).toBe(900 + 3 * 45);
   const fast = await call('group.delivery',{record,content,replySpeed:'fast'});
-  expect(fast.view.beats[0].delayMs).toBe(210);
+  expect(fast.view.beats[0].delayMs).toBe(0);
   expect(view.beats[1].text).toBe('（点头）');
   expect(view.continue).toBe(false);
 });
@@ -1213,7 +1219,7 @@ test('speed changes first and later timers, keeping only unsent lines for one ne
   await call('runtime.start', {pack, instanceId:'paced', assetRevision:'1', modelSettings:onlineModel});
   const send = async (text:string, replySpeed:string, answer:(body:any)=>any) => {
     const receipt = await call('chat.accept',{text,replySpeed});
-    expect(receipt.view.collectMs).toBe(replySpeed === 'slow' ? 1200 : 150);
+    expect(receipt.view.collectMs).toBe(replySpeed === 'slow' ? 420 : 0);
     return call('chat.send',{acceptedId:receipt.view.acceptedId,replySpeed},answer);
   };
   const first = await send('晚上呢','slow',()=>completion('第一份草稿'));
@@ -1222,8 +1228,8 @@ test('speed changes first and later timers, keeping only unsent lines for one ne
     expect(JSON.stringify(body)).toContain('第一份草稿');
     return plannedCompletion('await-user',['好的','第二份草稿']);
   });
-  expect(delays).toEqual([1800,250]);
-  expect(second.view.nextMessage.due).toBe(now + 250);
+  expect(delays).toEqual([900 + 5 * 45]);
+  expect(second.view.nextMessage.due).toBe(now);
   expect(JSON.stringify(second.save)).not.toContain('第二份草稿');
   const final = await send('午后','slow',body=>{
     expect(JSON.stringify(body)).not.toContain('第一份草稿');

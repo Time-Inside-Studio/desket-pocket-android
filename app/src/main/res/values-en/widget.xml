@@ -1,0 +1,9 @@
+<resources>
+    <string name="widget_name">Companion status</string>
+    <string name="widget_description">View your companion’s latest status and tap to return to chat.</string>
+    <string name="widget_brand">Desket</string>
+    <string name="widget_empty">Enable sharing in Settings and start a character</string>
+    <string name="widget_hunger">Fullness</string>
+    <string name="widget_energy">Energy</string>
+    <string name="widget_clean">Cleanliness</string>
+</resources>

@@ -210,14 +210,13 @@ internal class CompanionLiveUpdates(private val context: Context) {
             builder.setLargeIcon(Icon.createWithBitmap(avatar))
         }
 
-        val useProgressStyle = Build.VERSION.SDK_INT >= 36 && payload.kind != LiveActivityKind.CHAT
         if (Build.VERSION.SDK_INT >= 36) {
             builder.setShortCriticalText(chip)
             if (!payload.completed) {
                 builder.extras.putBoolean("android.requestPromotedOngoing", true)
             }
         }
-        if (useProgressStyle && Build.VERSION.SDK_INT >= 36) {
+        if (Build.VERSION.SDK_INT >= 36 && payload.kind != LiveActivityKind.CHAT) {
             val style = Notification.ProgressStyle().setStyledByProgress(true)
             val totalSteps = payload.totalSteps
             if (payload.kind == LiveActivityKind.GROUP && totalSteps != null && totalSteps in 2..12) {

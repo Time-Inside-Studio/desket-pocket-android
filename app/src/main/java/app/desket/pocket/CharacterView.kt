@@ -40,6 +40,10 @@ internal class SpritePlacement {
     var top = 0f
         private set
 
+    fun clear() {
+        frame = null
+    }
+
     fun place(next: MotionFrame, width: Int, height: Int, maxUnit: Float = Float.MAX_VALUE) {
         frame = next
         val unit = (min(width.toFloat() / next.scene.width, height.toFloat() / next.scene.height) * .96f).coerceAtMost(maxUnit)
@@ -83,6 +87,7 @@ internal class CharacterView @JvmOverloads constructor(context: Context, private
     private val bounds = RectF()
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val sprite = SpritePlacement()
+    private val fadingSprite = SpritePlacement()
     private var images = emptyMap<String, ImageBitmap>()
     private var model: PocketViewModel? = null
     private var watching: Job? = null
@@ -182,6 +187,8 @@ internal class CharacterView @JvmOverloads constructor(context: Context, private
         visible = isVisible
         if (isVisible) invalidate() else {
             lastFrame = null
+            sprite.clear()
+            fadingSprite.clear()
             fadingFrame = null
             lastPose = ""
             removeCallbacks(redraw)
@@ -254,14 +261,17 @@ internal class CharacterView @JvmOverloads constructor(context: Context, private
         val progress = ((now - fadeStarted) / 180f).coerceIn(0f, 1f)
         val previous = fadingFrame
         if (previous != null && progress < 1f) {
-            val old = SpritePlacement().apply { place(previous, visual?.width ?: width, visual?.height ?: height) }
+            fadingSprite.place(previous, visual?.width ?: width, visual?.height ?: height)
             val layer = canvas.saveLayerAlpha(null, ((1f - progress) * 255).roundToInt())
-            canvas.translate(old.left, old.top)
-            canvas.scale(old.scaleX, old.scaleY)
+            canvas.translate(fadingSprite.left, fadingSprite.top)
+            canvas.scale(fadingSprite.scaleX, fadingSprite.scaleY)
             drawLayers(canvas, previous.layers, previous.elapsed)
             canvas.restoreToCount(layer)
             postOnAnimation(redraw)
-        } else fadingFrame = null
+        } else if (previous != null) {
+            fadingFrame = null
+            fadingSprite.clear()
+        }
         val layer = if (fadingFrame != null) canvas.saveLayerAlpha(null, (progress * 255).roundToInt()) else canvas.save()
         canvas.translate(sprite.left, sprite.top)
         canvas.scale(sprite.scaleX, sprite.scaleY)

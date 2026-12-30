@@ -671,7 +671,7 @@
     playback = undefined;
     if (remaining.length) {
       playback = { rows: remaining, sessionId: session.id, previous: row.id, continuation, textOnly,
-        speed, due: clock.wall + core.replyDelay(core.deliveryWait(remaining[0].delivery, core.imTiming.messageGapMs), speed) };
+        speed, due: clock.wall + core.replyDelay(core.deliveryWait(remaining[0].delivery, core.imTiming.messageGapMs), speed, remaining[0].text) };
     } else if (continuation && !session.storyKey && session.memoryPolicy !== 'isolated') {
       care.planReply(careContext, session.id, continuation, visible);
     }
@@ -782,7 +782,6 @@
         if (model.enabled) {
           const choice = textOnly ? null : chatAppearance(request.input);
           const streaming = model.streaming !== false;
-          const filter = new core.StreamDialogueFilter();
           const source = session, connection = model;
           let contextChars;
           const dialogueConfig = activeStory ? {
@@ -794,19 +793,18 @@
             ...request.config, ...state.character, realityContext: dailyReality(reality, session),
             collectionWorldbook: collection, inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
             prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
-            memoryPolicy: session.memoryPolicy, allowSearch: !choice && !request.input.structured && model !== searchRejectedFor,
+            memoryPolicy: session.memoryPolicy,
+            allowSearch: !!request.config.archive?.summary && !choice && !request.input.structured && model !== searchRejectedFor,
             memories: request.config.memories,
           };
           if (pending) dialogueConfig.unsentReply = unsent.take(draftScope(), acceptedId);
           dialogueConfig.provider = model.protocol || 'chat';
+          dialogueConfig.inlineFormat = dialogueConfig.provider === 'chat' ? 'packet' : 'json';
           dialogueConfig.baseUrl = model.baseUrl;
           dialogueConfig.appearanceInstruction = choice?.instruction;
           const reply = await core.generateDialogue({ config: dialogueConfig,
             history: request.history, text: request.prepared.text, stats: state, structured: true,
-            onDelta(delta) {
-              const visible = model.protocol && model.protocol !== 'chat' ? delta : filter.push(delta);
-              if (visible) request.onDelta(visible);
-            }, onResult: request.onResult }, {
+            onDelta: request.onDelta, onResult: request.onResult }, {
             selectCollection: books.select, now: scope.platform.now, adapter: manifest.runtime.adapter, persona: persona ?? {
               roleInstruction: '', evidenceInstruction: '', responseInstruction: '',
             }, canon: role.canon, mood: role.mood, touchDialogue: role.touchDialogue,
@@ -847,7 +845,7 @@
       validatePresentation() {}, localPresentation: core.expression.segments,
       async beforeFirst(beat, assistants) {
         if (!pending) return true;
-        const deliveryMs = core.replyDelay(core.deliveryWait(beat), speed);
+        const deliveryMs = core.replyDelay(core.deliveryWait(beat), speed, assistants[0].text, true);
         if (!deliveryMs) return true;
         unsent.stage(draftScope(), acceptedId, assistants);
         // Yield the native host a cancellable timer, never a provider request.
@@ -1568,10 +1566,13 @@
       live: () => !signal.aborted && onlineMemory() && target === memoryTarget() && session.id === currentSession, epoch: () => 0, clearedVersion: () => 0, cancelReason: () => '',
       apply(result, source) {
         const next = JSON.parse(JSON.stringify(companion));
+        const previousIds = new Set(companion.memories.map(row => row.id));
         changes = core.memoryRuntime.applyExtraction(next, result, source, !!explicit, memoryPorts(), scope.platform.now,
-          (event, memoryId, sourceId) => core.importantEvents.event({ ...event, memoryId, sourceId }, undefined, false, scope.platform.newId));
+          (event, memoryId, sourceId) => core.importantEvents.event({ ...event, memoryId, sourceId }, undefined, false, scope.platform.newId), true);
+        // Core returns confirmed additions only. Review candidates also need a local journal notice.
+        const candidate = next.memories.find(row => row.review && row.origin?.sessionId === currentSession && !previousIds.has(row.id));
         Object.assign(companion, next);
-        if (changes.length) lastMemoryId = changes[changes.length - 1];
+        if (candidate || changes.length) lastMemoryId = candidate?.id ?? changes[changes.length - 1];
         dirty = true;
       }, pause() { if (!explicit) { companion.memoryPaused = true; dirty = true; } }, sync() {},
     }).catch(error => { if (explicit) throw error; status = error.message; });
@@ -1624,7 +1625,9 @@
     if (method === 'group.merge') return core.mergeGroupRecords(params.local, params.record);
     if (method === 'group.delivery') {
       const plan = core.groupDelivery(params.record, params.content);
-      for (const beat of plan.beats) beat.delayMs = core.replyDelay(beat.delayMs, params.replySpeed);
+      for (const [index, beat] of plan.beats.entries()) {
+        beat.delayMs = core.replyDelay(beat.delayMs, params.replySpeed, beat.text, index === 0);
+      }
       return plan;
     }
     if (method === 'group.prompt') return { messages: groupMessages(params), collectMs: core.collectDelay(params.replySpeed) };

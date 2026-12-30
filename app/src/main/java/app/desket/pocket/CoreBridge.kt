@@ -59,7 +59,6 @@ internal interface CoreIsolate : AutoCloseable {
     suspend fun awaitString(expression: String): String = evaluate(expression)
 }
 
-private const val EMBEDDED_CORE_SHA256 = "04d766e31966f51891923e59a35d04b9bcaab2f283bd39aa4c581faa1a1357da"
 private const val EMBEDDED_AUTHORITY_SHA256 = "1258483790765e74e8deee3621c54ae89e285a92d37736244c6d588f5e79aec0"
 
 // Each bridge owns a separate JS heap. Only the packaged scripts execute here.

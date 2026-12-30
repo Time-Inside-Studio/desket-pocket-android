@@ -1716,7 +1716,9 @@ internal fun ModelPage(model: PocketViewModel) {
     var providerId by rememberSaveable { mutableStateOf(saved.optString("activeProviderId")) }
     var providerName by rememberSaveable { mutableStateOf(saved.optString("providerName", "当前服务")) }
     var advanced by rememberSaveable { mutableStateOf(false) }
-    var samplingDraft by rememberSaveable { mutableStateOf(ArrayList(samplingParameters.map { saved.optJSONObject("sampling")?.optString(it.name).orEmpty() })) }
+    var samplingDraft by rememberSaveable {
+        mutableStateOf<List<String>>(samplingParameters.map { saved.optJSONObject("sampling")?.optString(it.name).orEmpty() })
+    }
     fun samplingInput() = JSONObject().apply {
         samplingParameters.forEachIndexed { index, parameter -> put(parameter.name, samplingDraft[index]) }
     }
@@ -2309,7 +2311,7 @@ private fun AssistOption(
 @Composable
 private fun RealitySettings(model: PocketViewModel, id: String, enabled: Boolean) {
     val source = model.reality
-    var selected by remember(id, model.foreground) { mutableStateOf(source.options(id)) }
+    var selected by remember(id, model.foreground) { mutableStateOf<Set<RealityOption>>(source.options(id)) }
     var denied by rememberSaveable(id) { mutableStateOf(false) }
     var pending by rememberSaveable(id) { mutableStateOf<RealityOption?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

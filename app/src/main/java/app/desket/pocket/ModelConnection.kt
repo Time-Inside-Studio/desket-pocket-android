@@ -136,7 +136,8 @@ internal class ModelConnection(context: Context, private val sandbox: CoreSandbo
 
     private fun providerView(row: JSONObject): JSONObject = JSONObject(row.toString()).apply { remove("modelKeyVersion") }.put("hasKey", hasKey(row.optString("id")))
 
-    private fun persist(rows: List<JSONObject>, activeId: String, editor: android.content.SharedPreferences.Editor = settings.edit()): JSONObject {
+    private fun persist(rows: List<JSONObject>, activeId: String, changes: android.content.SharedPreferences.Editor? = null): JSONObject {
+        val editor = changes ?: settings.edit()
         val active = rows.firstOrNull { it.optString("id") == activeId } ?: rows.firstOrNull()
         editor.putString("providers", JSONArray(rows).toString()).putString("activeProviderId", active?.optString("id") ?: "")
         if (active == null) {
