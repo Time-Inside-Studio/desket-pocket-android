@@ -352,3 +352,5 @@ internal object DiagnosticLogger {
         return out
     }
 }
+
+internal typealias RuntimeLogger = DiagnosticLogger
