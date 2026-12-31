@@ -18,7 +18,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4.0.4
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - name: Build signed universal APK
         env:
